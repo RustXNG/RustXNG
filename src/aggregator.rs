@@ -1259,7 +1259,6 @@ impl Searcher {
             tracing::debug!(engine = %engine.name(), %error, "engine response rejected");
             FailureKind::from(&error)
         })?;
-        tracing::info!(engine = %engine.name(), status = response.status, bytes = response.body.len(), items = items.len(), "TEMP engine outcome");
         check_quality(engine.name(), &request.query, items)
     }
 
