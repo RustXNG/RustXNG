@@ -585,6 +585,25 @@ async fn fetch_page(
     }
 }
 
+/// How long to pause after a page answered `429` — the `Retry-After`
+/// hint echoed in the error when it parses as seconds (capped like the
+/// fetch's own wait), otherwise a polite one-second default.
+fn throttle_delay(error: &str) -> Option<Duration> {
+    if !error.contains("the page answered 429") {
+        return None;
+    }
+    let hinted = error
+        .split("retry after ")
+        .nth(1)
+        .and_then(|tail| {
+            let digits: String = tail.chars().take_while(|c| c.is_ascii_digit()).collect();
+            digits.parse::<u64>().ok()
+        })
+        .unwrap_or(1)
+        .min(6);
+    Some(Duration::from_secs(hinted))
+}
+
 /// Crawl `seed` breadth-first within the request bounds.
 ///
 /// Fetches run level by level so depth is exact and deduplication settles
@@ -613,8 +632,10 @@ async fn crawl_site(
     // elsewhere must not smuggle the frontier onto another site.
     let boundary = Url::parse(seed).map_err(|_| "not a valid URL".to_string())?;
     // A site that names a Crawl-delay gets one request at a time with the
-    // declared pause in between; the deadline still bounds the whole crawl.
-    let pacing = reader
+    // declared pause in between; the deadline still bounds the whole
+    // crawl. A 429 later in the walk can raise this too — see the level
+    // loop below.
+    let mut pacing = reader
         .crawl_delay(seed)
         .await
         .filter(|delay| !delay.is_zero());
@@ -698,7 +719,14 @@ async fn crawl_site(
                 tokio::select! {
                     done = in_flight.next() => {
                         match done {
-                            Some(item) => outcomes.push(item),
+                            // Count here too: a later level can switch to
+                            // the paced branch (429 throttle, Crawl-delay
+                            // is seed-wide), and it must not skip the wait
+                            // before its first fetch.
+                            Some(item) => {
+                                fetches_done += 1;
+                                outcomes.push(item);
+                            }
                             None => break,
                         }
                     }
@@ -712,6 +740,18 @@ async fn crawl_site(
             // when it goes out of scope; the collected ones are counted.
         }
         outcomes.sort_by_key(|(order, _)| *order);
+        // A 429 from the site asks for slower traffic: the hinted
+        // Retry-After — or a polite default — joins the same serial pacing
+        // Crawl-delay uses, so the rest of this crawl does not keep
+        // hammering a host that just throttled it.
+        if let Some(delay) = outcomes
+            .iter()
+            .filter_map(|(_, outcome)| outcome.page.error.as_deref())
+            .filter_map(throttle_delay)
+            .max()
+        {
+            pacing = Some(pacing.unwrap_or(Duration::ZERO).max(delay));
+        }
         for (_, outcome) in outcomes {
             // A redirect can serve the page from another URL than was
             // requested; a later link to that URL must not refetch it, and

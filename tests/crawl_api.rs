@@ -76,6 +76,15 @@ const PAGES: &[(&str, &str, &str)] = &[
         "<p>stub</p>",
     ),
     ("/refreshed", "", "<p>Landed page.</p>"),
+    // A page one hop past a throttled sibling: after /slow answers 429 the
+    // crawl must pace itself before fetching deeper candidates.
+    (
+        "/gate",
+        "",
+        r#"<p>Gate.</p><a href="/slow">slow</a><a href="/b2">b2</a>"#,
+    ),
+    ("/b2", "", r#"<p>B2.</p><a href="/c2">c2</a>"#),
+    ("/c2", "", "<p>C2.</p>"),
 ];
 
 /// Serve the fixture site and return the `/crawl` app plus the base URL the
@@ -139,6 +148,18 @@ async fn fixture() -> (Router, String) {
     upstream = upstream.route(
         "/paper",
         axum_get(|| async { (StatusCode::FOUND, [(header::LOCATION, "/doc.pdf")]) }),
+    );
+    // Always throttled: the fetch's own politeness retry waits out the
+    // hint once, then the page lands as a 429 error.
+    upstream = upstream.route(
+        "/slow",
+        axum_get(|| async {
+            (
+                StatusCode::TOO_MANY_REQUESTS,
+                [(header::RETRY_AFTER, "2")],
+                "slow down",
+            )
+        }),
     );
     tokio::spawn(async move {
         axum::serve(listener, upstream).await.unwrap();
@@ -559,4 +580,24 @@ async fn bad_requests_are_400_and_an_unreadable_seed_is_502() {
     assert_eq!(status, StatusCode::BAD_GATEWAY, "{json}");
     let message = json["error"].as_str().unwrap();
     assert!(message.contains("404"), "{message}");
+}
+
+#[tokio::test]
+async fn a_throttled_site_slows_the_rest_of_the_crawl() {
+    let (app, base) = fixture().await;
+    // /gate links /slow (429 + Retry-After: 2) and /b2; /b2 links /c2.
+    // The fetch's own retry already waits the hint once, so the level-1
+    // pair takes ~2s; the crawl's adopted pacing then holds /c2 back by
+    // another ~2s — a polite walk takes roughly double the impolite one.
+    let (status, json) = get(&app, &crawl_uri(&format!("{base}/gate"), "&depth=2")).await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    let slow = page_at(&json, "/slow");
+    assert_eq!(slow["status"], "error", "{json}");
+    assert_eq!(slow["error_kind"], "upstream", "{json}");
+    let deeper = page_at(&json, "/c2");
+    assert_eq!(deeper["status"], "ok", "{json}");
+    assert!(
+        json["elapsed_ms"].as_u64().unwrap_or_default() >= 3000,
+        "{json}"
+    );
 }
