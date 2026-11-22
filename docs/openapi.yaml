@@ -190,11 +190,15 @@ components:
           description: 可読本文全体の content fingerprint（16 桁 hex）
     ScrapeBatchReport:
       type: object
-      required: [results]
+      required: [results, elapsed_ms]
       properties:
         results:
           type: array
           items: { $ref: '#/components/schemas/ScrapeResult' }
+        elapsed_ms:
+          type: integer
+          minimum: 0
+          description: バッチ全体の壁時計時間。
     CrawledPage:
       type: object
       required: [url, depth, status, truncated]

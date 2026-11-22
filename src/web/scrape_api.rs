@@ -643,6 +643,8 @@ pub struct BatchRequest {
 #[derive(Debug, Serialize)]
 pub struct BatchReport {
     pub results: Vec<ScrapeResult>,
+    /// Wall time for the whole batch — parity with `CrawlReport`.
+    pub elapsed_ms: u64,
 }
 
 /// `POST /scrape`: the same pipeline over a small batch of URLs.
@@ -658,6 +660,7 @@ pub async fn scrape_batch(
     headers: HeaderMap,
     Json(request): Json<BatchRequest>,
 ) -> Response {
+    let started = Instant::now();
     if request.urls.is_empty() {
         return error(
             StatusCode::BAD_REQUEST,
@@ -781,7 +784,11 @@ pub async fn scrape_batch(
             ),
         })
         .collect();
-    Json(BatchReport { results }).into_response()
+    Json(BatchReport {
+        results,
+        elapsed_ms: started.elapsed().as_millis() as u64,
+    })
+    .into_response()
 }
 
 #[cfg(test)]
