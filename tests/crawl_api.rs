@@ -76,6 +76,15 @@ async fn fixture() -> (Router, String) {
             }),
         );
     }
+    upstream = upstream.route(
+        "/doc.pdf",
+        axum_get(|| async {
+            (
+                [(header::CONTENT_TYPE, "application/pdf")],
+                include_bytes!("fixtures/japanese.pdf").as_slice(),
+            )
+        }),
+    );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address: SocketAddr = listener.local_addr().unwrap();
     tokio::spawn(async move {
@@ -144,6 +153,23 @@ fn page_at<'a>(json: &'a serde_json::Value, suffix: &str) -> &'a serde_json::Val
                 .is_some_and(|url| url.ends_with(suffix))
         })
         .unwrap_or_else(|| panic!("no page ending in {suffix}: {json}"))
+}
+
+#[tokio::test]
+async fn a_pdf_leaf_returns_extracted_text_and_no_links() {
+    let (app, base) = fixture().await;
+    let (status, json) = get(
+        &app,
+        &crawl_uri(&format!("{base}/doc.pdf"), "&include_links=1"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    let page = page_at(&json, "/doc.pdf");
+    assert_eq!(page["status"], "ok", "{json}");
+    assert!(!page["markdown"].as_str().unwrap().is_empty(), "{json}");
+    assert_eq!(page["links"], serde_json::json!([]), "{json}");
+    assert_eq!(page["fingerprint"].as_str().unwrap().len(), 16);
+    assert_eq!(json["errors"], serde_json::json!([]), "{json}");
 }
 
 #[tokio::test]

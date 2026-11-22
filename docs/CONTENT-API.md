@@ -138,6 +138,8 @@ curl --fail --get 'http://127.0.0.1:29483/crawl' \
 （`/scrape` では追従する）。
 失敗したページは `status: "error"` として理由を持ち、クロール全体は止まらない。
 シード自体が読めないときだけ 502。
+PDF は `markdown` に抽出テキストを返すリーフで、リンクは展開しない
+（`/scrape` と同じく `pdftotext` が必要）。
 
 ```json
 {

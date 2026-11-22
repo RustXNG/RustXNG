@@ -302,8 +302,7 @@ async fn fetch_page(
     let Ok(_permit) = CRAWL_FETCHES.acquire().await else {
         return PageOutcome::error(url, depth, "the crawl scheduler is shut down");
     };
-    let (body, final_url, x_robots_tag) = match reader.raw_resolved_same_origin(url, boundary).await
-    {
+    let (served_body, final_url) = match reader.served_resolved_same_origin(url, boundary).await {
         Ok(parts) => parts,
         Err(reason) => return PageOutcome::error(url, depth, &reason),
     };
@@ -318,6 +317,39 @@ async fn fetch_page(
     let boundary = boundary.clone();
     let page_url = final_url.clone();
     let max_chars = bounds.max_chars;
+    if let crate::fetch::ServedBody::Pdf { bytes } = served_body {
+        // A PDF is a leaf: its text fills `markdown` and it has no links to
+        // expand, so it never widens the frontier.
+        return match crate::fetch::pdf::extract(bytes, usize::MAX).await {
+            Ok(text) => {
+                let truncated = text.chars().count() > max_chars;
+                PageOutcome {
+                    page: CrawledPage {
+                        url: page_url,
+                        depth,
+                        status: "ok",
+                        error: None,
+                        title: None,
+                        markdown: Some(crate::content::truncate(&text, max_chars)),
+                        links: bounds.include_links.then(Vec::new),
+                        fingerprint: Some(format!(
+                            "{:016x}",
+                            crate::crawl::content_fingerprint(&text)
+                        )),
+                        truncated,
+                    },
+                    followable: Vec::new(),
+                }
+            }
+            Err(reason) => PageOutcome::error(url, depth, &reason),
+        };
+    }
+    let crate::fetch::ServedBody::Markup {
+        body, x_robots_tag, ..
+    } = served_body
+    else {
+        unreachable!("non-PDF bodies are markup")
+    };
     let parts = match tokio::task::spawn_blocking(move || {
         dissect(
             &body,

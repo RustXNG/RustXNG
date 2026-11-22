@@ -376,7 +376,8 @@ paths:
         シードから同一 origin のリンクを幅優先で辿り、各ページの構造化 Markdown・
         title・fingerprint を返す。ページ数・深さ・全体 90 秒で打ち切る。
         robots.txt（Crawl-delay 含む）と meta / X-Robots-Tag の nofollow を尊重し、
-        失敗したページは `status: "error"` に留まる。
+        失敗したページは `status: "error"` に留まる。PDF は抽出テキストを返す
+        リーフで、フロンティアは広げない。
         各ページの `url` は最終配信 URL（リダイレクト後）。シードの http→https
         リダイレクトは origin 変更として失敗する（`/scrape` では追従する）。
       parameters:

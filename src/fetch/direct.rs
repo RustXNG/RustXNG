@@ -672,7 +672,25 @@ impl PageReader {
     /// bytes to extract — with the address it was finally served from.
     /// The same reachability checks as [`Self::raw`] apply.
     pub async fn served_resolved(&self, url: &str) -> Result<(ServedBody, String), String> {
-        match self.fetch_served(url, None).await? {
+        self.served_resolved_with_origin(url, None).await
+    }
+
+    /// Like [`served_resolved`](Self::served_resolved) but every redirect
+    /// hop must stay within `origin` — the /crawl boundary rule.
+    pub async fn served_resolved_same_origin(
+        &self,
+        url: &str,
+        origin: &reqwest::Url,
+    ) -> Result<(ServedBody, String), String> {
+        self.served_resolved_with_origin(url, Some(origin)).await
+    }
+
+    async fn served_resolved_with_origin(
+        &self,
+        url: &str,
+        origin: Option<&reqwest::Url>,
+    ) -> Result<(ServedBody, String), String> {
+        match self.fetch_served(url, origin).await? {
             (
                 PageBody::Text {
                     content,
