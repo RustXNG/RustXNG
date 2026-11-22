@@ -97,6 +97,8 @@ pub struct CrawledPage {
     /// same form `/scrape` returns, so a caller can compare across
     /// endpoints. `null` for an unread page.
     pub fingerprint: Option<String>,
+    /// Whether the markdown was cut at `max_chars`.
+    pub truncated: bool,
 }
 
 /// The result of a `/crawl` call.
@@ -146,6 +148,7 @@ impl PageOutcome {
                 markdown: None,
                 links: None,
                 fingerprint: None,
+                truncated: false,
             },
             followable: Vec::new(),
         }
@@ -214,35 +217,37 @@ fn dissect(
     body: &str,
     url: &str,
     boundary: &Url,
+    x_robots_tag: Option<&str>,
     max_chars: usize,
-) -> (String, String, Vec<String>, Vec<String>) {
+) -> (String, bool, String, Vec<String>, Vec<String>) {
     let document = Html::parse_document(body);
-    let markdown = crate::content::main_text_limited(&document, max_chars);
-    let fingerprint = format!("{:016x}", crate::crawl::content_fingerprint(&markdown));
+    // The fingerprint hashes the *whole* readable text so it is stable
+    // across `max_chars` choices and two pages cannot collide by sharing a
+    // prefix; the returned markdown is then capped separately.
+    let full = crate::content::main_text_limited(&document, usize::MAX);
+    let truncated = full.chars().count() > max_chars;
+    let markdown = crate::content::truncate(&full, max_chars);
+    let fingerprint = format!("{:016x}", crate::crawl::content_fingerprint(&full));
     let Ok(base) = Url::parse(url) else {
-        return (markdown, fingerprint, Vec::new(), Vec::new());
+        return (markdown, truncated, fingerprint, Vec::new(), Vec::new());
     };
-    let links: Vec<String> = crate::crawl::page_links(&document, &base)
-        .into_iter()
-        .take(crate::crawl::MAX_PAGE_LINKS)
-        .collect();
+    let links = crate::crawl::page_links_limited(&document, &base, crate::crawl::MAX_PAGE_LINKS);
     // Links only propagate when the page stays inside the crawl: a
-    // `meta[name=robots] nofollow` forbids expanding (the page itself is
-    // still returned), and a redirect that landed off the seed's origin
-    // would otherwise smuggle the frontier onto another site — its links
-    // resolve against *its* origin, not ours. (`X-Robots-Tag` headers
-    // cannot reach us: `raw` returns the body alone.)
-    let followable = if !crate::crawl::same_origin(boundary, &base)
-        || crate::crawl::meta_directives(&document).nofollow
-    {
+    // `meta[name=robots]` or `X-Robots-Tag` `nofollow` forbids expanding
+    // (the page itself is still returned), and a redirect that landed off
+    // the seed's origin would otherwise smuggle the frontier onto another
+    // site — its links resolve against *its* origin, not ours.
+    let forbidden = !crate::crawl::same_origin(boundary, &base)
+        || crate::crawl::meta_directives(&document, crate::crawl::WEB_AGENT).nofollow
+        || x_robots_tag
+            .map(|value| crate::crawl::header_directives(value, crate::crawl::WEB_AGENT).nofollow)
+            .unwrap_or(false);
+    let followable = if forbidden {
         Vec::new()
     } else {
-        crate::crawl::crawlable_links(&document, &base)
-            .into_iter()
-            .take(crate::crawl::MAX_PAGE_LINKS)
-            .collect()
+        crate::crawl::crawlable_links_limited(&document, &base, crate::crawl::MAX_PAGE_LINKS)
     };
-    (markdown, fingerprint, links, followable)
+    (markdown, truncated, fingerprint, links, followable)
 }
 
 /// Fetch and dissect one page; every failure degrades to an error entry
@@ -252,30 +257,46 @@ async fn fetch_page(
     url: &str,
     boundary: &Url,
     depth: usize,
-    max_chars: usize,
-    include_links: bool,
+    bounds: &CrawlBounds,
 ) -> PageOutcome {
     // The process-wide budget: overlapping /crawl requests share it, so no
     // caller can queue more than four fetches at a time.
     let Ok(_permit) = CRAWL_FETCHES.acquire().await else {
         return PageOutcome::error(url, depth, "the crawl scheduler is shut down");
     };
-    let (body, final_url) = match reader.raw_resolved_same_origin(url, boundary).await {
-        Ok(pair) => pair,
+    let (body, final_url, x_robots_tag) = match reader.raw_resolved_same_origin(url, boundary).await
+    {
+        Ok(parts) => parts,
         Err(reason) => return PageOutcome::error(url, depth, &reason),
     };
+    // Candidates were admitted on their *requested* path; a redirect can
+    // still land on a filtered path, so the served URL must pass again.
+    // The seed itself is exempt — the caller chose it, and the contract is
+    // that path filters gate discovered pages, never the seed.
+    let served = crate::crawl::normalize_url(&final_url).unwrap_or_else(|| final_url.clone());
+    if depth > 0 && !admitted(&served, bounds) {
+        return PageOutcome::error(url, depth, "the redirect left the permitted paths");
+    }
     let boundary = boundary.clone();
     let page_url = final_url.clone();
-    let parts =
-        match tokio::task::spawn_blocking(move || dissect(&body, &final_url, &boundary, max_chars))
-            .await
-        {
-            Ok(parts) => parts,
-            Err(join) => {
-                return PageOutcome::error(url, depth, &format!("page analysis failed: {join}"));
-            }
-        };
-    let (markdown, fingerprint, links, followable) = parts;
+    let max_chars = bounds.max_chars;
+    let parts = match tokio::task::spawn_blocking(move || {
+        dissect(
+            &body,
+            &final_url,
+            &boundary,
+            x_robots_tag.as_deref(),
+            max_chars,
+        )
+    })
+    .await
+    {
+        Ok(parts) => parts,
+        Err(join) => {
+            return PageOutcome::error(url, depth, &format!("page analysis failed: {join}"));
+        }
+    };
+    let (markdown, truncated, fingerprint, links, followable) = parts;
     PageOutcome {
         page: CrawledPage {
             // The URL the page was finally served from: a redirect must not
@@ -285,8 +306,9 @@ async fn fetch_page(
             status: "ok",
             error: None,
             markdown: Some(markdown),
-            links: include_links.then_some(links),
+            links: bounds.include_links.then_some(links),
             fingerprint: Some(fingerprint),
+            truncated,
         },
         followable,
     }
@@ -315,11 +337,18 @@ async fn crawl_site(
     // The crawl boundary is the seed's origin: a redirect that lands
     // elsewhere must not smuggle the frontier onto another site.
     let boundary = Url::parse(seed).map_err(|_| "not a valid URL".to_string())?;
+    // A site that names a Crawl-delay gets one request at a time with the
+    // declared pause in between; the deadline still bounds the whole crawl.
+    let pacing = reader
+        .crawl_delay(seed)
+        .await
+        .filter(|delay| !delay.is_zero());
     let mut truncated = false;
     let mut deadline_hit = false;
+    let mut fetches_done = 0usize;
     let mut level = 0usize;
 
-    while level <= bounds.depth && !frontier.is_empty() && pages.len() < bounds.limit {
+    'outer: while level <= bounds.depth && !frontier.is_empty() && pages.len() < bounds.limit {
         // The deadline is checked once per level and bounds that level's
         // fetches, so a page may overstay by at most one fetch timeout.
         let remaining = deadline.saturating_duration_since(Instant::now());
@@ -332,61 +361,77 @@ async fn crawl_site(
             // More candidates than the page limit allows.
             truncated = true;
         }
-        let level_urls: Vec<String> = frontier.drain(..).take(budget).collect();
-        let mut in_flight: FuturesUnordered<_> = level_urls
-            .iter()
-            .enumerate()
-            .map(|(order, url)| {
-                let boundary = boundary.clone();
-                async move {
-                    let outcome = fetch_page(
-                        reader,
-                        url,
-                        &boundary,
-                        level,
-                        bounds.max_chars,
-                        bounds.include_links,
-                    )
-                    .await;
-                    (order, outcome)
-                }
-            })
-            .collect();
+        let level_urls: Vec<String> = frontier.drain(..budget.min(frontier.len())).collect();
         let mut outcomes: Vec<(usize, PageOutcome)> = Vec::new();
-        let sleep = tokio::time::sleep_until(deadline);
-        tokio::pin!(sleep);
-        loop {
-            tokio::select! {
-                done = in_flight.next() => {
-                    match done {
-                        Some(item) => outcomes.push(item),
-                        None => break,
+        if let Some(delay) = pacing {
+            for (order, url) in level_urls.iter().enumerate() {
+                if fetches_done > 0 {
+                    if deadline.saturating_duration_since(Instant::now()) <= delay {
+                        deadline_hit = true;
+                        break 'outer;
+                    }
+                    tokio::time::sleep(delay).await;
+                }
+                let outcome = fetch_page(reader, url, &boundary, level, bounds).await;
+                fetches_done += 1;
+                outcomes.push((order, outcome));
+            }
+        } else {
+            let mut in_flight: FuturesUnordered<_> = level_urls
+                .iter()
+                .enumerate()
+                .map(|(order, url)| {
+                    let boundary = boundary.clone();
+                    async move {
+                        let outcome = fetch_page(reader, url, &boundary, level, bounds).await;
+                        (order, outcome)
+                    }
+                })
+                .collect();
+            let sleep = tokio::time::sleep_until(deadline);
+            tokio::pin!(sleep);
+            loop {
+                tokio::select! {
+                    done = in_flight.next() => {
+                        match done {
+                            Some(item) => outcomes.push(item),
+                            None => break,
+                        }
+                    }
+                    _ = &mut sleep => {
+                        deadline_hit = true;
+                        break;
                     }
                 }
-                _ = &mut sleep => {
-                    deadline_hit = true;
-                    break;
-                }
             }
+            // Fetches that had not answered yet are dropped with `in_flight`
+            // when it goes out of scope; the collected ones are counted.
         }
-        // Fetches that had not answered yet are dropped with `in_flight`
-        // when it goes out of scope; the collected ones are already counted.
         outcomes.sort_by_key(|(order, _)| *order);
         for (_, outcome) in outcomes {
+            // A redirect can serve the page from another URL than was
+            // requested; a later link to that URL must not refetch it.
+            if outcome.page.status == "ok"
+                && let Some(served) = crate::crawl::normalize_url(&outcome.page.url)
+            {
+                seen.insert(served);
+            }
             // Links are only queued when another level may run; at the
             // deepest allowed level they would never be fetched.
             if level < bounds.depth {
                 for link in &outcome.followable {
-                    if !admitted(link, bounds) || !seen.insert(link.clone()) {
+                    if !admitted(link, bounds) || seen.contains(link) {
                         continue;
                     }
                     // The queue is bounded as well as the page count: a link
                     // farm cannot grow memory without limit for the price of
-                    // one request. Overflow is reported as truncation.
+                    // one request. Overflow is reported as truncation, and a
+                    // dropped candidate stays unfetched — not marked seen.
                     if frontier.len() >= MAX_FRONTIER_URLS {
                         truncated = true;
                         continue;
                     }
+                    seen.insert(link.clone());
                     frontier.push(link.clone());
                 }
             }
@@ -438,6 +483,14 @@ pub async fn crawl(
             "url is required and must be an absolute http(s) URL",
         );
     };
+    // Validation before the limiter, like the other routes: a malformed URL
+    // is a plain 400, never a 429 challenge.
+    let Some(seed) = crate::crawl::normalize_url(&url) else {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "url is required and must be an absolute http(s) URL",
+        );
+    };
     if let Some(response) = super::handlers::limiter_response(
         &state,
         "json",
@@ -445,15 +498,6 @@ pub async fn crawl(
     ) {
         return response;
     }
-    // Normalisation also validates: http(s) only, a real host, no fragment
-    // or tracking parameters — the seed must be a member of the deduplicated
-    // set or its own links would refetch it.
-    let Some(seed) = crate::crawl::normalize_url(&url) else {
-        return error(
-            StatusCode::BAD_REQUEST,
-            "url is required and must be an absolute http(s) URL",
-        );
-    };
     let include = match path_patterns(params.include_paths.as_deref(), "include_paths") {
         Ok(patterns) => patterns,
         Err(message) => return error(StatusCode::BAD_REQUEST, &message),
@@ -554,6 +598,7 @@ mod tests {
                     markdown: Some("hello".into()),
                     links: None,
                     fingerprint: Some("000000000000002a".into()),
+                    truncated: false,
                 },
                 CrawledPage {
                     url: "https://example.com/blocked".into(),
@@ -563,6 +608,7 @@ mod tests {
                     markdown: None,
                     links: None,
                     fingerprint: None,
+                    truncated: false,
                 },
             ],
             truncated: true,

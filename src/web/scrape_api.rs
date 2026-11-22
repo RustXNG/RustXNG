@@ -174,19 +174,18 @@ async fn scrape_one(
             raw: None,
             fingerprint: None,
         };
-        // The fingerprint hashes the readable text, so the text is computed
-        // whenever the fingerprint or the `markdown` field was requested.
+        // The fingerprint hashes the *whole* readable text, so it is stable
+        // across `max_chars` choices and two pages cannot collide by sharing
+        // a prefix; the markdown field is then capped separately.
         if include_fingerprint || owned_formats.contains(&Format::Markdown) {
-            let text = crate::content::main_text_limited(&document, max_chars);
-            // `main_text_limited` appends '…' past the cap, so a text longer
-            // than max_chars characters was cut.
-            result.truncated = text.chars().count() > max_chars;
+            let full = crate::content::main_text_limited(&document, usize::MAX);
+            result.truncated |= full.chars().count() > max_chars;
             if include_fingerprint {
                 result.fingerprint =
-                    Some(format!("{:016x}", crate::crawl::content_fingerprint(&text)));
+                    Some(format!("{:016x}", crate::crawl::content_fingerprint(&full)));
             }
             if owned_formats.contains(&Format::Markdown) {
-                result.markdown = Some(text);
+                result.markdown = Some(crate::content::truncate(&full, max_chars));
             }
         }
         for format in &owned_formats {
@@ -198,10 +197,11 @@ async fn scrape_one(
                     result.links = Some(
                         reqwest::Url::parse(&result.url)
                             .map(|base| {
-                                crate::crawl::page_links(&document, &base)
-                                    .into_iter()
-                                    .take(crate::crawl::MAX_PAGE_LINKS)
-                                    .collect()
+                                crate::crawl::page_links_limited(
+                                    &document,
+                                    &base,
+                                    crate::crawl::MAX_PAGE_LINKS,
+                                )
                             })
                             .unwrap_or_default(),
                     );
@@ -214,6 +214,7 @@ async fn scrape_one(
                     ));
                 }
                 Format::Raw => {
+                    result.truncated |= body.chars().count() > max_chars;
                     result.raw = Some(crate::content::truncate(&body, max_chars));
                 }
             }
@@ -380,7 +381,7 @@ pub async fn scrape_batch(
         let reader = state.searcher.page_reader.clone();
         let semaphore = semaphore.clone();
         let formats = formats.clone();
-        let url = url.clone();
+        let url = url.trim().to_string();
         pending.push(async move {
             // The permit lives inside the held `Result` until the scrape is
             // done; a closed semaphore cannot happen and would only mean the

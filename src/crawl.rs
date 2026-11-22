@@ -9,6 +9,12 @@ use url::Url;
 /// against.
 pub const PRODUCT: &str = "rustxng-index";
 
+/// The token the page-reading endpoints (`/scrape`, `/crawl`, …) announce in
+/// their User-Agent and robots.txt groups — the shared reader's token, not
+/// the bulk crawler's. Agent-scoped `X-Robots-Tag` and `meta[name=…]` rules
+/// match on it.
+pub const WEB_AGENT: &str = "rustxng";
+
 /// The User-Agent of every crawler request: a stable, identifiable name with a
 /// place to read about the bot, never a browser look-alike.
 pub fn user_agent(contact: &str) -> String {
@@ -87,9 +93,9 @@ impl Directives {
 }
 
 /// Directives from an `X-Robots-Tag` header value. A value may start with a
-/// user agent token (`rustxng-index: noindex`); tokens for other bots are
-/// ignored.
-pub fn header_directives(value: &str) -> Directives {
+/// user agent token (`rustxng-index: noindex`); only tokens for `agent` (or
+/// `*`) apply — rules addressed to other bots are ignored.
+pub fn header_directives(value: &str, our_agent: &str) -> Directives {
     let mut directives = Directives::default();
     let mut applies = true;
     for part in value.split([',', ';']) {
@@ -103,7 +109,7 @@ pub fn header_directives(value: &str) -> Directives {
                 ) {
                     continue;
                 }
-                applies = agent == PRODUCT || agent == "*";
+                applies = agent == our_agent || agent == "*";
                 if applies {
                     directives.absorb(rest);
                 }
@@ -115,8 +121,8 @@ pub fn header_directives(value: &str) -> Directives {
     directives
 }
 
-/// Directives from `<meta name="robots">` / `<meta name="rustxng-index">`.
-pub fn meta_directives(html: &Html) -> Directives {
+/// Directives from `<meta name="robots">` / `<meta name="<our_agent>">`.
+pub fn meta_directives(html: &Html, our_agent: &str) -> Directives {
     let mut directives = Directives::default();
     let Ok(selector) = Selector::parse("meta[name][content]") else {
         return directives;
@@ -127,7 +133,7 @@ pub fn meta_directives(html: &Html) -> Directives {
             .attr("name")
             .unwrap_or("")
             .to_ascii_lowercase();
-        if name == "robots" || name == PRODUCT {
+        if name == "robots" || name == our_agent {
             directives.absorb(element.value().attr("content").unwrap_or(""));
         }
     }
@@ -220,6 +226,13 @@ pub const MAX_PAGE_LINKS: usize = 2_000;
 /// parameters cannot produce duplicates, and only the page's origin is
 /// kept — a crawl must not wander onto another site through one `<a>` tag.
 pub fn page_links(document: &Html, base: &Url) -> Vec<String> {
+    page_links_limited(document, base, usize::MAX)
+}
+
+/// [`page_links`], returning after at most `limit` unique links so a
+/// link-farm page cannot inflate the allocation far past what the caller
+/// keeps.
+pub fn page_links_limited(document: &Html, base: &Url, limit: usize) -> Vec<String> {
     let Ok(selector) = Selector::parse("a[href]") else {
         return Vec::new();
     };
@@ -243,6 +256,9 @@ pub fn page_links(document: &Html, base: &Url) -> Vec<String> {
         }
         if seen.insert(normalised.clone()) {
             links.push(normalised);
+            if links.len() >= limit {
+                break;
+            }
         }
     }
     links
@@ -257,6 +273,11 @@ pub fn page_links(document: &Html, base: &Url) -> Vec<String> {
 /// expand the crawl — the site marked exactly those targets as untrusted
 /// or paid for.
 pub fn crawlable_links(document: &Html, base: &Url) -> Vec<String> {
+    crawlable_links_limited(document, base, usize::MAX)
+}
+
+/// [`crawlable_links`], bounded like [`page_links_limited`].
+pub fn crawlable_links_limited(document: &Html, base: &Url, limit: usize) -> Vec<String> {
     let Ok(selector) = Selector::parse("a[href]") else {
         return Vec::new();
     };
@@ -287,6 +308,9 @@ pub fn crawlable_links(document: &Html, base: &Url) -> Vec<String> {
         }
         if seen.insert(normalised.clone()) {
             links.push(normalised);
+            if links.len() >= limit {
+                break;
+            }
         }
     }
     links
@@ -363,14 +387,16 @@ mod tests {
 
     #[test]
     fn header_directives_honour_agent_prefixes() {
-        assert!(header_directives("noindex, nofollow").noindex);
-        assert!(header_directives("none").nofollow);
-        assert!(header_directives("rustxng-index: noindex").noindex);
-        assert!(!header_directives("googlebot: noindex").noindex);
-        assert!(!header_directives("all").noindex);
-        assert!(header_directives("googlebot: nofollow, rustxng-index: noindex").noindex);
-        assert!(!header_directives("rustxng-index: noindex, googlebot: nofollow").nofollow);
-        assert!(header_directives("max-snippet: 50, noindex").noindex);
+        assert!(header_directives("noindex, nofollow", PRODUCT).noindex);
+        assert!(header_directives("none", PRODUCT).nofollow);
+        assert!(header_directives("rustxng-index: noindex", PRODUCT).noindex);
+        assert!(!header_directives("googlebot: noindex", PRODUCT).noindex);
+        assert!(!header_directives("all", PRODUCT).noindex);
+        assert!(header_directives("googlebot: nofollow, rustxng-index: noindex", PRODUCT).noindex);
+        assert!(
+            !header_directives("rustxng-index: noindex, googlebot: nofollow", PRODUCT).nofollow
+        );
+        assert!(header_directives("max-snippet: 50, noindex", PRODUCT).noindex);
     }
 
     #[test]
@@ -379,14 +405,14 @@ mod tests {
             r#"<head><meta name="robots" content="noindex,follow"></head><body>x</body>"#,
         );
         assert_eq!(
-            meta_directives(&html),
+            meta_directives(&html, PRODUCT),
             Directives {
                 noindex: true,
                 nofollow: false
             }
         );
         let other = Html::parse_document(r#"<meta name="googlebot" content="noindex">"#);
-        assert!(!meta_directives(&other).noindex);
+        assert!(!meta_directives(&other, PRODUCT).noindex);
     }
 
     #[test]

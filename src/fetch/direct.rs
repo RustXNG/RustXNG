@@ -368,6 +368,9 @@ enum PageBody {
         url: reqwest::Url,
         content: String,
         html_media_type: Option<&'static str>,
+        /// `X-Robots-Tag` response header values, joined; a crawler must see
+        /// them to honour a `nofollow` the markup never mentions.
+        x_robots_tag: Option<String>,
     },
     Pdf(Vec<u8>),
 }
@@ -537,6 +540,7 @@ impl PageReader {
                 url,
                 mut content,
                 html_media_type,
+                ..
             } => {
                 if let Some(media_type) = html_media_type
                     && !self.renderer_command.is_empty()
@@ -611,16 +615,22 @@ impl PageReader {
     /// callers that read links or label the answer must use it rather than
     /// the requested URL.
     pub async fn raw_resolved(&self, url: &str) -> Result<(String, String), String> {
-        self.raw_resolved_with_origin(url, None).await
+        self.raw_resolved_with_origin(url, None)
+            .await
+            .map(|(body, final_url, _)| (body, final_url))
     }
 
     /// A raw read whose redirects must stay within `origin`. Used by /crawl:
     /// validating only the final URL would already have fetched a foreign page.
+    ///
+    /// Returns the body, the URL it was served from and any `X-Robots-Tag`
+    /// directives — a `nofollow` there must stop link expansion even though
+    /// the page itself is still returned.
     pub async fn raw_resolved_same_origin(
         &self,
         url: &str,
         origin: &reqwest::Url,
-    ) -> Result<(String, String), String> {
+    ) -> Result<(String, String, Option<String>), String> {
         self.raw_resolved_with_origin(url, Some(origin)).await
     }
 
@@ -628,7 +638,7 @@ impl PageReader {
         &self,
         url: &str,
         origin: Option<&reqwest::Url>,
-    ) -> Result<(String, String), String> {
+    ) -> Result<(String, String, Option<String>), String> {
         if self.source.is_some() {
             return Err("raw reads require the direct page fetch provider".into());
         }
@@ -654,10 +664,27 @@ impl PageReader {
             PageBody::Text {
                 content,
                 url: final_url,
+                x_robots_tag,
                 ..
-            } => Ok((content, final_url.to_string())),
+            } => Ok((content, final_url.to_string(), x_robots_tag)),
             PageBody::Pdf(_) => Err("the page is a PDF, not markup".into()),
         }
+    }
+
+    /// The pause the site's robots.txt asks for between two requests, when
+    /// it asks for one (`Crawl-delay`, matched for this reader's agent).
+    ///
+    /// Destination validation runs before the robots fetch like every page
+    /// read: a crawl seed must never trigger an unchecked request.
+    pub async fn crawl_delay(&self, url: &str) -> Option<Duration> {
+        if self.proxy_blocked {
+            return None;
+        }
+        let parsed = reqwest::Url::parse(url).ok()?;
+        if !is_fetchable(&parsed) {
+            return None;
+        }
+        self.fetch_robots(&parsed).await.crawl_delay()
     }
 
     /// Whether the site's robots.txt lets us read this page.
@@ -789,6 +816,15 @@ impl PageReader {
             "application/xhtml+xml" => Some("application/xhtml+xml"),
             _ => None,
         };
+        let x_robots_tag = {
+            let values: Vec<String> = response
+                .headers()
+                .get_all("x-robots-tag")
+                .iter()
+                .filter_map(|value| value.to_str().ok().map(str::to_string))
+                .collect();
+            (!values.is_empty()).then(|| values.join(", "))
+        };
         // Read at most the configured decoded bytes, whatever Content-Length says.
         let max_bytes = self.max_body_bytes;
         let mut body = Vec::new();
@@ -815,6 +851,7 @@ impl PageReader {
                 url: response.url().clone(),
                 content: String::from_utf8_lossy(&body).into_owned(),
                 html_media_type,
+                x_robots_tag,
             })
         } else {
             Err(format!("not a text page ({content_type})"))

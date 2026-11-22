@@ -82,7 +82,10 @@ curl --fail --get 'http://127.0.0.1:29483/scrape' \
 - `raw`: 取得した本文そのもの（`max_chars` で打ち切り）
 - `include_fingerprint=1`: 本文の content fingerprint（16 桁 hex）を付ける
 
-`max_chars` は `read_page` と同じ範囲（既定 4000、上限 20000）。
+`max_chars` は `read_page` と同じ範囲（既定 4000、上限 20000）。`markdown`/`raw` が
+それで切られたとき `truncated: true`。`url` は最終配信 URL（リダイレクト後）で、
+`links` もそれを基準に解決される。`fingerprint` は可読本文全体のハッシュなので
+`max_chars` とは無関係に安定し、`/crawl` の同名フィールドと比較できる。
 未知の形式名・`url` の欠落や不正は 400、取得失敗は 502。
 
 `POST /scrape` は JSON ボディで最大 16 URL を一括取得する:
@@ -110,13 +113,19 @@ curl --fail --get 'http://127.0.0.1:29483/crawl' \
 
 - `limit`: ページ数の上限（既定 10、最大 50）
 - `depth`: 辿るリンク段数（既定 1、最大 3、0 はシードのみ）
-- `include_paths` / `exclude_paths`: 候補 URL の path+query に適用するカンマ区切り regex
-  （各 8 件まで。exclude が優先。シード自身には適用しない）
-- `max_chars`: ページごとの文字数上限（既定 4000、最大 20000）
+- `include_paths` / `exclude_paths`: 候補と実配信 URL の path+query に適用するカンマ区切り regex
+  （各 8 件まで。exclude が優先。リダイレクトでフィルタ外の path に着いた場合はそのページが
+  error になる。カンマを含む量指定子 `{m,n}` は書けない）
+- `max_chars`: ページごとの文字数上限（既定 4000、最大 20000。切ったページは `truncated: true`）
 
 全体 90 秒の期限があり、達したときは集めた分を `truncated: true` で返す。
-`meta[nofollow]` のページはリンクを展開しない（ページ自体は返す）。
-`rel="nofollow|ugc|sponsored"` のリンクは辿らない。
+`meta[nofollow]`・`X-Robots-Tag: nofollow` のページはリンクを展開しない（ページ自体は返す）。
+`rel="nofollow|ugc|sponsored"` のリンクは辿らない。robots.txt の `Crawl-delay` を指定した
+サイトには逐次・宣言間隔で取得する。
+各ページの `url` は最終配信 URL（リダイレクト後）。エントリの `url` で要求側と突き合せる
+必要がある場合は、この点に注意すること。
+シードの http→https のような origin を跨ぐリダイレクトは失敗扱いになる
+（`/scrape` では追従する）。
 失敗したページは `status: "error"` として理由を持ち、クロール全体は止まらない。
 シード自体が読めないときだけ 502。
 
@@ -171,9 +180,11 @@ loopback 以外を許すときは明示的に列挙する（DNS リバインデ�
 | `/extract` のレコード数 | 200 |
 | フィールド値の長さ | 2,000 文字 |
 | `/scrape` の `max_chars` | 20,000（既定 4,000） |
+| `/scrape` / `/crawl` のページごとのリンク数 | 2,000 |
 | `POST /scrape` の URL 数 | 16（同時 4 件・60 秒期限） |
 | `/crawl` のページ数 | 50（既定 10） |
 | `/crawl` の深さ | 3（既定 1） |
 | `/crawl` の path パターン | 各 8 件 |
+| `/crawl` のフロンティア | 10,000 候補 |
 | `/crawl` の全体期限 | 90 秒 |
 | `/mcp` のリクエスト本文 | 4 MiB（transport 既定） |
