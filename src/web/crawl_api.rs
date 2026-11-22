@@ -255,6 +255,10 @@ fn dissect(
             followable: Vec::new(),
         };
     };
+    // The served URL sets the crawl boundary; the declared `<base href>`
+    // sets how the page's own relative links resolve.
+    let served = base;
+    let base = crate::content::document_base(&document, url).unwrap_or_else(|| served.clone());
     let full = crate::content::main_markdown(&document, Some(&base), usize::MAX);
     let truncated = full.chars().count() > max_chars;
     let markdown = crate::content::truncate_markdown(&full, max_chars);
@@ -264,7 +268,7 @@ fn dissect(
     // (the page itself is still returned), and a redirect that landed off
     // the seed's origin would otherwise smuggle the frontier onto another
     // site — its links resolve against *its* origin, not ours.
-    let forbidden = !crate::crawl::same_origin(boundary, &base)
+    let forbidden = !crate::crawl::same_origin(boundary, &served)
         || crate::crawl::meta_directives(&document, crate::crawl::WEB_AGENT).nofollow
         || x_robots_tag
             .map(|value| crate::crawl::header_directives(value, crate::crawl::WEB_AGENT).nofollow)

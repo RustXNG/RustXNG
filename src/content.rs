@@ -647,7 +647,7 @@ impl<'a> Renderer<'a> {
                 Enter::Exit(Exit::List)
             }
             "li" => {
-                self.list_item();
+                self.list_item(element);
                 Enter::Exit(Exit::Block)
             }
             "blockquote" => {
@@ -867,7 +867,7 @@ impl<'a> Renderer<'a> {
             .push_str(&format!("![{alt}]({})", link_destination(&url)));
     }
 
-    fn list_item(&mut self) {
+    fn list_item(&mut self, element: &ElementRef<'_>) {
         self.flush_line();
         // A nested list indents by the width of the parent item's marker —
         // `10. ` needs four columns where `- ` needs two — a fixed two
@@ -881,6 +881,14 @@ impl<'a> Renderer<'a> {
         let Some(list) = self.lists.last_mut() else {
             return;
         };
+        // `<li value>` restarts the counter mid-list, like a browser does.
+        if let Some(value) = element
+            .value()
+            .attr("value")
+            .and_then(|value| value.parse().ok())
+        {
+            list.next = value;
+        }
         let marker = if list.ordered {
             let index = list.next;
             list.next += 1;
@@ -961,6 +969,16 @@ fn link_destination(url: &str) -> String {
     } else {
         url.to_string()
     }
+}
+
+/// The URL relative addresses resolve against: a declared `<base href>`
+/// wins over the served URL, exactly like a browser.
+pub(crate) fn document_base(html: &Html, served: &str) -> Option<url::Url> {
+    let served = url::Url::parse(served).ok()?;
+    let selector = scraper::Selector::parse("head base[href]").ok()?;
+    html.select(&selector)
+        .find_map(|element| element.value().attr("href"))
+        .map_or(Some(served.clone()), |href| served.join(href).ok())
 }
 
 /// Resolve `href`/`src` against the page URL: only web URLs are linked, so
@@ -1650,6 +1668,49 @@ mod tests {
         );
         let markdown = main_markdown(&html, None, usize::MAX);
         assert!(markdown.contains("a\\_"), "unescaped markup: {markdown}");
+    }
+
+    #[test]
+    fn markdown_ordered_list_honours_li_value() {
+        let html = Html::parse_document(
+            "<html><body><article><ol><li>a</li><li value=\"7\">b</li><li>c</li></ol>\
+             </article></body></html>",
+        );
+        let markdown = main_markdown(&html, None, usize::MAX);
+        assert_eq!(markdown, "1. a\n7. b\n8. c", "{markdown}");
+    }
+
+    #[test]
+    fn document_base_prefers_the_declared_base_href() {
+        let html = Html::parse_document(
+            "<html><head><base href=\"https://cdn.example.org/docs/\"></head>\
+             <body><p>x</p></body></html>",
+        );
+        let base = document_base(&html, "https://example.com/page").unwrap();
+        assert_eq!(base.as_str(), "https://cdn.example.org/docs/");
+
+        let relative =
+            Html::parse_document("<html><head><base href=\"/static/\"></head><body></body></html>");
+        let base = document_base(&relative, "https://example.com/page").unwrap();
+        assert_eq!(base.as_str(), "https://example.com/static/");
+
+        let plain = Html::parse_document("<html><body><p>x</p></body></html>");
+        let base = document_base(&plain, "https://example.com/page").unwrap();
+        assert_eq!(base.as_str(), "https://example.com/page");
+    }
+
+    #[test]
+    fn markdown_resolves_links_against_base_href() {
+        let html = Html::parse_document(
+            "<html><head><base href=\"https://cdn.example.org/docs/\"></head>\
+             <body><article><p><a href=\"a.html\">go</a></p></article></body></html>",
+        );
+        let base = document_base(&html, "https://example.com/page");
+        let markdown = main_markdown(&html, base.as_ref(), usize::MAX);
+        assert_eq!(
+            markdown, "[go](https://cdn.example.org/docs/a.html)",
+            "{markdown}"
+        );
     }
 
     #[test]

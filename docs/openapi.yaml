@@ -132,7 +132,11 @@ components:
         description: { type: string, description: "meta[name=description] または og:description" }
         canonical: { type: string, description: "配信 URL で解決した link[rel=canonical]" }
         language: { type: string, description: "<html lang> の値" }
-        markdown: { type: string, description: 構造を保持した Markdown（見出し・リンク・リスト・コードフェンス・引用・表） }
+        media_type:
+          type: string
+          enum: [pdf]
+          description: "pdf のときのみ返る。markup 由来のフィールドが空なのは失敗ではなく性質上のもの"
+        markdown: { type: string, description: 構造を保持した Markdown（見出し・リンク・リスト・コードフェンス・引用・表）。PDF では抽出テキスト }
         links:
           type: array
           items: { type: string }
@@ -308,6 +312,8 @@ paths:
         リスト・コード・引用・表の構造を保持した Markdown）、`links`（同一 origin の
         リンク）、`records`（構造化レコード）、`raw`（取得本文）。
         `title`/`description`/`canonical`/`language` メタデータも常に返す。
+        相対リンクは最終配信 URL またはページ宣言の `<base href>` で解決する。
+        PDF は `markdown` に抽出テキストを返す（markup 由来のフィールドは空）。
         検証済みリーダー（非公開アドレス拒否・robots.txt 遵守）を使い、limiter の対象。
       parameters:
         - { name: url, in: query, required: true, schema: { type: string }, description: 対象 URL（絶対 http(s)） }
@@ -331,6 +337,7 @@ paths:
       summary: 複数ページの一括取得
       description: |
         `urls`（16 件まで）を同時 4 件・全体 60 秒の期限で取得する。
+        同一 URL の重複エントリは 1 回の取得を共有し、結果は要求順に複製される。
         1 件の失敗はその URL の `status: "error"` に留まり、バッチ全体は失敗しない。
       requestBody:
         required: true

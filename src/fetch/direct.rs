@@ -372,7 +372,22 @@ enum PageBody {
         /// them to honour a `nofollow` the markup never mentions.
         x_robots_tag: Option<String>,
     },
-    Pdf(Vec<u8>),
+    Pdf {
+        bytes: Vec<u8>,
+        url: reqwest::Url,
+    },
+}
+
+/// A served page with its kind preserved for a caller that wants more than
+/// text: markup it parses itself, or PDF bytes it extracts.
+pub enum ServedBody {
+    Markup {
+        body: String,
+        x_robots_tag: Option<String>,
+    },
+    Pdf {
+        bytes: Vec<u8>,
+    },
 }
 
 /// Extracted page text and whether the readable source exceeded the limit.
@@ -579,7 +594,7 @@ impl PageReader {
                 .await
                 .map_err(|error| error.to_string())?
             }
-            PageBody::Pdf(bytes) => super::pdf::extract(bytes, max_chars).await?,
+            PageBody::Pdf { bytes, .. } => super::pdf::extract(bytes, max_chars).await?,
         };
         if text.is_empty() {
             return Err("the page has no readable text".into());
@@ -639,6 +654,49 @@ impl PageReader {
         url: &str,
         origin: Option<&reqwest::Url>,
     ) -> Result<(String, String, Option<String>), String> {
+        match self.fetch_served(url, origin).await? {
+            (
+                PageBody::Text {
+                    content,
+                    url: final_url,
+                    x_robots_tag,
+                    ..
+                },
+                _,
+            ) => Ok((content, final_url.to_string(), x_robots_tag)),
+            (PageBody::Pdf { .. }, _) => Err("the page is a PDF, not markup".into()),
+        }
+    }
+
+    /// The served body of a page for `/scrape`: markup to parse, or PDF
+    /// bytes to extract — with the address it was finally served from.
+    /// The same reachability checks as [`Self::raw`] apply.
+    pub async fn served_resolved(&self, url: &str) -> Result<(ServedBody, String), String> {
+        match self.fetch_served(url, None).await? {
+            (
+                PageBody::Text {
+                    content,
+                    url: final_url,
+                    x_robots_tag,
+                    ..
+                },
+                _,
+            ) => Ok((
+                ServedBody::Markup {
+                    body: content,
+                    x_robots_tag,
+                },
+                final_url.to_string(),
+            )),
+            (PageBody::Pdf { bytes, url }, _) => Ok((ServedBody::Pdf { bytes }, url.to_string())),
+        }
+    }
+
+    async fn fetch_served(
+        &self,
+        url: &str,
+        origin: Option<&reqwest::Url>,
+    ) -> Result<(PageBody, String), String> {
         if self.source.is_some() {
             return Err("raw reads require the direct page fetch provider".into());
         }
@@ -654,21 +712,16 @@ impl PageReader {
             .acquire()
             .await
             .map_err(|error| error.to_string())?;
-        match tokio::time::timeout(
+        let body = tokio::time::timeout(
             FETCH_TIMEOUT,
             self.fetch(parsed, &AcceptLanguage::default(), true, origin),
         )
         .await
-        .map_err(|_| "the page took too long to load".to_string())??
-        {
-            PageBody::Text {
-                content,
-                url: final_url,
-                x_robots_tag,
-                ..
-            } => Ok((content, final_url.to_string(), x_robots_tag)),
-            PageBody::Pdf(_) => Err("the page is a PDF, not markup".into()),
-        }
+        .map_err(|_| "the page took too long to load".to_string())??;
+        let final_url = match &body {
+            PageBody::Text { url, .. } | PageBody::Pdf { url, .. } => url.to_string(),
+        };
+        Ok((body, final_url))
     }
 
     /// The pause the site's robots.txt asks for between two requests, when
@@ -843,7 +896,10 @@ impl PageReader {
             body.extend_from_slice(&chunk);
         }
         if body.starts_with(b"%PDF-") {
-            Ok(PageBody::Pdf(body))
+            Ok(PageBody::Pdf {
+                bytes: body,
+                url: response.url().clone(),
+            })
         } else if is_pdf {
             Err("the response is not a PDF document".into())
         } else if is_text || is_markup {

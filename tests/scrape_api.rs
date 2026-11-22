@@ -3,6 +3,8 @@
 //! page reads. Nothing leaves the test process.
 
 use std::net::SocketAddr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use axum::Router;
 use axum::body::Body;
@@ -46,18 +48,33 @@ fn settings_for(base_url: &str) -> Settings {
     settings
 }
 
-/// Start the page fixture and return the address `example.com` is pinned to.
-async fn start_fixture() -> SocketAddr {
+/// Start the page fixture and return the address `example.com` is pinned
+/// to plus a counter of fetches the fixture served.
+async fn start_fixture() -> (SocketAddr, Arc<AtomicUsize>) {
+    let fetches = Arc::new(AtomicUsize::new(0));
+    let counter = fetches.clone();
     let app = Router::new()
         .route("/robots.txt", get(|| async { "User-agent: *\nAllow: /\n" }))
         .route(
             "/page",
-            get(|| async { ([(header::CONTENT_TYPE, "text/html")], PAGE) }),
+            get(move || {
+                counter.fetch_add(1, Ordering::SeqCst);
+                async move { ([(header::CONTENT_TYPE, "text/html")], PAGE) }
+            }),
+        )
+        .route(
+            "/doc.pdf",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "application/pdf")],
+                    include_bytes!("fixtures/japanese.pdf").as_slice(),
+                )
+            }),
         );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    address
+    (address, fetches)
 }
 
 /// The application under test: `example.com` resolves to the fixture, so
@@ -120,7 +137,7 @@ async fn post_json(
 
 #[tokio::test]
 async fn scrape_returns_markdown_links_records_and_a_fingerprint() {
-    let address = start_fixture().await;
+    let (address, _) = start_fixture().await;
     let app = scrape_app(address);
     let url = page_url(address, "/page");
     let (status, json) = get_uri(
@@ -171,7 +188,7 @@ async fn scrape_returns_markdown_links_records_and_a_fingerprint() {
 
 #[tokio::test]
 async fn the_default_format_is_markdown_only() {
-    let address = start_fixture().await;
+    let (address, _) = start_fixture().await;
     let app = scrape_app(address);
     let url = page_url(address, "/page");
     let (status, json) = get_uri(&app, &format!("/scrape?url={}", encoded(&url))).await;
@@ -184,7 +201,7 @@ async fn the_default_format_is_markdown_only() {
 
 #[tokio::test]
 async fn an_unknown_format_is_a_bad_request() {
-    let address = start_fixture().await;
+    let (address, _) = start_fixture().await;
     let app = scrape_app(address);
     let url = page_url(address, "/page");
     let (status, json) = get_uri(
@@ -201,7 +218,7 @@ async fn an_unknown_format_is_a_bad_request() {
 
 #[tokio::test]
 async fn a_missing_or_non_http_url_is_a_bad_request() {
-    let address = start_fixture().await;
+    let (address, _) = start_fixture().await;
     let app = scrape_app(address);
     for uri in [
         "/scrape",
@@ -217,7 +234,7 @@ async fn a_missing_or_non_http_url_is_a_bad_request() {
 
 #[tokio::test]
 async fn a_failed_fetch_is_a_bad_gateway() {
-    let address = start_fixture().await;
+    let (address, _) = start_fixture().await;
     let app = scrape_app(address);
     // No route serves /absent: the fixture answers 404 and the reader fails.
     let url = page_url(address, "/absent");
@@ -228,7 +245,7 @@ async fn a_failed_fetch_is_a_bad_gateway() {
 
 #[tokio::test]
 async fn max_chars_bounds_the_markdown_and_marks_truncated() {
-    let address = start_fixture().await;
+    let (address, _) = start_fixture().await;
     let app = scrape_app(address);
     let url = page_url(address, "/page");
     let (status, json) = get_uri(&app, &format!("/scrape?url={}&max_chars=5", encoded(&url))).await;
@@ -241,7 +258,7 @@ async fn max_chars_bounds_the_markdown_and_marks_truncated() {
 
 #[tokio::test]
 async fn a_batch_reports_each_url_on_its_own() {
-    let address = start_fixture().await;
+    let (address, _) = start_fixture().await;
     let app = scrape_app(address);
     let good = page_url(address, "/page");
     let bad = page_url(address, "/absent");
@@ -280,8 +297,55 @@ async fn a_batch_reports_each_url_on_its_own() {
 }
 
 #[tokio::test]
+async fn scrape_extracts_text_from_a_pdf() {
+    let (address, _) = start_fixture().await;
+    let app = scrape_app(address);
+    let pdf = page_url(address, "/doc.pdf");
+    let (status, json) = get_uri(
+        &app,
+        &format!(
+            "/scrape?url={}&formats=markdown,links&include_fingerprint=1",
+            encoded(&pdf)
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(json["status"], "ok", "{json}");
+    let markdown = json["markdown"].as_str().unwrap();
+    assert!(!markdown.is_empty(), "{json}");
+    assert_eq!(json["links"], serde_json::json!([]), "{json}");
+    assert_eq!(json["fingerprint"].as_str().unwrap().len(), 16);
+    assert!(json.get("title").is_none(), "{json}");
+}
+
+#[tokio::test]
+async fn a_batch_fetches_a_repeated_url_once() {
+    let (address, fetches) = start_fixture().await;
+    let app = scrape_app(address);
+    let page = page_url(address, "/page");
+    let (status, json) = post_json(
+        &app,
+        "/scrape",
+        serde_json::json!({
+            "urls": [&page, &page, page_url(address, "/absent"), &page],
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    let results = json["results"].as_array().unwrap();
+    assert_eq!(results.len(), 4, "{json}");
+    // Duplicates share the first fetch's outcome, errors included.
+    for index in [0, 1, 3] {
+        assert_eq!(results[index]["status"], "ok", "{json}");
+        assert_eq!(results[index]["markdown"], results[0]["markdown"]);
+    }
+    assert_eq!(results[2]["status"], "error", "{json}");
+    assert_eq!(fetches.load(Ordering::Relaxed), 1, "one fetch total");
+}
+
+#[tokio::test]
 async fn a_batch_rejects_empty_and_oversized_url_lists() {
-    let address = start_fixture().await;
+    let (address, _) = start_fixture().await;
     let app = scrape_app(address);
     let (status, json) = post_json(&app, "/scrape", serde_json::json!({"urls": []})).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{json}");
@@ -296,7 +360,7 @@ async fn a_batch_rejects_empty_and_oversized_url_lists() {
 
 #[tokio::test]
 async fn a_batch_rejects_an_unknown_format_too() {
-    let address = start_fixture().await;
+    let (address, _) = start_fixture().await;
     let app = scrape_app(address);
     let (status, json) = post_json(
         &app,

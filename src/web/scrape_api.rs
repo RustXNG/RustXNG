@@ -116,6 +116,10 @@ pub struct ScrapeResult {
     /// The page's `<html lang>` value.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
+    /// `pdf` when the served body was a document rather than markup — the
+    /// metadata/links fields are then empty by nature, not by failure.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub media_type: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub markdown: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -144,6 +148,7 @@ impl ScrapeResult {
             description: None,
             canonical: None,
             language: None,
+            media_type: None,
             markdown: None,
             links: None,
             records: None,
@@ -169,9 +174,42 @@ pub(crate) async fn scrape_one(
     // and its links resolve against it — redirects would otherwise
     // misattribute content to the requested address and mis-resolve every
     // relative href.
-    let (body, final_url) = match crate::extract::body_resolved(reader, url).await {
-        Ok(body) => body,
+    let (served, final_url) = match reader.served_resolved(url).await {
+        Ok(served) => served,
         Err(message) => return ScrapeResult::failed(url, message, started),
+    };
+    if let crate::fetch::ServedBody::Pdf { bytes } = served {
+        // A PDF has no markup to parse: the `markdown` field carries the
+        // extracted text, and formats that need markup stay absent.
+        return match crate::fetch::pdf::extract(bytes, usize::MAX).await {
+            Ok(text) => {
+                let truncated = text.chars().count() > max_chars;
+                ScrapeResult {
+                    url: final_url,
+                    status: "ok",
+                    error: None,
+                    elapsed_ms: started.elapsed().as_millis() as u64,
+                    truncated,
+                    title: None,
+                    description: None,
+                    canonical: None,
+                    language: None,
+                    media_type: Some("pdf"),
+                    markdown: formats
+                        .contains(&Format::Markdown)
+                        .then(|| crate::content::truncate(&text, max_chars)),
+                    links: formats.contains(&Format::Links).then(Vec::new),
+                    records: formats.contains(&Format::Records).then(Vec::new),
+                    raw: None,
+                    fingerprint: include_fingerprint
+                        .then(|| format!("{:016x}", crate::crawl::content_fingerprint(&text))),
+                }
+            }
+            Err(message) => ScrapeResult::failed(&final_url, message, started),
+        };
+    }
+    let crate::fetch::ServedBody::Markup { body, .. } = served else {
+        unreachable!("non-PDF bodies are markup")
     };
     let owned_url = final_url;
     let owned_formats = formats.to_vec();
@@ -181,8 +219,9 @@ pub(crate) async fn scrape_one(
     let derived = tokio::task::spawn_blocking(move || {
         let document = scraper::Html::parse_document(&body);
         // Metadata and links resolve against the URL the page was served
-        // from, so a redirect cannot mislabel canonicals or relative hrefs.
-        let base = reqwest::Url::parse(&owned_url).ok();
+        // from — or the `<base href>` it declares — so a redirect cannot
+        // mislabel canonicals or relative hrefs.
+        let base = crate::content::document_base(&document, &owned_url);
         let mut result = ScrapeResult {
             url: owned_url,
             status: "ok",
@@ -193,6 +232,7 @@ pub(crate) async fn scrape_one(
             description: crate::content::meta_description(&document),
             canonical: crate::content::canonical_url(&document, base.as_ref()),
             language: crate::content::page_language(&document),
+            media_type: None,
             markdown: None,
             links: None,
             records: None,
@@ -401,9 +441,22 @@ pub async fn scrape_batch(
         .unwrap_or(DEFAULT_CHARS)
         .clamp(1, MAX_CHARS);
     let include_fingerprint = request.include_fingerprint;
+    // One fetch per distinct URL: `canonical` maps each slot to the index
+    // of the URL's first occurrence, so a repeated entry shares the fetch.
+    let mut first_of: std::collections::HashMap<String, usize> =
+        std::collections::HashMap::with_capacity(request.urls.len());
+    let canonical: Vec<usize> = request
+        .urls
+        .iter()
+        .enumerate()
+        .map(|(index, url)| *first_of.entry(url.trim().to_string()).or_insert(index))
+        .collect();
     let semaphore = Arc::new(tokio::sync::Semaphore::new(BATCH_CONCURRENCY));
     let mut pending = FuturesUnordered::new();
     for (index, url) in request.urls.iter().enumerate() {
+        if canonical[index] != index {
+            continue;
+        }
         let reader = state.searcher.page_reader.clone();
         let semaphore = semaphore.clone();
         let formats = formats.clone();
@@ -426,12 +479,14 @@ pub async fn scrape_batch(
     };
     let _ = tokio::time::timeout(BATCH_DEADLINE, collect).await;
     // A deadline expiry drops the futures still waiting in `pending`; their
-    // slots stay None and are reported as errors below.
+    // slots stay None and are reported as errors below. Repeated URLs take
+    // the result their first occurrence fetched.
     drop(pending);
-    let results = slots
-        .into_iter()
-        .zip(&request.urls)
-        .map(|(slot, url)| match slot {
+    let results = request
+        .urls
+        .iter()
+        .enumerate()
+        .map(|(index, url)| match slots[canonical[index]].clone() {
             Some(result) => result,
             None => ScrapeResult::failed(
                 url,
@@ -515,6 +570,7 @@ mod tests {
             description: None,
             canonical: None,
             language: None,
+            media_type: None,
             markdown: Some("readable text".into()),
             links: None,
             records: None,

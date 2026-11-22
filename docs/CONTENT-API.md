@@ -77,11 +77,15 @@ curl --fail --get 'http://127.0.0.1:29483/scrape' \
 1 回の取得から、要求した形式だけを返す:
 
 - `markdown`（既定）: 見出し・リンク・リスト・コードフェンス・引用・表の構造を
-  保持した Markdown。リンクは最終配信 URL で絶対解決される
+  保持した Markdown。リンクは最終配信 URL（またはページ宣言の `<base href>`）で
+  絶対解決される
 - `links`: 同一 origin のリンク一覧（正規化・重複除去済み）
 - `records`: `/extract` と同じ構造化レコード
 - `raw`: 取得した本文そのもの（`max_chars` で打ち切り）
 - `include_fingerprint=1`: 本文の content fingerprint（16 桁 hex）を付ける
+
+PDF ページは `markdown` に抽出テキストを返す（markup 由来の title・links・
+records・raw は空）。抽出には `pdftotext`（Poppler）が必要。
 
 メタデータは常に返す: `title`（`<title>` または `og:title`）、`description`
 （`meta[name=description]` または `og:description`）、`canonical`（`rel=canonical`
@@ -102,7 +106,8 @@ curl --fail -X POST 'http://127.0.0.1:29483/scrape' \
 ```
 
 同時 4 件・全体 60 秒の期限付き。1 件の失敗はその URL の `status: "error"` に留まり、
-バッチ全体は失敗しない。結果は要求順に並ぶ。
+バッチ全体は失敗しない。結果は要求順に並ぶ。同一 URL の重複エントリは 1 回の
+取得を共有する。
 
 ## `/crawl` — サイト内を幅優先で取得する
 
