@@ -223,6 +223,8 @@ PDF は `markdown` に抽出テキストを返すリーフで、リンクは展�
 http = true
 # リバースプロキシ配下なら公開ホスト名を列挙する（空なら loopback のみ）
 allowed_hosts = ["search.example.org"]
+# 公開デプロイでは共有シークレットを必須にする（空なら無認証 — loopback 向け）
+auth_token = "long-random-secret"
 ```
 
 有効にすると HTTP リスナーに `/mcp` が生え、stdio 版と同じツール（`search` /
@@ -244,6 +246,8 @@ curl -s -X POST 'http://127.0.0.1:29483/mcp' \
 `/mcp` は `read_page` と同じ取得能力をリモートのエージェントに渡す。公開インスタンスでは
 意図的に開くものなので、既定は無効にしてある。`allowed_hosts` は Host ヘッダの検査に使い、
 loopback 以外を許すときは明示的に列挙する（DNS リバインディング対策）。
+`auth_token` を設定すると `Authorization: Bearer <token>` を全リクエストに要求する
+（401 で拒否）。公開するなら設定するか、認証プロキシを前に置くこと。
 
 ## 制限
 

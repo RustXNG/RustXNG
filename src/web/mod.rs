@@ -81,6 +81,7 @@ pub fn router(state: AppState) -> Router {
         Some(mcp_http::router(
             state.searcher.clone(),
             state.searcher.settings.mcp.allowed_hosts.clone(),
+            state.searcher.settings.mcp.auth_token.clone(),
         ))
     } else {
         None

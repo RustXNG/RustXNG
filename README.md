@@ -53,7 +53,7 @@ Start the built-in MCP server:
 rustxng mcp
 ```
 
-The same tools are also served over HTTP at `/mcp` when `mcp.http` is enabled in settings — see [docs/CONTENT-API.md](docs/CONTENT-API.md) for a `curl` handshake. For a public deployment, put the endpoint behind an authenticating proxy; the `mcp.allowed_hosts` setting restricts which `Host` values it answers.
+The same tools are also served over HTTP at `/mcp` when `mcp.http` is enabled in settings — see [docs/CONTENT-API.md](docs/CONTENT-API.md) for a `curl` handshake. For a public deployment, set `mcp.auth_token` (requests must send `Authorization: Bearer <token>`) or put the endpoint behind an authenticating proxy; `mcp.allowed_hosts` restricts which `Host` values it answers.
 
 MCP exposes three read-only tools:
 
