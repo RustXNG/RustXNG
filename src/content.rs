@@ -1249,6 +1249,16 @@ pub(crate) fn meta_refresh_target(html: &Html, base: Option<&url::Url>) -> Optio
         })
 }
 
+/// The page's lead image: `og:image` first, then the social variants
+/// sites emit (`twitter:image`, `twitter:image:src`), resolved against
+/// the served URL.
+pub(crate) fn lead_image(html: &Html, base: Option<&url::Url>) -> Option<String> {
+    meta_property(html, "og:image")
+        .or_else(|| meta_property(html, "twitter:image"))
+        .or_else(|| meta_property(html, "twitter:image:src"))
+        .and_then(|href| resolve_link(base, &href))
+}
+
 /// The declared canonical URL of the page, resolved like a link. `rel` is a
 /// token list compared case-insensitively: `rel="Canonical alternate"` counts.
 pub(crate) fn canonical_url(html: &Html, base: Option<&url::Url>) -> Option<String> {

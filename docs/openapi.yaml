@@ -158,6 +158,7 @@ components:
         title: { type: string, description: "<title> または og:title" }
         description: { type: string, description: "meta[name=description] または og:description" }
         canonical: { type: string, description: "配信 URL で解決した link[rel=canonical]" }
+        image: { type: string, description: "og:image/twitter:image のリード画像（配信 URL で解決）" }
         language: { type: string, description: "<html lang> の値" }
         media_type:
           type: string
@@ -260,6 +261,7 @@ components:
         language: { type: string, description: "<html lang> の値" }
         description: { type: string, description: "meta[name=description] または og:description" }
         canonical: { type: string, description: "link[rel=canonical]（配信 URL で解決）" }
+        image: { type: string, description: "og:image/twitter:image のリード画像（配信 URL で解決）" }
         feeds:
           type: array
           items: { type: string }

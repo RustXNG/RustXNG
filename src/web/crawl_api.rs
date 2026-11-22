@@ -171,6 +171,10 @@ pub struct CrawledPage {
     /// `link[rel=canonical]` resolved against the served URL.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub canonical: Option<String>,
+    /// The page's lead image (`og:image` or the social variants) —
+    /// scrape parity.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
     /// Syndication feeds the page advertises — scrape parity.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub feeds: Option<Vec<String>>,
@@ -252,6 +256,7 @@ impl PageOutcome {
                 language: None,
                 description: None,
                 canonical: None,
+                image: None,
                 feeds: None,
             },
             followable: Vec::new(),
@@ -332,6 +337,7 @@ struct Dissected {
     language: Option<String>,
     description: Option<String>,
     canonical: Option<String>,
+    image: Option<String>,
     feeds: Option<Vec<String>>,
 }
 
@@ -395,6 +401,7 @@ fn dissect(
             language: crate::content::page_language(&document),
             description: crate::content::meta_description(&document),
             canonical: crate::content::canonical_url(&document, None),
+            image: crate::content::lead_image(&document, None),
             feeds: {
                 let feeds = crate::content::feed_links(&document, None);
                 (!feeds.is_empty()).then_some(feeds)
@@ -460,6 +467,7 @@ fn dissect(
         language: crate::content::page_language(&document),
         description: crate::content::meta_description(&document),
         canonical: crate::content::canonical_url(&document, Some(&base)),
+        image: crate::content::lead_image(&document, Some(&base)),
         feeds: {
             let feeds = crate::content::feed_links(&document, Some(&base));
             (!feeds.is_empty()).then_some(feeds)
@@ -549,6 +557,7 @@ async fn fetch_page(
                         language: None,
                         description: None,
                         canonical: None,
+                        image: None,
                         feeds: None,
                     },
                     followable: Vec::new(),
@@ -628,6 +637,7 @@ async fn fetch_page(
             language: parts.language,
             description: parts.description,
             canonical: parts.canonical,
+            image: parts.image,
             feeds: parts.feeds,
         },
         followable: parts.followable,
@@ -1049,6 +1059,7 @@ mod tests {
                     language: None,
                     description: None,
                     canonical: None,
+                    image: None,
                     feeds: None,
                 },
                 CrawledPage {
@@ -1079,6 +1090,7 @@ mod tests {
                     language: None,
                     description: None,
                     canonical: None,
+                    image: None,
                     feeds: None,
                 },
             ],

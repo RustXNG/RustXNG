@@ -30,6 +30,7 @@ const PAGE: &str = concat!(
     r#"<link rel="alternate" type="application/rss+xml" href="/feed.xml">"#,
     r#"<link rel="alternate" type="text/css" href="/print.css">"#,
     r#"<link rel="alternate" hreflang="fr" href="/fr/page">"#,
+    r#"<meta property="og:image" content="/img/lead.png">"#,
     r#"<link rel="alternate" hreflang="x-default" href="/page">"#,
     "</head><body>",
     r#"<nav><a href="/nav">Nav</a></nav>"#,
@@ -457,6 +458,11 @@ async fn scrape_returns_markdown_links_records_and_a_fingerprint() {
             "x-default": page_url(address, "/page"),
         }),
         "hreflang variants, resolved against the served URL: {json}"
+    );
+    assert_eq!(
+        json["image"],
+        serde_json::json!(page_url(address, "/img/lead.png")),
+        "og:image lead image, resolved against the served URL: {json}"
     );
 
     let fingerprint = json["fingerprint"].as_str().unwrap();

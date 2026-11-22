@@ -122,6 +122,10 @@ pub struct ScrapeResult {
     /// `link[rel=canonical]` resolved against the served URL.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub canonical: Option<String>,
+    /// The page's lead image (`og:image` or the social variants),
+    /// resolved against the served URL.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
     /// The page's `<html lang>` value.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
@@ -209,6 +213,7 @@ impl ScrapeResult {
             title: None,
             description: None,
             canonical: None,
+            image: None,
             language: None,
             media_type: None,
             last_modified: None,
@@ -284,6 +289,7 @@ pub(crate) async fn scrape_one(
                 title: None,
                 description: None,
                 canonical: None,
+                image: None,
                 language: None,
                 media_type: None,
                 last_modified,
@@ -328,6 +334,7 @@ pub(crate) async fn scrape_one(
                         title: None,
                         description: None,
                         canonical: None,
+                        image: None,
                         language: None,
                         media_type: Some("pdf"),
                         last_modified,
@@ -398,6 +405,7 @@ pub(crate) async fn scrape_one(
                 title: crate::content::page_title(&document),
                 description: crate::content::meta_description(&document),
                 canonical: crate::content::canonical_url(&document, base.as_ref()),
+                image: crate::content::lead_image(&document, base.as_ref()),
                 language: crate::content::page_language(&document),
                 media_type: None,
                 last_modified,
@@ -861,6 +869,7 @@ mod tests {
             title: Some("Example".into()),
             description: None,
             canonical: None,
+            image: None,
             language: None,
             media_type: None,
             last_modified: None,
