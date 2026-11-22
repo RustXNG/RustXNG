@@ -53,6 +53,8 @@ Start the built-in MCP server:
 rustxng mcp
 ```
 
+The same tools are also served over HTTP at `/mcp` when `mcp.http` is enabled in settings — see [docs/CONTENT-API.md](docs/CONTENT-API.md) for a `curl` handshake. For a public deployment, put the endpoint behind an authenticating proxy; the `mcp.allowed_hosts` setting restricts which `Host` values it answers.
+
 MCP exposes three read-only tools:
 
 - `search` returns up to 10 ranked results. The default is 5, with snippets limited to 500 characters.
@@ -66,6 +68,15 @@ Page fetching checks destinations and redirects for non-public addresses and fol
 Use `accept_language`, for example `"ko-KR,ko;q=0.9,en;q=0.8"`, to request a page-language preference in MCP `read_page` or HTTP `include_raw_content`. Omission sends no language header; each preference has its own cached page. See [validation, providers, and pagination](docs/COMPATIBILITY.md#ページ本文の言語).
 
 For page text, `include_raw_content=1` uses the HTTP API. The API also exposes agent-facing endpoints beyond `/search`: `/scrape` (one page as Markdown, metadata, links and records, including a POST batch), `/crawl` (bounded breadth-first walk with robots.txt and crawl-delay pacing), `/map` (sitemap and seed-link URL listing) and `/extract` (JSON-LD, definition-list and table records). See [docs/CONTENT-API.md](docs/CONTENT-API.md) for parameters and response shapes. PDF text extraction requires Poppler (`pdftotext`); scanned PDFs require a separate OCR tool. JavaScript-rendered pages need the optional [Firefox renderer](tools/page-renderer/README.md). Neither is enabled automatically by a standalone release binary.
+
+Try them in one line each:
+
+```bash
+curl --fail --get 'http://127.0.0.1:29483/scrape'  --data-urlencode 'url=https://example.com'
+curl --fail --get 'http://127.0.0.1:29483/crawl'   --data-urlencode 'url=https://example.com' --data 'depth=1&limit=5'
+curl --fail --get 'http://127.0.0.1:29483/map'     --data-urlencode 'url=https://example.com'
+curl --fail --get 'http://127.0.0.1:29483/extract' --data-urlencode 'url=https://example.com'
+```
 
 With `include_raw_content=1`, every result reports `raw_content_status` (`ok`, `not_requested`, `too_large`, `fetch_failed`, `robots_blocked`, `extract_failed`, `render_failed`, or `unknown`) and, where available, a short `raw_content_error` message, so a client can decide whether to retry or give up from the response alone. The page body limit is configurable through `raw_content_max_bytes` (default 4 MiB, bounded at 32 MiB), and a failed page renderer keeps the static text by default (`page_renderer_fallback = "static"`).
 
