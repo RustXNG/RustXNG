@@ -97,6 +97,10 @@ pub struct CrawledPage {
     /// the message.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error_kind: Option<&'static str>,
+    /// Seconds the site's numeric `Retry-After` hint asked for — an agent
+    /// can schedule its retry without parsing the message text.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retry_after_secs: Option<u64>,
     /// `<title>` or `og:title` of the served page.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
@@ -214,6 +218,7 @@ impl PageOutcome {
                 status: "error",
                 error: Some(reason.to_string()),
                 error_kind: Some(crate::crawl::error_kind(reason)),
+                retry_after_secs: crate::crawl::retry_after_secs(reason),
                 title: None,
                 last_modified: None,
                 etag: None,
@@ -485,6 +490,7 @@ async fn fetch_page(
                         status: "ok",
                         error: None,
                         error_kind: None,
+                        retry_after_secs: None,
                         title: None,
                         last_modified,
                         etag,
@@ -562,6 +568,7 @@ async fn fetch_page(
             status: "ok",
             error: None,
             error_kind: None,
+            retry_after_secs: None,
             title: parts.title,
             last_modified,
             etag,
@@ -593,15 +600,7 @@ fn throttle_delay(error: &str) -> Option<Duration> {
     if !error.contains("the page answered 429") && !error.contains("the page answered 503") {
         return None;
     }
-    let hinted = error
-        .split("retry after ")
-        .nth(1)
-        .and_then(|tail| {
-            let digits: String = tail.chars().take_while(|c| c.is_ascii_digit()).collect();
-            digits.parse::<u64>().ok()
-        })
-        .unwrap_or(1)
-        .min(6);
+    let hinted = crate::crawl::retry_after_secs(error).unwrap_or(1).min(6);
     Some(Duration::from_secs(hinted))
 }
 
@@ -986,6 +985,7 @@ mod tests {
                     status: "ok",
                     error: None,
                     error_kind: None,
+                    retry_after_secs: None,
                     title: Some("Root".into()),
                     last_modified: None,
                     etag: None,
@@ -1011,6 +1011,7 @@ mod tests {
                     status: "error",
                     error: Some("robots".into()),
                     error_kind: Some("robots"),
+                    retry_after_secs: None,
                     title: None,
                     last_modified: None,
                     etag: None,

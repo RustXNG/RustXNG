@@ -190,6 +190,9 @@ curl --fail --get 'http://127.0.0.1:29483/crawl' \
 HTTP エンベロープも同じ形: 400 バリデーション失敗は `error_kind: "validation"`、
 502 上流失敗はページエラーと同じ分類。MCP `scrape_page` のエラー文字列には
 `[kind]` として載る。
+`429`/`503` のエラーエントリには、数値で送られた `Retry-After` が
+`retry_after_secs`（秒）として入る — エージェントは本文を解析せず
+再試行をスケジュールできる（HTTP-date 形式は `error` 本文のみに残る）。
 PDF は `markdown` に抽出テキストを返すリーフで、リンクは展開しない
 （`/scrape` と同じく `pdftotext` が必要）。ページは `title` だけでなく
 `author`・`published`・`modified` も返し、サーバが送った `last_modified` と

@@ -233,6 +233,18 @@ async fn start_fixture() -> (SocketAddr, Arc<AtomicUsize>) {
                 )
             }),
         )
+        // Always throttled with a numeric hint: the echo becomes the
+        // machine-readable retry_after_secs on the error entry.
+        .route(
+            "/dead",
+            get(|| async move {
+                (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    [(header::RETRY_AFTER, "2")],
+                    "slow down",
+                )
+            }),
+        )
         // Cross-origin redirect: the foreign handler answers 304 only when
         // the caller's validator actually leaked across origins.
         .route(
@@ -1122,4 +1134,23 @@ async fn batch_entries_validate_each_url_before_fetching() {
         Some(page_url(address, "/page").as_str()),
         "{good}"
     );
+}
+
+#[tokio::test]
+async fn a_numeric_retry_after_hint_is_machine_readable() {
+    let (address, _) = start_fixture().await;
+    let app = scrape_app(address);
+    // /dead always answers 429 + Retry-After: 2 — the one internal retry
+    // waits it out, then the error entry carries the hint as a number.
+    let (status, json) = post_json(
+        &app,
+        "/scrape",
+        serde_json::json!({ "urls": [page_url(address, "/dead")] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    let page = &json["results"][0];
+    assert_eq!(page["status"].as_str(), Some("error"), "{page}");
+    assert_eq!(page["error_kind"].as_str(), Some("upstream"), "{page}");
+    assert_eq!(page["retry_after_secs"].as_u64(), Some(2), "{page}");
 }

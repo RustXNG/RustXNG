@@ -160,6 +160,22 @@ pub fn error_kind(message: &str) -> &'static str {
     }
 }
 
+/// Seconds a `Retry-After` hint embedded in a fetch error asks callers to
+/// wait — only the numeric form is machine-readable; an HTTP-date stays
+/// in the message text.
+pub fn retry_after_secs(message: &str) -> Option<u64> {
+    let digits: String = message
+        .split("retry after ")
+        .nth(1)?
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    if digits.is_empty() {
+        return None;
+    }
+    digits.parse().ok()
+}
+
 /// Directives from an `X-Robots-Tag` header value. A value may start with a
 /// user agent token (`rustxng-index: noindex`); only tokens for `agent` (or
 /// `*`) apply — rules addressed to other bots are ignored.

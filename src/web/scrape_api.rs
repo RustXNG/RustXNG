@@ -106,6 +106,10 @@ pub struct ScrapeResult {
     /// the message.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error_kind: Option<&'static str>,
+    /// Seconds the site's numeric `Retry-After` hint asked for — an agent
+    /// can schedule its retry without parsing the message text.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retry_after_secs: Option<u64>,
     pub elapsed_ms: u64,
     /// The `markdown` text hit `max_chars`.
     pub truncated: bool,
@@ -193,11 +197,13 @@ impl ScrapeResult {
     /// entry instead of failing the whole request.
     fn failed(url: &str, message: String, started: Instant) -> Self {
         let error_kind = Some(crate::crawl::error_kind(&message));
+        let retry_after_secs = crate::crawl::retry_after_secs(&message);
         Self {
             url: url.to_string(),
             status: "error",
             error: Some(message),
             error_kind,
+            retry_after_secs,
             elapsed_ms: started.elapsed().as_millis() as u64,
             truncated: false,
             title: None,
@@ -272,6 +278,7 @@ pub(crate) async fn scrape_one(
                 status: "not_modified",
                 error: None,
                 error_kind: None,
+                retry_after_secs: None,
                 elapsed_ms: started.elapsed().as_millis() as u64,
                 truncated: false,
                 title: None,
@@ -315,6 +322,7 @@ pub(crate) async fn scrape_one(
                         status: "ok",
                         error: None,
                         error_kind: None,
+                        retry_after_secs: None,
                         elapsed_ms: started.elapsed().as_millis() as u64,
                         truncated,
                         title: None,
@@ -384,6 +392,7 @@ pub(crate) async fn scrape_one(
                 status: "ok",
                 error: None,
                 error_kind: None,
+                retry_after_secs: None,
                 elapsed_ms: 0,
                 truncated: false,
                 title: crate::content::page_title(&document),
@@ -839,6 +848,7 @@ mod tests {
             status: "ok",
             error: None,
             error_kind: None,
+            retry_after_secs: None,
             elapsed_ms: 3,
             truncated: false,
             title: Some("Example".into()),

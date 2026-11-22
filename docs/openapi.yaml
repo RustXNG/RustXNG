@@ -141,6 +141,10 @@ components:
           type: string
           enum: [robots, ssrf, timeout, upstream, redirect, body, fetch, validation]
           description: "error の機械可読分類（robots=再試行不可・timeout=再試行可候補）。502 エンベロープにも同名で入る"
+        retry_after_secs:
+          type: integer
+          minimum: 0
+          description: "上流の Retry-After が数値で送られたときの秒数（HTTP-date 形式は error 本文のみ）"
         elapsed_ms: { type: integer, minimum: 0 }
         truncated: { type: boolean, description: markdown/raw が max_chars で切られた }
         title: { type: string, description: "<title> または og:title" }
@@ -205,6 +209,10 @@ components:
           type: string
           enum: [robots, ssrf, timeout, upstream, redirect, body, fetch, validation]
           description: "error の機械可読分類（robots=再試行不可・timeout=再試行可候補）"
+        retry_after_secs:
+          type: integer
+          minimum: 0
+          description: "上流の Retry-After が数値で送られたときの秒数（HTTP-date 形式は error 本文のみ）"
         title: { type: string, description: "<title> または og:title" }
         media_type:
           type: string
