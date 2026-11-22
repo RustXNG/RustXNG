@@ -108,6 +108,9 @@ const REMEMBERED_PAGES: usize = 8;
 /// Time for connecting, redirects and the whole body.
 const FETCH_TIMEOUT: Duration = Duration::from_secs(8);
 const MAX_REDIRECTS: usize = 5;
+/// The longest a `Retry-After` is allowed to hold one fetch, whatever the
+/// server asked for — politeness never outranks the fetch timeout.
+const MAX_RETRY_AFTER: Duration = Duration::from_secs(10);
 /// How long a site's robots.txt is remembered.
 const ROBOTS_TTL: Duration = Duration::from_secs(3600);
 /// robots.txt bytes read at most (RFC 9309 asks parsers to accept 500 KiB).
@@ -911,6 +914,9 @@ impl PageReader {
         origin: Option<&reqwest::Url>,
     ) -> Result<PageBody, String> {
         let mut redirects = 0;
+        // One politeness retry when a site asks for it: a 429/503 carrying a
+        // Retry-After gets one bounded wait, never an open-ended loop.
+        let mut rate_retried = false;
         let mut response = loop {
             if origin.is_some_and(|origin| origin.origin() != url.origin()) {
                 return Err("redirect left the crawl's origin".into());
@@ -947,6 +953,18 @@ impl PageReader {
                     .join(location)
                     .map_err(|_| "redirect has an invalid Location".to_string())?;
                 redirects += 1;
+                continue;
+            }
+            if !rate_retried
+                && matches!(received.status().as_u16(), 429 | 503)
+                && let Some(seconds) = received
+                    .headers()
+                    .get(reqwest::header::RETRY_AFTER)
+                    .and_then(|value| value.to_str().ok())
+                    .and_then(|value| value.trim().parse::<u64>().ok())
+            {
+                rate_retried = true;
+                tokio::time::sleep(Duration::from_secs(seconds).min(MAX_RETRY_AFTER)).await;
                 continue;
             }
             break received;

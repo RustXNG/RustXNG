@@ -98,6 +98,31 @@ async fn start_fixture() -> (SocketAddr, Arc<AtomicUsize>) {
                 )
             }),
         )
+        // Rate-limited once: the first hit is a 429 asking politely, the
+        // retry gets the real page — proving Retry-After is honoured.
+        .route(
+            "/flaky",
+            get({
+                let attempts = Arc::new(AtomicUsize::new(0));
+                move || {
+                    let attempts = attempts.clone();
+                    async move {
+                        if attempts.fetch_add(1, Ordering::SeqCst) == 0 {
+                            return (
+                                StatusCode::TOO_MANY_REQUESTS,
+                                [(header::RETRY_AFTER, "0")],
+                                "slow down",
+                            );
+                        }
+                        (
+                            StatusCode::OK,
+                            [(header::CONTENT_TYPE, "text/html")],
+                            "<html><body><main><p>served after the wait</p></main></body></html>",
+                        )
+                    }
+                }
+            }),
+        )
         // Answers in the language the request negotiated, so a test can
         // prove accept_language reaches the upstream fetch.
         .route(
@@ -512,6 +537,27 @@ async fn a_batch_rejects_an_unknown_format_too() {
     assert_eq!(status, StatusCode::BAD_REQUEST, "{json}");
     assert!(
         json["error"].as_str().unwrap().contains("\"bogus\""),
+        "{json}"
+    );
+}
+
+#[tokio::test]
+async fn a_rate_limited_page_is_retried_once_after_retry_after() {
+    let (address, _) = start_fixture().await;
+    let app = scrape_app(address);
+    let url = page_url(address, "/flaky");
+    let (status, json) = get_uri(
+        &app,
+        &format!("/scrape?url={}&formats=markdown", encoded(&url)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(json["status"], "ok", "{json}");
+    assert!(
+        json["markdown"]
+            .as_str()
+            .unwrap()
+            .contains("served after the wait"),
         "{json}"
     );
 }
