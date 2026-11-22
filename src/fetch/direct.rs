@@ -36,6 +36,40 @@ pub(crate) fn body_limit_label(bytes: usize) -> String {
     format!("{} MiB", bytes / (1024 * 1024))
 }
 
+/// Decode a text body the way a browser would: the `charset` parameter of
+/// the Content-Type wins, a `<meta charset>` hint in the first KiB comes
+/// next, and UTF-8 is the fallback. Without this a Shift_JIS or EUC-JP
+/// page — still common on older sites — is read as mojibake.
+fn decode_text(body: &[u8], content_type: &str) -> String {
+    let label = content_type
+        .split(';')
+        .skip(1)
+        .filter_map(|param| param.trim().strip_prefix("charset="))
+        .next()
+        .map(|label| label.trim_matches(['"', '\'']));
+    let encoding = label
+        .and_then(|label| encoding_rs::Encoding::for_label(label.as_bytes()))
+        .or_else(|| sniff_meta_charset(body))
+        .unwrap_or(encoding_rs::UTF_8);
+    // `decode` honours a BOM over the declared label and maps malformed
+    // sequences to U+FFFD, matching browser behaviour.
+    encoding.decode(body).0.into_owned()
+}
+
+/// The `<meta charset>` prescan a browser runs over the first KiB of
+/// markup; used only when the header carried no charset.
+fn sniff_meta_charset(body: &[u8]) -> Option<&'static encoding_rs::Encoding> {
+    let head = String::from_utf8_lossy(&body[..body.len().min(1024)]).to_ascii_lowercase();
+    let from = head.find("charset")?;
+    let after = head[from + "charset".len()..].trim_start();
+    let after = after.strip_prefix('=')?.trim_start_matches(['"', '\'']);
+    let label: String = after
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':'))
+        .collect();
+    encoding_rs::Encoding::for_label(label.as_bytes())
+}
+
 /// Classify a page-read error for the `raw_content_status` field. Returns
 /// one of `too_large`, `robots_blocked`, `render_failed`, `extract_failed`,
 /// `fetch_failed` or `unknown`.
@@ -923,7 +957,7 @@ impl PageReader {
         } else if is_text || is_markup {
             Ok(PageBody::Text {
                 url: response.url().clone(),
-                content: String::from_utf8_lossy(&body).into_owned(),
+                content: decode_text(&body, &content_type),
                 html_media_type,
                 x_robots_tag,
             })
@@ -1002,6 +1036,51 @@ fn environment_proxy_configured() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_charset_header_decodes_a_legacy_body() {
+        let (body, _, _) = encoding_rs::SHIFT_JIS.encode("日本語テスト");
+        assert_eq!(
+            decode_text(&body, "text/html; charset=shift_jis"),
+            "日本語テスト"
+        );
+        assert_eq!(
+            decode_text(&body, "text/html; charset=\"Shift_JIS\""),
+            "日本語テスト"
+        );
+    }
+
+    #[test]
+    fn a_meta_charset_decodes_when_the_header_is_silent() {
+        let (text, _, _) = encoding_rs::SHIFT_JIS.encode("<p>日本語</p>");
+        let mut body = b"<html><head><meta charset=shift_jis></head>".to_vec();
+        body.extend_from_slice(&text);
+        assert_eq!(
+            decode_text(&body, "text/html"),
+            "<html><head><meta charset=shift_jis></head><p>日本語</p>"
+        );
+        // The header wins over a contradicting meta hint.
+        let (euc, _, _) = encoding_rs::EUC_JP.encode("<p>日本語</p>");
+        let mut euc_body = b"<meta charset=shift_jis>".to_vec();
+        euc_body.extend_from_slice(&euc);
+        assert_eq!(
+            decode_text(&euc_body, "text/html; charset=euc-jp"),
+            "<meta charset=shift_jis><p>日本語</p>"
+        );
+    }
+
+    #[test]
+    fn an_unknown_or_absent_charset_stays_utf8() {
+        assert_eq!(decode_text("héllo".as_bytes(), "text/plain"), "héllo");
+        assert_eq!(
+            decode_text("héllo".as_bytes(), "text/plain; charset=bogus-99"),
+            "héllo"
+        );
+        // A UTF-8 BOM is honoured over a contradictory label.
+        let mut bom = vec![0xEF, 0xBB, 0xBF];
+        bom.extend_from_slice("héllo".as_bytes());
+        assert_eq!(decode_text(&bom, "text/plain; charset=shift_jis"), "héllo");
+    }
 
     #[test]
     fn http_page_cache_expires_while_session_paging_stays_stable() {

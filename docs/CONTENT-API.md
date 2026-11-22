@@ -87,6 +87,10 @@ curl --fail --get 'http://127.0.0.1:29483/scrape' \
 PDF ページは `markdown` に抽出テキストを返す（markup 由来の title・links・
 records・raw は空）。抽出には `pdftotext`（Poppler）が必要。
 
+本文はブラウザ同様に Content-Type の `charset=` → 先頭 1KiB の `<meta charset>` の
+順でデコードするので、Shift_JIS・EUC-JP などのレガシー文字コードのページも文字化け
+しない。どちらも無い場合は UTF-8 として読む。
+
 メタデータは常に返す: `title`（`<title>` または `og:title`）、`description`
 （`meta[name=description]` または `og:description`）、`canonical`（`rel=canonical`
 を配信 URL で解決）、`language`（`<html lang>`）。
