@@ -14,7 +14,7 @@ use std::collections::BTreeSet;
 
 use scraper::{Html, Selector};
 
-use crate::crawl::{normalize_url, sitemap_locations};
+use crate::crawl::{page_links, sitemap_locations};
 use crate::fetch::PageReader;
 use crate::robots::Robots;
 
@@ -22,7 +22,7 @@ use crate::robots::Robots;
 pub const MAX_MAP_URLS: usize = 5_000;
 /// Most sitemaps followed from one seed (index files expand to more).
 pub const MAX_SITEMAPS: usize = 32;
-/// Most links read from the seed page when no sitemap exists.
+/// Most links kept from the seed page when no sitemap exists.
 const MAX_SEED_LINKS: usize = 2_000;
 /// Most records one `/extract` call returns.
 pub const MAX_RECORDS: usize = 200;
@@ -71,10 +71,22 @@ pub struct MapReport {
 ///
 /// The raw markup is required, not the extracted text: `robots.txt` and
 /// sitemap declarations are line- and tag-sensitive, seed links live in
-/// `<a href>` attributes, and `/extract` parses `<script>` and `<table>`
-/// elements — all of which text extraction discards.
-async fn body(reader: &PageReader, url: &str) -> Result<String, String> {
+/// `<a href>` attributes, and `/extract`/`/scrape` parse `<script>` and
+/// `<table>` elements — all of which text extraction discards.
+pub(crate) async fn body(reader: &PageReader, url: &str) -> Result<String, String> {
     reader.raw(url).await
+}
+
+/// Read one body and learn the address it was finally served from.
+///
+/// Callers that resolve the page's own links or label their answer with the
+/// fetched URL need the final URL: redirects are followed hop by hop, so the
+/// requested address may name a different place than the markup came from.
+pub(crate) async fn body_resolved(
+    reader: &PageReader,
+    url: &str,
+) -> Result<(String, String), String> {
+    reader.raw_resolved(url).await
 }
 
 /// Whether `candidate` belongs to `seed`'s origin (scheme, host and port).
@@ -177,30 +189,24 @@ pub async fn map_site(reader: &PageReader, seed: &str, limit: usize) -> Result<M
     };
     if let Some(text) = seed_body {
         let document = Html::parse_document(&text);
-        if let Ok(selector) = Selector::parse("a[href]") {
-            for element in document.select(&selector).take(MAX_SEED_LINKS) {
-                if urls.len() >= limit {
-                    break;
-                }
-                let Some(href) = element.value().attr("href") else {
-                    continue;
-                };
-                let Ok(resolved) = seed_url.join(href) else {
-                    continue;
-                };
-                let Some(normalised) = normalize_url(resolved.as_str()) else {
-                    continue;
-                };
-                if !same_origin(&seed_url, &normalised) {
-                    continue;
-                }
-                if seen.insert(normalised.clone()) {
-                    urls.push(MappedUrl {
-                        url: normalised,
-                        depth: 0,
-                        source: UrlSource::SeedLinks,
-                    });
-                }
+        // `page_links` resolves, normalises, deduplicates and keeps the
+        // seed's origin — the same rules the loop it replaced applied. It
+        // scans every anchor rather than stopping after MAX_SEED_LINKS
+        // elements, so the cap now bounds the links taken from its result;
+        // only a page with more anchors than that can tell the difference.
+        for link in page_links(&document, &seed_url)
+            .into_iter()
+            .take(MAX_SEED_LINKS)
+        {
+            if urls.len() >= limit {
+                break;
+            }
+            if seen.insert(link.clone()) {
+                urls.push(MappedUrl {
+                    url: link,
+                    depth: 0,
+                    source: UrlSource::SeedLinks,
+                });
             }
         }
     }
@@ -405,7 +411,7 @@ fn definition_records(document: &Html) -> Vec<Record> {
 }
 
 /// The first row of a table as field names, one record per following row.
-fn table_records(document: &Html) -> Vec<Record> {
+fn table_records(document: &Html, limit: usize) -> Vec<Record> {
     let (Ok(table_selector), Ok(row_selector), Ok(cell_selector)) = (
         Selector::parse("table"),
         Selector::parse("tr"),
@@ -434,7 +440,7 @@ fn table_records(document: &Html) -> Vec<Record> {
             continue;
         }
         for (row_index, row) in rows.enumerate() {
-            if records.len() >= MAX_RECORDS {
+            if records.len() >= limit {
                 break;
             }
             let cells: Vec<String> = row
@@ -469,37 +475,50 @@ fn table_records(document: &Html) -> Vec<Record> {
     records
 }
 
-/// Extract structured records from one page.
+/// The record pipeline of `/extract`, run on an already-parsed document.
 ///
 /// Sources are tried in order and the first that yields records wins, so a
 /// page does not report the same data four times: JSON-LD, then definition
-/// lists, then tables.
+/// lists, then tables. Prose pages carry no schema, and most pages an agent
+/// asks about are prose, so the page's own text is the last resort — clearly
+/// labelled as `document` rather than dressed up as extracted structure.
+///
+/// `/scrape` shares this: it fetches and parses a page once, then derives
+/// every requested format — records included — from that single document.
+pub fn records_from_document(url: &str, document: &Html, limit: usize) -> Vec<Record> {
+    let mut records = jsonld_records(document);
+    if records.is_empty() {
+        records = definition_records(document);
+    }
+    if records.is_empty() {
+        // The collector gets the same bound the caller passed, so the +1
+        // truncation probe works for tables too — a hard `MAX_RECORDS` cap
+        // here would report `truncated: false` at exactly `limit` rows.
+        records = table_records(document, limit);
+    }
+    if records.is_empty() {
+        records = document_record(url, document);
+    }
+    records.truncate(limit);
+    records
+}
+
+/// Extract structured records from one page.
 pub async fn extract(
     reader: &PageReader,
     url: &str,
     limit: usize,
 ) -> Result<ExtractReport, String> {
     let limit = limit.clamp(1, MAX_RECORDS);
-    let text = body(reader, url).await?;
+    let (text, final_url) = body_resolved(reader, url).await?;
     let document = Html::parse_document(&text);
-    let mut records = jsonld_records(&document);
-    if records.is_empty() {
-        records = definition_records(&document);
-    }
-    if records.is_empty() {
-        records = table_records(&document);
-    }
-    // Prose pages carry no schema, and most pages an agent asks about are
-    // prose. Returning nothing made the endpoint useless for the common case,
-    // so the page's own text is the last resort — clearly labelled as such
-    // rather than dressed up as extracted structure.
-    if records.is_empty() {
-        records = document_record(url, &document);
-    }
+    // One record past the caller's limit is the truncation probe: it tells
+    // the report whether the page held more than was asked for.
+    let mut records = records_from_document(&final_url, &document, limit + 1);
     let truncated = records.len() > limit;
     records.truncate(limit);
     Ok(ExtractReport {
-        url: url.to_string(),
+        url: final_url,
         records,
         truncated,
     })
@@ -743,7 +762,7 @@ mod tests {
         let html = Html::parse_document(
             "<table><tr><th>Name</th><th>Default</th></tr>             <tr><td>--port</td><td>29483</td></tr>             <tr><td>--bind</td><td>127.0.0.1</td></tr></table>",
         );
-        let records = table_records(&html);
+        let records = table_records(&html, MAX_RECORDS);
         assert_eq!(records.len(), 2);
         assert_eq!(
             records[0].fields.get("Name").map(String::as_str),
@@ -760,7 +779,7 @@ mod tests {
     fn a_single_column_table_is_not_mistaken_for_records() {
         let html =
             Html::parse_document("<table><tr><th>Only</th></tr><tr><td>one</td></tr></table>");
-        assert!(table_records(&html).is_empty());
+        assert!(table_records(&html, MAX_RECORDS).is_empty());
     }
 
     #[test]

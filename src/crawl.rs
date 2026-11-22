@@ -200,6 +200,98 @@ pub fn sitemap_locations(xml: &[u8], limit: usize) -> Result<(bool, Vec<String>)
         .ok_or_else(|| "empty sitemap document".into())
 }
 
+/// Two URLs share an origin when scheme, host and port all match. A prefix
+/// match would let lookalike hosts through (`example.com.evil.test`), so the
+/// parsed origins are compared instead.
+pub fn same_origin(a: &Url, b: &Url) -> bool {
+    a.origin() == b.origin()
+}
+
+/// Most links one page may hand a caller or a crawl frontier. A 4 MiB body
+/// can hold hundreds of thousands of anchors; the bound keeps responses and
+/// work queues proportional to the page count, not to a hostile page's
+/// markup.
+pub const MAX_PAGE_LINKS: usize = 2_000;
+
+/// The same-origin links a page offers, normalised and deduplicated.
+///
+/// Hrefs resolve against the page's own URL so relative links work, the
+/// results pass through [`normalize_url`] so fragments and tracking
+/// parameters cannot produce duplicates, and only the page's origin is
+/// kept — a crawl must not wander onto another site through one `<a>` tag.
+pub fn page_links(document: &Html, base: &Url) -> Vec<String> {
+    let Ok(selector) = Selector::parse("a[href]") else {
+        return Vec::new();
+    };
+    let mut seen = std::collections::BTreeSet::new();
+    let mut links = Vec::new();
+    for element in document.select(&selector) {
+        let Some(href) = element.value().attr("href") else {
+            continue;
+        };
+        let Ok(resolved) = base.join(href) else {
+            continue;
+        };
+        let Some(normalised) = normalize_url(resolved.as_str()) else {
+            continue;
+        };
+        let Ok(candidate) = Url::parse(&normalised) else {
+            continue;
+        };
+        if !same_origin(base, &candidate) {
+            continue;
+        }
+        if seen.insert(normalised.clone()) {
+            links.push(normalised);
+        }
+    }
+    links
+}
+
+/// The same-origin links a crawler may follow: [`page_links`] minus the
+/// anchors whose `rel` forbids it.
+///
+/// `page_links` answers "where does this page point"; the `/crawl` frontier
+/// additionally asks "where may it lead us". A `rel="ugc"` or
+/// `rel="sponsored"` link is worth listing for the caller but must not
+/// expand the crawl — the site marked exactly those targets as untrusted
+/// or paid for.
+pub fn crawlable_links(document: &Html, base: &Url) -> Vec<String> {
+    let Ok(selector) = Selector::parse("a[href]") else {
+        return Vec::new();
+    };
+    let mut seen = std::collections::BTreeSet::new();
+    let mut links = Vec::new();
+    for element in document.select(&selector) {
+        if element
+            .value()
+            .attr("rel")
+            .is_some_and(rel_forbids_following)
+        {
+            continue;
+        }
+        let Some(href) = element.value().attr("href") else {
+            continue;
+        };
+        let Ok(resolved) = base.join(href) else {
+            continue;
+        };
+        let Some(normalised) = normalize_url(resolved.as_str()) else {
+            continue;
+        };
+        let Ok(candidate) = Url::parse(&normalised) else {
+            continue;
+        };
+        if !same_origin(base, &candidate) {
+            continue;
+        }
+        if seen.insert(normalised.clone()) {
+            links.push(normalised);
+        }
+    }
+    links
+}
+
 /// Whether a link carries `rel="nofollow"` (or `ugc` / `sponsored`).
 pub fn rel_forbids_following(rel: &str) -> bool {
     rel.split_whitespace().any(|token| {
@@ -344,6 +436,54 @@ mod tests {
             content_fingerprint("hello world"),
             content_fingerprint("hello there")
         );
+    }
+
+    #[test]
+    fn page_links_resolve_normalise_and_stay_on_origin() {
+        let base = Url::parse("https://example.com/dir/page").unwrap();
+        let html = Html::parse_document(
+            r#"<a href="other">rel</a>
+               <a href="https://example.com/dir/other#frag">frag</a>
+               <a href="https://example.com/dir/other?utm_source=x">tracked</a>
+               <a href="https://example.com.evil.test/x">lookalike</a>
+               <a href="https://other.test/x">foreign</a>
+               <a href="mailto:a@example.com">mail</a>
+               <a href="javascript:void(0)">js</a>
+               <a>no href</a>"#,
+        );
+        assert_eq!(
+            page_links(&html, &base),
+            vec!["https://example.com/dir/other".to_string()]
+        );
+    }
+
+    #[test]
+    fn crawlable_links_drop_rel_forbidden_targets() {
+        let base = Url::parse("https://example.com/").unwrap();
+        let html = Html::parse_document(
+            r#"<a href="/ok">ok</a>
+               <a href="/comment" rel="ugc">ugc</a>
+               <a href="/ad" rel="sponsored">ad</a>
+               <a href="/untrusted" rel="noopener nofollow">nf</a>
+               <a href="/also-ok" rel="noopener">ok2</a>
+               <a href="https://other.test/x" rel="nofollow">foreign</a>"#,
+        );
+        assert_eq!(
+            crawlable_links(&html, &base),
+            vec![
+                "https://example.com/ok".to_string(),
+                "https://example.com/also-ok".to_string()
+            ]
+        );
+        // The informational list still reports every same-origin link.
+        assert_eq!(page_links(&html, &base).len(), 5);
+    }
+
+    #[test]
+    fn page_links_treat_a_different_port_as_foreign() {
+        let base = Url::parse("https://example.com/").unwrap();
+        let html = Html::parse_document(r#"<a href="https://example.com:8443/x">port</a>"#);
+        assert!(page_links(&html, &base).is_empty());
     }
 
     #[test]

@@ -584,6 +584,15 @@ impl PageReader {
     /// bodies and external page providers are refused: neither carries the
     /// markup these callers parse.
     pub async fn raw(&self, url: &str) -> Result<String, String> {
+        self.raw_resolved(url).await.map(|(body, _final_url)| body)
+    }
+
+    /// Like [`raw`](Self::raw), but also reports the address the page was
+    /// finally served from. Redirects are followed hop by hop, so markup
+    /// fetched through one resolves `<a href>` relative to the *final* URL —
+    /// callers that read links or label the answer must use it rather than
+    /// the requested URL.
+    pub async fn raw_resolved(&self, url: &str) -> Result<(String, String), String> {
         if self.source.is_some() {
             return Err("raw reads require the direct page fetch provider".into());
         }
@@ -609,7 +618,11 @@ impl PageReader {
         .await
         .map_err(|_| "the page took too long to load".to_string())??
         {
-            PageBody::Text { content, .. } => Ok(content),
+            PageBody::Text {
+                content,
+                url: final_url,
+                ..
+            } => Ok((content, final_url.to_string())),
             PageBody::Pdf(_) => Err("the page is a PDF, not markup".into()),
         }
     }

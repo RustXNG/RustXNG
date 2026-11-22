@@ -1,6 +1,6 @@
-# エージェント向け API: `/map`・`/extract`・`/mcp`
+# エージェント向け API: `/map`・`/extract`・`/scrape`・`/crawl`・`/mcp`
 
-エージェントが「読む」だけでなく「探す」「構造化する」ための 3 つの面。
+エージェントが「読む」だけでなく「探す」「構造化する」「まとめて取る」ための面。
 いずれも既存の検証済みページ取得を共有する: 非公開アドレスへの接続を拒否し、robots.txt を守り、
 サイズ上限を適用する。limiter の対象でもある。
 
@@ -65,6 +65,74 @@ curl --fail --get 'http://127.0.0.1:29483/extract' \
 値はページにあるものだけで、推測はしない。各レコードは `source` と `path` を持ち、
 どの要素から来たかを追える。`@graph` は 1 ノード 1 レコードに展開する。
 
+## `/scrape` — ページを 1 回取得して必要な形で返す
+
+```bash
+curl --fail --get 'http://127.0.0.1:29483/scrape' \
+  --data-urlencode 'url=https://example.com/docs' \
+  --data 'formats=markdown,links,records' \
+  --data 'include_fingerprint=1'
+```
+
+1 回の取得から、要求した形式だけを返す:
+
+- `markdown`（既定）: 可読本文（`read_page` と同じ抽出）
+- `links`: 同一 origin のリンク一覧（正規化・重複除去済み）
+- `records`: `/extract` と同じ構造化レコード
+- `raw`: 取得した本文そのもの（`max_chars` で打ち切り）
+- `include_fingerprint=1`: 本文の content fingerprint（16 桁 hex）を付ける
+
+`max_chars` は `read_page` と同じ範囲（既定 4000、上限 20000）。
+未知の形式名・`url` の欠落や不正は 400、取得失敗は 502。
+
+`POST /scrape` は JSON ボディで最大 16 URL を一括取得する:
+
+```bash
+curl --fail -X POST 'http://127.0.0.1:29483/scrape' \
+  -H 'content-type: application/json' \
+  -d '{"urls":["https://example.com/a","https://example.com/b"],"formats":["markdown"]}'
+```
+
+同時 4 件・全体 60 秒の期限付き。1 件の失敗はその URL の `status: "error"` に留まり、
+バッチ全体は失敗しない。結果は要求順に並ぶ。
+
+## `/crawl` — サイト内を幅優先で取得する
+
+```bash
+curl --fail --get 'http://127.0.0.1:29483/crawl' \
+  --data-urlencode 'url=https://doc.rust-lang.org/book/' \
+  --data 'depth=2' --data 'limit=25' --data 'include_links=1'
+```
+
+`/map` が URL の列挙だけなのに対し、`/crawl` はページを実際に取得する。
+シードから同一 origin のリンクを幅優先で辿り、各ページの `markdown`・`fingerprint`・
+（`include_links=1` で）リンク一覧を返す。
+
+- `limit`: ページ数の上限（既定 10、最大 50）
+- `depth`: 辿るリンク段数（既定 1、最大 3、0 はシードのみ）
+- `include_paths` / `exclude_paths`: 候補 URL の path+query に適用するカンマ区切り regex
+  （各 8 件まで。exclude が優先。シード自身には適用しない）
+- `max_chars`: ページごとの文字数上限（既定 4000、最大 20000）
+
+全体 90 秒の期限があり、達したときは集めた分を `truncated: true` で返す。
+`meta[nofollow]` のページはリンクを展開しない（ページ自体は返す）。
+`rel="nofollow|ugc|sponsored"` のリンクは辿らない。
+失敗したページは `status: "error"` として理由を持ち、クロール全体は止まらない。
+シード自体が読めないときだけ 502。
+
+```json
+{
+  "seed": "https://doc.rust-lang.org/book/",
+  "pages": [
+    {"url": "https://doc.rust-lang.org/book/ch01-00-getting-started.html", "depth": 1,
+     "status": "ok", "markdown": "…", "fingerprint": "0123…", "links": ["…"]}
+  ],
+  "truncated": false,
+  "elapsed_ms": 1234,
+  "errors": []
+}
+```
+
 ## `/mcp` — HTTP で MCP を配信する
 
 既定では無効。`settings.toml` で明示的に有効化する:
@@ -102,4 +170,10 @@ loopback 以外を許すときは明示的に列挙する（DNS リバインデ�
 | `/map` が読むシードのリンク | 2,000 |
 | `/extract` のレコード数 | 200 |
 | フィールド値の長さ | 2,000 文字 |
+| `/scrape` の `max_chars` | 20,000（既定 4,000） |
+| `POST /scrape` の URL 数 | 16（同時 4 件・60 秒期限） |
+| `/crawl` のページ数 | 50（既定 10） |
+| `/crawl` の深さ | 3（既定 1） |
+| `/crawl` の path パターン | 各 8 件 |
+| `/crawl` の全体期限 | 90 秒 |
 | `/mcp` のリクエスト本文 | 4 MiB（transport 既定） |

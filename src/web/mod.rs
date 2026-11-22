@@ -4,6 +4,7 @@
 //! `/autocompleter`, `/config`, `/preferences`, `/stats`, `/stats/errors`,
 //! `/about`, `/opensearch.xml`, `/healthz`, `/robots.txt` and `/static/*`.
 
+pub mod crawl_api;
 pub mod extract_api;
 pub mod favicons;
 pub mod feeds;
@@ -12,6 +13,7 @@ pub mod image_proxy;
 pub mod limiter;
 pub mod mcp_http;
 pub mod preferences;
+pub mod scrape_api;
 #[cfg(test)]
 mod ssrf_tests;
 
@@ -103,6 +105,11 @@ pub fn router(state: AppState) -> Router {
         .route("/research", get(handlers::research))
         .route("/map", get(extract_api::map))
         .route("/extract", get(extract_api::extract))
+        .route("/crawl", get(crawl_api::crawl))
+        .route(
+            "/scrape",
+            get(scrape_api::scrape).post(scrape_api::scrape_batch),
+        )
         .route("/healthz", get(handlers::healthz))
         .route("/readyz", get(handlers::readyz))
         .route("/about", get(handlers::about))
@@ -150,9 +157,13 @@ async fn format_extractor_errors(
     next: axum::middleware::Next,
 ) -> axum::response::Response {
     use axum::response::IntoResponse as _;
+    // JSON callers get JSON errors: an explicit `format=json`, or a route
+    // that only ever answers JSON (`/scrape`'s POST body parses a JSON
+    // payload, so its rejections must not fall back to plain text).
     let wants_json =
         url::form_urlencoded::parse(request.uri().query().unwrap_or_default().as_bytes())
-            .any(|(name, value)| name == "format" && value == "json");
+            .any(|(name, value)| name == "format" && value == "json")
+            || matches!(request.uri().path(), "/scrape" | "/crawl");
     let response = next.run(request).await;
     if !wants_json {
         return response;

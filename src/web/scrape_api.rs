@@ -1,0 +1,501 @@
+//! `/scrape`: one page as agent-ready output in a single call.
+//!
+//! `/extract` answers with structured records only and `/map` with URLs
+//! only; `/scrape` returns the formats an agent actually reads — the page's
+//! main text, its same-origin links, its structured records, the served
+//! markup and a content fingerprint — all derived from one fetch and one
+//! parse. `POST /scrape` runs the same pipeline over a small batch of URLs.
+//!
+//! Pages are read through the shared checked page reader: destinations are
+//! validated (no private addresses, no unvalidated redirects), robots.txt is
+//! honoured and the body is size-bounded. The limiter applies like every
+//! other fetch route.
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use axum::Json;
+use axum::extract::{Query, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use futures::StreamExt;
+use futures::stream::FuturesUnordered;
+use serde::{Deserialize, Serialize};
+
+use super::AppState;
+use super::extract_api::{error, flag_enabled, url_argument};
+use super::limiter::ClientAddr;
+use crate::extract::{MAX_RECORDS, Record};
+use crate::fetch::PageReader;
+
+/// Characters of `markdown` (and `raw`) when the caller does not ask for a
+/// number — the same default MCP `read_page` uses.
+const DEFAULT_CHARS: usize = 4_000;
+/// Most characters `max_chars` may ask for — the `read_page` cap.
+const MAX_CHARS: usize = 20_000;
+/// Most URLs one `POST /scrape` accepts: a batch is bounded work.
+const MAX_BATCH_URLS: usize = 16;
+/// Pages of one batch fetched at the same time, like the renderer pool.
+const BATCH_CONCURRENCY: usize = 4;
+/// Whole-batch budget: the cost of one request must not grow with its URL
+/// count, the same reason `/research` runs under a deadline.
+const BATCH_DEADLINE: Duration = Duration::from_secs(60);
+
+/// An output format `/scrape` derives from the fetched document.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Format {
+    /// Main readable text (`content::main_text_limited`).
+    Markdown,
+    /// Same-origin links (`crawl::page_links`).
+    Links,
+    /// Structured records (`extract::records_from_document`).
+    Records,
+    /// The served markup, capped at `max_chars`.
+    Raw,
+}
+
+impl Format {
+    fn named(name: &str) -> Option<Self> {
+        match name {
+            "markdown" => Some(Self::Markdown),
+            "links" => Some(Self::Links),
+            "records" => Some(Self::Records),
+            "raw" => Some(Self::Raw),
+            _ => None,
+        }
+    }
+}
+
+/// The requested formats, deduplicated, in the order the caller named them.
+/// `markdown` is the default: it is the one format every caller wants. An
+/// unknown name is an error naming the bad value, not a silent skip.
+fn formats<'a>(names: impl Iterator<Item = &'a str>) -> Result<Vec<Format>, String> {
+    let mut formats = Vec::new();
+    for name in names {
+        let name = name.trim();
+        if name.is_empty() {
+            continue;
+        }
+        let Some(format) = Format::named(name) else {
+            return Err(format!(
+                "unknown format {name:?} (expected markdown, links, records or raw)"
+            ));
+        };
+        if !formats.contains(&format) {
+            formats.push(format);
+        }
+    }
+    if formats.is_empty() {
+        formats.push(Format::Markdown);
+    }
+    Ok(formats)
+}
+
+/// What one URL produced. Only the requested fields are serialised, so the
+/// answer carries exactly what the caller asked for — and on failure only
+/// `status` and `error`, never a half-filled record.
+#[derive(Debug, Clone, Serialize)]
+pub struct ScrapeResult {
+    pub url: String,
+    /// `ok` when the page was fetched and parsed, `error` otherwise.
+    pub status: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    pub elapsed_ms: u64,
+    /// The `markdown` text hit `max_chars`.
+    pub truncated: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub markdown: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub links: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub records: Option<Vec<Record>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub raw: Option<String>,
+    /// `content_fingerprint` of the markdown text as 16 lowercase hex
+    /// digits: stable across serialisation and easy to compare and store.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fingerprint: Option<String>,
+}
+
+impl ScrapeResult {
+    /// A result for a URL that could not be scraped: batches report it per
+    /// entry instead of failing the whole request.
+    fn failed(url: &str, message: String, started: Instant) -> Self {
+        Self {
+            url: url.to_string(),
+            status: "error",
+            error: Some(message),
+            elapsed_ms: started.elapsed().as_millis() as u64,
+            truncated: false,
+            markdown: None,
+            links: None,
+            records: None,
+            raw: None,
+            fingerprint: None,
+        }
+    }
+}
+
+/// Fetch `url` once and derive every requested format from the one parsed
+/// document. Errors land in the result so a bad URL cannot sink a batch.
+async fn scrape_one(
+    reader: &PageReader,
+    url: &str,
+    formats: &[Format],
+    max_chars: usize,
+    include_fingerprint: bool,
+) -> ScrapeResult {
+    let started = Instant::now();
+    // The answer is labelled with the URL the page was finally served from
+    // and its links resolve against it — redirects would otherwise
+    // misattribute content to the requested address and mis-resolve every
+    // relative href.
+    let (body, final_url) = match crate::extract::body_resolved(reader, url).await {
+        Ok(body) => body,
+        Err(message) => return ScrapeResult::failed(url, message, started),
+    };
+    let owned_url = final_url;
+    let owned_formats = formats.to_vec();
+    // Parsing several MiB of markup is CPU work; like the reader's own text
+    // extraction it runs off the async workers, which matters when a batch
+    // scrapes several pages at once.
+    let derived = tokio::task::spawn_blocking(move || {
+        let document = scraper::Html::parse_document(&body);
+        let mut result = ScrapeResult {
+            url: owned_url,
+            status: "ok",
+            error: None,
+            elapsed_ms: 0,
+            truncated: false,
+            markdown: None,
+            links: None,
+            records: None,
+            raw: None,
+            fingerprint: None,
+        };
+        // The fingerprint hashes the readable text, so the text is computed
+        // whenever the fingerprint or the `markdown` field was requested.
+        if include_fingerprint || owned_formats.contains(&Format::Markdown) {
+            let text = crate::content::main_text_limited(&document, max_chars);
+            // `main_text_limited` appends '…' past the cap, so a text longer
+            // than max_chars characters was cut.
+            result.truncated = text.chars().count() > max_chars;
+            if include_fingerprint {
+                result.fingerprint =
+                    Some(format!("{:016x}", crate::crawl::content_fingerprint(&text)));
+            }
+            if owned_formats.contains(&Format::Markdown) {
+                result.markdown = Some(text);
+            }
+        }
+        for format in &owned_formats {
+            match format {
+                Format::Markdown => {}
+                Format::Links => {
+                    // `body` only returns for a parseable URL, so the None
+                    // arm here is an empty list, never a panic.
+                    result.links = Some(
+                        reqwest::Url::parse(&result.url)
+                            .map(|base| {
+                                crate::crawl::page_links(&document, &base)
+                                    .into_iter()
+                                    .take(crate::crawl::MAX_PAGE_LINKS)
+                                    .collect()
+                            })
+                            .unwrap_or_default(),
+                    );
+                }
+                Format::Records => {
+                    result.records = Some(crate::extract::records_from_document(
+                        &result.url,
+                        &document,
+                        MAX_RECORDS,
+                    ));
+                }
+                Format::Raw => {
+                    result.raw = Some(crate::content::truncate(&body, max_chars));
+                }
+            }
+        }
+        result
+    })
+    .await;
+    match derived {
+        Ok(mut result) => {
+            result.elapsed_ms = started.elapsed().as_millis() as u64;
+            result
+        }
+        Err(join) => ScrapeResult::failed(
+            url,
+            format!("the page could not be processed: {join}"),
+            started,
+        ),
+    }
+}
+
+/// The URL argument as an absolute http(s) URL, or the message behind the
+/// 400 both `/map` and `/extract` answer when `url` is missing, blank or of
+/// another scheme.
+fn scrape_url(url: &Option<String>) -> Result<String, &'static str> {
+    let Some(url) = url_argument(url) else {
+        return Err("url is required and must be an absolute http(s) URL");
+    };
+    match reqwest::Url::parse(&url) {
+        Ok(parsed) if matches!(parsed.scheme(), "http" | "https") => Ok(url),
+        _ => Err("url is required and must be an absolute http(s) URL"),
+    }
+}
+
+/// Query parameters of `GET /scrape`.
+#[derive(Debug, Deserialize)]
+pub struct ScrapeParams {
+    pub url: Option<String>,
+    /// Comma-separated output formats; `markdown` when absent.
+    pub formats: Option<String>,
+    /// Most characters of `markdown`/`raw`; clamped to `MAX_CHARS`.
+    pub max_chars: Option<usize>,
+    /// Flag: present and not an explicit off value enables `fingerprint`.
+    pub include_fingerprint: Option<String>,
+}
+
+/// `GET /scrape`: one page as agent-ready output.
+pub async fn scrape(
+    State(state): State<AppState>,
+    Query(params): Query<ScrapeParams>,
+    peer: ClientAddr,
+    headers: HeaderMap,
+) -> Response {
+    let url = match scrape_url(&params.url) {
+        Ok(url) => url,
+        Err(message) => return error(StatusCode::BAD_REQUEST, message),
+    };
+    if let Some(response) = super::handlers::limiter_response(
+        &state,
+        "json",
+        state.limiter.check(peer.0, &headers, "json"),
+    ) {
+        return response;
+    }
+    let formats = match formats(params.formats.as_deref().unwrap_or_default().split(',')) {
+        Ok(formats) => formats,
+        Err(message) => return error(StatusCode::BAD_REQUEST, &message),
+    };
+    let max_chars = params
+        .max_chars
+        .unwrap_or(DEFAULT_CHARS)
+        .clamp(1, MAX_CHARS);
+    let result = scrape_one(
+        &state.searcher.page_reader,
+        &url,
+        &formats,
+        max_chars,
+        flag_enabled(&params.include_fingerprint),
+    )
+    .await;
+    if result.status == "ok" {
+        Json(result).into_response()
+    } else {
+        error(
+            StatusCode::BAD_GATEWAY,
+            result
+                .error
+                .as_deref()
+                .unwrap_or("the page could not be scraped"),
+        )
+    }
+}
+
+/// JSON body of `POST /scrape`.
+#[derive(Debug, Deserialize)]
+pub struct BatchRequest {
+    /// Absolute http(s) URLs to scrape: 1 to `MAX_BATCH_URLS`. `default` so
+    /// a missing field is the same 400 as an empty list.
+    #[serde(default)]
+    pub urls: Vec<String>,
+    /// Output formats; `["markdown"]` when absent.
+    #[serde(default)]
+    pub formats: Vec<String>,
+    /// Most characters of `markdown`/`raw` per page.
+    #[serde(default)]
+    pub max_chars: Option<usize>,
+    /// Include the content fingerprint of each page.
+    #[serde(default)]
+    pub include_fingerprint: bool,
+}
+
+/// The `POST /scrape` answer: one entry per requested URL, in request order.
+#[derive(Debug, Serialize)]
+pub struct BatchReport {
+    pub results: Vec<ScrapeResult>,
+}
+
+/// `POST /scrape`: the same pipeline over a small batch of URLs.
+///
+/// One failing URL must not sink the batch — its entry carries
+/// `status: "error"` and the reason — but the batch as a whole stays
+/// bounded: at most `BATCH_CONCURRENCY` pages in flight and a
+/// `BATCH_DEADLINE` budget. Entries the deadline interrupts are reported
+/// as errors rather than silently dropped.
+pub async fn scrape_batch(
+    State(state): State<AppState>,
+    peer: ClientAddr,
+    headers: HeaderMap,
+    Json(request): Json<BatchRequest>,
+) -> Response {
+    let started = Instant::now();
+    if request.urls.is_empty() {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "urls is required: a non-empty list of absolute http(s) URLs",
+        );
+    }
+    if request.urls.len() > MAX_BATCH_URLS {
+        return error(
+            StatusCode::BAD_REQUEST,
+            &format!("at most {MAX_BATCH_URLS} urls per request"),
+        );
+    }
+    // One limiter check per request, like the other fetch routes: the batch
+    // is one caller action even though it touches several pages.
+    if let Some(response) = super::handlers::limiter_response(
+        &state,
+        "json",
+        state.limiter.check(peer.0, &headers, "json"),
+    ) {
+        return response;
+    }
+    let formats = match formats(request.formats.iter().map(String::as_str)) {
+        Ok(formats) => formats,
+        Err(message) => return error(StatusCode::BAD_REQUEST, &message),
+    };
+    let max_chars = request
+        .max_chars
+        .unwrap_or(DEFAULT_CHARS)
+        .clamp(1, MAX_CHARS);
+    let include_fingerprint = request.include_fingerprint;
+    let semaphore = Arc::new(tokio::sync::Semaphore::new(BATCH_CONCURRENCY));
+    let mut pending = FuturesUnordered::new();
+    for (index, url) in request.urls.iter().enumerate() {
+        let reader = state.searcher.page_reader.clone();
+        let semaphore = semaphore.clone();
+        let formats = formats.clone();
+        let url = url.clone();
+        pending.push(async move {
+            // The permit lives inside the held `Result` until the scrape is
+            // done; a closed semaphore cannot happen and would only mean the
+            // bound is not enforced, never a panic.
+            let permit = semaphore.acquire_owned().await;
+            let result = scrape_one(&reader, &url, &formats, max_chars, include_fingerprint).await;
+            drop(permit);
+            (index, result)
+        });
+    }
+    let mut slots: Vec<Option<ScrapeResult>> = vec![None; request.urls.len()];
+    let collect = async {
+        while let Some((index, result)) = pending.next().await {
+            slots[index] = Some(result);
+        }
+    };
+    let _ = tokio::time::timeout(BATCH_DEADLINE, collect).await;
+    // A deadline expiry drops the futures still waiting in `pending`; their
+    // slots stay None and are reported as errors below.
+    drop(pending);
+    let results = slots
+        .into_iter()
+        .zip(&request.urls)
+        .map(|(slot, url)| match slot {
+            Some(result) => result,
+            None => ScrapeResult::failed(
+                url,
+                format!(
+                    "the batch did not finish within {}s",
+                    BATCH_DEADLINE.as_secs()
+                ),
+                started,
+            ),
+        })
+        .collect();
+    Json(BatchReport { results }).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formats_default_to_markdown_and_reject_unknown_names() {
+        assert_eq!(formats("".split(',')).unwrap(), [Format::Markdown]);
+        assert_eq!(
+            formats("markdown,links,records,raw".split(',')).unwrap(),
+            [
+                Format::Markdown,
+                Format::Links,
+                Format::Records,
+                Format::Raw
+            ]
+        );
+        // Whitespace and repeats collapse to one entry.
+        assert_eq!(
+            formats(" links , links ".split(',')).unwrap(),
+            [Format::Links]
+        );
+        let message = formats("markdown,wat".split(',')).unwrap_err();
+        assert!(message.contains("\"wat\""), "{message}");
+    }
+
+    #[test]
+    fn include_fingerprint_is_a_flag() {
+        assert!(!flag_enabled(&None));
+        assert!(flag_enabled(&Some(String::new())));
+        assert!(flag_enabled(&Some("1".into())));
+        assert!(flag_enabled(&Some("true".into())));
+        for off in ["0", "false", "no", "off", " FALSE "] {
+            assert!(!flag_enabled(&Some(off.into())), "{off}");
+        }
+    }
+
+    #[test]
+    fn the_url_must_be_absolute_http() {
+        for bad in [
+            None,
+            Some(String::new()),
+            Some("   ".to_string()),
+            Some("ftp://example.com/x".to_string()),
+            Some("not a url".to_string()),
+            Some("/relative/path".to_string()),
+        ] {
+            let Err(message) = scrape_url(&bad) else {
+                panic!("{bad:?} must be rejected");
+            };
+            assert!(message.contains("http(s)"), "{bad:?}");
+        }
+        assert_eq!(
+            scrape_url(&Some("  https://example.com/a  ".to_string())).ok(),
+            Some("https://example.com/a".to_string())
+        );
+    }
+
+    #[test]
+    fn a_result_carries_only_the_requested_formats() {
+        let result = ScrapeResult {
+            url: "https://example.com/".into(),
+            status: "ok",
+            error: None,
+            elapsed_ms: 3,
+            truncated: false,
+            markdown: Some("readable text".into()),
+            links: None,
+            records: None,
+            raw: None,
+            fingerprint: Some("0123456789abcdef".into()),
+        };
+        let value = serde_json::to_value(&result).unwrap();
+        assert_eq!(value["status"], "ok");
+        assert_eq!(value["markdown"], "readable text");
+        assert_eq!(value["fingerprint"], "0123456789abcdef");
+        for absent in ["links", "records", "raw", "error"] {
+            assert!(value.get(absent).is_none(), "{absent} must be skipped");
+        }
+    }
+}

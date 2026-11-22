@@ -1,0 +1,580 @@
+//! `/crawl`: a bounded breadth-first crawl of one site.
+//!
+//! `/map` answers "which pages does this site declare" without fetching
+//! them; `/crawl` walks the site: it reads each page with the same checked
+//! reader (public destinations only, robots.txt honoured, bounded bodies),
+//! follows same-origin links level by level, and returns the readable text
+//! plus a content fingerprint per page, so an agent can pull a small site
+//! in one request.
+//!
+//! The walk lives in the web layer because `crate::crawl` holds only pure
+//! helpers shared with the standalone crawler. Its bounds keep one caller
+//! from fanning out into an unbounded fetch storm: at most
+//! [`MAX_CRAWL_PAGES`] pages and [`MAX_CRAWL_DEPTH`] link hops per request,
+//! a process-wide semaphore on in-flight fetches, and a hard deadline after
+//! which whatever was collected is returned as `truncated`.
+
+use std::collections::BTreeSet;
+use std::time::Duration;
+
+use axum::Json;
+use axum::extract::{Query, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use futures::stream::{FuturesUnordered, StreamExt};
+use scraper::Html;
+use serde::Deserialize;
+use tokio::time::Instant;
+use url::Url;
+
+use super::AppState;
+use super::extract_api::{error, flag_enabled, url_argument};
+use super::limiter::ClientAddr;
+use crate::fetch::PageReader;
+
+/// Most pages one `/crawl` call visits.
+pub const MAX_CRAWL_PAGES: usize = 50;
+/// Most link hops followed from the seed: 0 reads the seed page alone.
+pub const MAX_CRAWL_DEPTH: usize = 3;
+/// Page budget when `limit` is absent.
+const DEFAULT_CRAWL_PAGES: usize = 10;
+/// Per-page markdown bounds, mirroring `read_page`'s 1–20_000 window with a
+/// 4_000 default; the MCP constants are private to that module.
+const DEFAULT_PAGE_CHARS: usize = 4_000;
+const MAX_PAGE_CHARS: usize = 20_000;
+/// Whole-request budget: when it fires the crawl returns what it collected.
+const CRAWL_DEADLINE: Duration = Duration::from_secs(90);
+/// Most `include_paths`/`exclude_paths` patterns per direction: a regex is
+/// evaluated for every candidate, so the list itself stays bounded.
+const MAX_PATH_PATTERNS: usize = 8;
+/// Most URLs queued for later levels. Each page may hand the frontier
+/// `MAX_PAGE_LINKS` candidates; the queue bound keeps `seen`/`frontier`
+/// proportional to the work, not to a link-farm page's markup.
+const MAX_FRONTIER_URLS: usize = 10_000;
+
+/// Pages in flight across all `/crawl` requests: the same process-wide
+/// throttle as the page renderer's (`RENDERERS`), so a burst of crawls
+/// cannot queue a burst of outbound fetches.
+static CRAWL_FETCHES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+
+/// Query parameters of `/crawl`.
+#[derive(Debug, Deserialize)]
+pub struct CrawlParams {
+    /// Seed URL; the crawl never leaves its origin.
+    pub url: Option<String>,
+    /// Most pages to visit; clamped to [`MAX_CRAWL_PAGES`].
+    pub limit: Option<usize>,
+    /// Link hops followed from the seed; clamped to [`MAX_CRAWL_DEPTH`].
+    pub depth: Option<usize>,
+    /// Per-page markdown cap in characters.
+    pub max_chars: Option<usize>,
+    /// `1`/`true`/`on`/`yes` also returns each page's link list.
+    pub include_links: Option<String>,
+    /// Comma-separated regexes a candidate's path must match to be crawled.
+    pub include_paths: Option<String>,
+    /// Comma-separated regexes barring a candidate's path; they win over
+    /// `include_paths`.
+    pub exclude_paths: Option<String>,
+}
+
+/// One visited page of a `/crawl` answer.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct CrawledPage {
+    pub url: String,
+    /// Link hops from the seed; the seed itself is 0.
+    pub depth: usize,
+    /// `ok` with text, or `error` with the reason the page was not read.
+    pub status: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// The readable text, capped at `max_chars`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub markdown: Option<String>,
+    /// The page's same-origin links when `include_links` was set.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub links: Option<Vec<String>>,
+    /// Fingerprint of the readable text as 16 lowercase hex digits — the
+    /// same form `/scrape` returns, so a caller can compare across
+    /// endpoints. `null` for an unread page.
+    pub fingerprint: Option<String>,
+}
+
+/// The result of a `/crawl` call.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct CrawlReport {
+    /// The normalised URL the crawl started from.
+    pub seed: String,
+    /// Pages in visit order: breadth-first, document order inside a level.
+    pub pages: Vec<CrawledPage>,
+    /// Whether a bound stopped the crawl while candidates remained: the
+    /// deadline fired, or the page limit left the frontier unfetched. The
+    /// depth bound is a requested stop, not a truncation.
+    pub truncated: bool,
+    pub elapsed_ms: u64,
+    /// Crawl-level problems, such as the deadline firing. Per-page failures
+    /// travel with their page instead.
+    pub errors: Vec<String>,
+}
+
+/// What a single `/crawl` request lets the engine do.
+struct CrawlBounds {
+    depth: usize,
+    limit: usize,
+    max_chars: usize,
+    include_links: bool,
+    include: Vec<regex::Regex>,
+    exclude: Vec<regex::Regex>,
+}
+
+/// One page's outcome: the serialisable entry plus the links the page
+/// allows the frontier to follow (already filtered for `rel` and meta
+/// directives).
+struct PageOutcome {
+    page: CrawledPage,
+    followable: Vec<String>,
+}
+
+impl PageOutcome {
+    /// A page that could not be read: an error entry, and nothing to follow.
+    fn error(url: &str, depth: usize, reason: &str) -> Self {
+        Self {
+            page: CrawledPage {
+                url: url.to_string(),
+                depth,
+                status: "error",
+                error: Some(reason.to_string()),
+                markdown: None,
+                links: None,
+                fingerprint: None,
+            },
+            followable: Vec::new(),
+        }
+    }
+}
+
+/// The comma-separated `include_paths`/`exclude_paths` lists, compiled.
+///
+/// A bad pattern is a caller error, so it is named in the 400. Past
+/// [`MAX_PATH_PATTERNS`] the rest are dropped, like every other bounded
+/// input on these endpoints.
+fn path_patterns(value: Option<&str>, name: &str) -> Result<Vec<regex::Regex>, String> {
+    let mut patterns = Vec::new();
+    let Some(value) = value else {
+        return Ok(patterns);
+    };
+    for part in value
+        .split(',')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+    {
+        if patterns.len() >= MAX_PATH_PATTERNS {
+            break;
+        }
+        match regex::Regex::new(part) {
+            Ok(pattern) => patterns.push(pattern),
+            Err(reason) => {
+                return Err(format!("invalid {name} pattern {part:?}: {reason}"));
+            }
+        }
+    }
+    Ok(patterns)
+}
+
+/// What `include_paths`/`exclude_paths` match against: the candidate's path
+/// with its query. The parameters name *paths*, so `^/docs` anchors work
+/// the way the caller writes them; matching against the whole URL would
+/// silently defeat every anchored pattern.
+fn path_target(url: &str) -> String {
+    match Url::parse(url) {
+        Ok(url) => match url.query() {
+            Some(query) => format!("{}?{query}", url.path()),
+            None => url.path().to_string(),
+        },
+        Err(_) => url.to_string(),
+    }
+}
+
+/// Whether a discovered link may enter the frontier: `exclude_paths` wins,
+/// then `include_paths` must match when any were given.
+fn admitted(candidate: &str, bounds: &CrawlBounds) -> bool {
+    if bounds.include.is_empty() && bounds.exclude.is_empty() {
+        return true;
+    }
+    let path = path_target(candidate);
+    if bounds.exclude.iter().any(|pattern| pattern.is_match(&path)) {
+        return false;
+    }
+    bounds.include.is_empty() || bounds.include.iter().any(|pattern| pattern.is_match(&path))
+}
+
+/// The parse-time facts of one fetched body. Runs on the blocking pool like
+/// the fetch path's own parse: a multi-megabyte body must not stall an
+/// async worker.
+fn dissect(
+    body: &str,
+    url: &str,
+    boundary: &Url,
+    max_chars: usize,
+) -> (String, String, Vec<String>, Vec<String>) {
+    let document = Html::parse_document(body);
+    let markdown = crate::content::main_text_limited(&document, max_chars);
+    let fingerprint = format!("{:016x}", crate::crawl::content_fingerprint(&markdown));
+    let Ok(base) = Url::parse(url) else {
+        return (markdown, fingerprint, Vec::new(), Vec::new());
+    };
+    let links: Vec<String> = crate::crawl::page_links(&document, &base)
+        .into_iter()
+        .take(crate::crawl::MAX_PAGE_LINKS)
+        .collect();
+    // Links only propagate when the page stays inside the crawl: a
+    // `meta[name=robots] nofollow` forbids expanding (the page itself is
+    // still returned), and a redirect that landed off the seed's origin
+    // would otherwise smuggle the frontier onto another site — its links
+    // resolve against *its* origin, not ours. (`X-Robots-Tag` headers
+    // cannot reach us: `raw` returns the body alone.)
+    let followable = if !crate::crawl::same_origin(boundary, &base)
+        || crate::crawl::meta_directives(&document).nofollow
+    {
+        Vec::new()
+    } else {
+        crate::crawl::crawlable_links(&document, &base)
+            .into_iter()
+            .take(crate::crawl::MAX_PAGE_LINKS)
+            .collect()
+    };
+    (markdown, fingerprint, links, followable)
+}
+
+/// Fetch and dissect one page; every failure degrades to an error entry
+/// rather than aborting the crawl.
+async fn fetch_page(
+    reader: &PageReader,
+    url: &str,
+    boundary: &Url,
+    depth: usize,
+    max_chars: usize,
+    include_links: bool,
+) -> PageOutcome {
+    // The process-wide budget: overlapping /crawl requests share it, so no
+    // caller can queue more than four fetches at a time.
+    let Ok(_permit) = CRAWL_FETCHES.acquire().await else {
+        return PageOutcome::error(url, depth, "the crawl scheduler is shut down");
+    };
+    let (body, final_url) = match reader.raw_resolved(url).await {
+        Ok(pair) => pair,
+        Err(reason) => return PageOutcome::error(url, depth, &reason),
+    };
+    let boundary = boundary.clone();
+    let page_url = final_url.clone();
+    let parts =
+        match tokio::task::spawn_blocking(move || dissect(&body, &final_url, &boundary, max_chars))
+            .await
+        {
+            Ok(parts) => parts,
+            Err(join) => {
+                return PageOutcome::error(url, depth, &format!("page analysis failed: {join}"));
+            }
+        };
+    let (markdown, fingerprint, links, followable) = parts;
+    PageOutcome {
+        page: CrawledPage {
+            // The URL the page was finally served from: a redirect must not
+            // relabel another site's content under the requested address.
+            url: page_url,
+            depth,
+            status: "ok",
+            error: None,
+            markdown: Some(markdown),
+            links: include_links.then_some(links),
+            fingerprint: Some(fingerprint),
+        },
+        followable,
+    }
+}
+
+/// Crawl `seed` breadth-first within the request bounds.
+///
+/// Fetches run level by level so depth is exact and deduplication settles
+/// before the next hop; inside a level up to four pages are in flight and
+/// results are sorted back into document order, keeping the output stable.
+/// A failing page never aborts the crawl — it becomes an error entry — but
+/// a failing *seed* is handed back to the handler, which like `/map`
+/// answers 502: a report for a seed that was never read would look like a
+/// successful empty crawl.
+async fn crawl_site(
+    reader: &PageReader,
+    seed: &str,
+    bounds: &CrawlBounds,
+) -> Result<CrawlReport, String> {
+    let started = Instant::now();
+    let deadline = started + CRAWL_DEADLINE;
+    let mut errors: Vec<String> = Vec::new();
+    let mut pages: Vec<CrawledPage> = Vec::new();
+    let mut seen: BTreeSet<String> = BTreeSet::from([seed.to_string()]);
+    let mut frontier: Vec<String> = vec![seed.to_string()];
+    // The crawl boundary is the seed's origin: a redirect that lands
+    // elsewhere must not smuggle the frontier onto another site.
+    let boundary = Url::parse(seed).map_err(|_| "not a valid URL".to_string())?;
+    let mut truncated = false;
+    let mut deadline_hit = false;
+    let mut level = 0usize;
+
+    while level <= bounds.depth && !frontier.is_empty() && pages.len() < bounds.limit {
+        // The deadline is checked once per level and bounds that level's
+        // fetches, so a page may overstay by at most one fetch timeout.
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            deadline_hit = true;
+            break;
+        }
+        let budget = bounds.limit - pages.len();
+        if frontier.len() > budget {
+            // More candidates than the page limit allows.
+            truncated = true;
+        }
+        let level_urls: Vec<String> = frontier.drain(..).take(budget).collect();
+        let mut in_flight: FuturesUnordered<_> = level_urls
+            .iter()
+            .enumerate()
+            .map(|(order, url)| {
+                let boundary = boundary.clone();
+                async move {
+                    let outcome = fetch_page(
+                        reader,
+                        url,
+                        &boundary,
+                        level,
+                        bounds.max_chars,
+                        bounds.include_links,
+                    )
+                    .await;
+                    (order, outcome)
+                }
+            })
+            .collect();
+        let mut outcomes: Vec<(usize, PageOutcome)> = Vec::new();
+        let sleep = tokio::time::sleep_until(deadline);
+        tokio::pin!(sleep);
+        loop {
+            tokio::select! {
+                done = in_flight.next() => {
+                    match done {
+                        Some(item) => outcomes.push(item),
+                        None => break,
+                    }
+                }
+                _ = &mut sleep => {
+                    deadline_hit = true;
+                    break;
+                }
+            }
+        }
+        // Fetches that had not answered yet are dropped with `in_flight`
+        // when it goes out of scope; the collected ones are already counted.
+        outcomes.sort_by_key(|(order, _)| *order);
+        for (_, outcome) in outcomes {
+            // Links are only queued when another level may run; at the
+            // deepest allowed level they would never be fetched.
+            if level < bounds.depth {
+                for link in &outcome.followable {
+                    if !admitted(link, bounds) || !seen.insert(link.clone()) {
+                        continue;
+                    }
+                    // The queue is bounded as well as the page count: a link
+                    // farm cannot grow memory without limit for the price of
+                    // one request. Overflow is reported as truncation.
+                    if frontier.len() >= MAX_FRONTIER_URLS {
+                        truncated = true;
+                        continue;
+                    }
+                    frontier.push(link.clone());
+                }
+            }
+            pages.push(outcome.page);
+        }
+        level += 1;
+    }
+
+    if !frontier.is_empty() && pages.len() >= bounds.limit {
+        // The limit fired with admitted candidates still queued.
+        truncated = true;
+    }
+    if deadline_hit {
+        truncated = true;
+        errors.push(format!(
+            "crawl deadline of {}s reached; the pages collected so far are returned",
+            CRAWL_DEADLINE.as_secs()
+        ));
+    }
+    match pages.first() {
+        Some(page) if page.status == "error" => {
+            return Err(page
+                .error
+                .clone()
+                .unwrap_or_else(|| "the seed page could not be read".to_string()));
+        }
+        None => return Err("the crawl visited no pages".to_string()),
+        _ => {}
+    }
+    Ok(CrawlReport {
+        seed: seed.to_string(),
+        pages,
+        truncated,
+        elapsed_ms: started.elapsed().as_millis() as u64,
+        errors,
+    })
+}
+
+/// `GET /crawl`: bounded breadth-first crawl of a site.
+pub async fn crawl(
+    State(state): State<AppState>,
+    Query(params): Query<CrawlParams>,
+    peer: ClientAddr,
+    headers: HeaderMap,
+) -> Response {
+    let Some(url) = url_argument(&params.url) else {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "url is required and must be an absolute http(s) URL",
+        );
+    };
+    if let Some(response) = super::handlers::limiter_response(
+        &state,
+        "json",
+        state.limiter.check(peer.0, &headers, "json"),
+    ) {
+        return response;
+    }
+    // Normalisation also validates: http(s) only, a real host, no fragment
+    // or tracking parameters — the seed must be a member of the deduplicated
+    // set or its own links would refetch it.
+    let Some(seed) = crate::crawl::normalize_url(&url) else {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "url is required and must be an absolute http(s) URL",
+        );
+    };
+    let include = match path_patterns(params.include_paths.as_deref(), "include_paths") {
+        Ok(patterns) => patterns,
+        Err(message) => return error(StatusCode::BAD_REQUEST, &message),
+    };
+    let exclude = match path_patterns(params.exclude_paths.as_deref(), "exclude_paths") {
+        Ok(patterns) => patterns,
+        Err(message) => return error(StatusCode::BAD_REQUEST, &message),
+    };
+    let bounds = CrawlBounds {
+        limit: params
+            .limit
+            .unwrap_or(DEFAULT_CRAWL_PAGES)
+            .clamp(1, MAX_CRAWL_PAGES),
+        depth: params.depth.unwrap_or(1).clamp(0, MAX_CRAWL_DEPTH),
+        max_chars: params
+            .max_chars
+            .unwrap_or(DEFAULT_PAGE_CHARS)
+            .clamp(1, MAX_PAGE_CHARS),
+        include_links: flag_enabled(&params.include_links),
+        include,
+        exclude,
+    };
+    match crawl_site(&state.searcher.page_reader, &seed, &bounds).await {
+        Ok(report) => Json(report).into_response(),
+        Err(message) => error(StatusCode::BAD_GATEWAY, &message),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_missing_url_is_a_bad_request() {
+        for missing in [None, Some(String::new()), Some("   ".to_string())] {
+            assert!(url_argument(&missing).is_none(), "{missing:?}");
+        }
+    }
+
+    #[test]
+    fn a_non_http_seed_is_rejected_before_crawling() {
+        assert!(crate::crawl::normalize_url("ftp://example.com/x").is_none());
+        assert!(crate::crawl::normalize_url("javascript:alert(1)").is_none());
+        assert!(crate::crawl::normalize_url("https://example.com/").is_some());
+    }
+
+    #[test]
+    fn bad_path_patterns_name_the_pattern() {
+        let message = path_patterns(Some("^/docs,["), "exclude_paths").unwrap_err();
+        assert!(message.contains("exclude_paths"), "{message}");
+    }
+
+    #[test]
+    fn path_patterns_are_capped() {
+        let nine = (0..MAX_PATH_PATTERNS + 1)
+            .map(|index| format!("p{index}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let patterns = path_patterns(Some(&nine), "include_paths").unwrap();
+        assert_eq!(patterns.len(), MAX_PATH_PATTERNS);
+    }
+
+    #[test]
+    fn candidates_are_filtered_by_path_and_exclude_wins() {
+        let bounds = CrawlBounds {
+            depth: 1,
+            limit: 10,
+            max_chars: 100,
+            include_links: false,
+            include: path_patterns(Some("^/docs"), "include_paths").unwrap(),
+            exclude: path_patterns(Some("private"), "exclude_paths").unwrap(),
+        };
+        assert!(admitted("https://example.com/docs/a", &bounds));
+        assert!(admitted("https://example.com/docs/a?page=2", &bounds));
+        assert!(!admitted("https://example.com/blog/a", &bounds));
+        assert!(!admitted("https://example.com/docs/private/x", &bounds));
+        let open = CrawlBounds {
+            depth: 1,
+            limit: 10,
+            max_chars: 100,
+            include_links: false,
+            include: Vec::new(),
+            exclude: Vec::new(),
+        };
+        assert!(admitted("https://example.com/anything", &open));
+    }
+
+    #[test]
+    fn the_report_serialises_like_the_map_report() {
+        let report = CrawlReport {
+            seed: "https://example.com/".into(),
+            pages: vec![
+                CrawledPage {
+                    url: "https://example.com/".into(),
+                    depth: 0,
+                    status: "ok",
+                    error: None,
+                    markdown: Some("hello".into()),
+                    links: None,
+                    fingerprint: Some("000000000000002a".into()),
+                },
+                CrawledPage {
+                    url: "https://example.com/blocked".into(),
+                    depth: 1,
+                    status: "error",
+                    error: Some("robots".into()),
+                    markdown: None,
+                    links: None,
+                    fingerprint: None,
+                },
+            ],
+            truncated: true,
+            elapsed_ms: 7,
+            errors: vec!["crawl deadline of 90s reached".into()],
+        };
+        let value = serde_json::to_value(&report).unwrap();
+        assert_eq!(value["pages"][0]["status"], "ok");
+        assert_eq!(value["pages"][0]["fingerprint"], "000000000000002a");
+        assert_eq!(value["pages"][1]["status"], "error");
+        assert!(value["pages"][1].get("markdown").is_none());
+        assert!(value["pages"][1]["fingerprint"].is_null());
+        assert_eq!(value["truncated"], true);
+    }
+}

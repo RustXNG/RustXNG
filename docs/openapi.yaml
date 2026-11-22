@@ -188,6 +188,85 @@ paths:
           description: url 欠落・不正
         '429': { description: limiter }
         '502': { description: 取得失敗 }
+  /scrape:
+    get:
+      summary: 1 ページの取得結果（上流にない拡張）
+      description: |
+        ページを 1 回だけ取得し、指定した形式で返す: `markdown`（可読本文）、
+        `links`（同一 origin のリンク）、`records`（構造化レコード）、`raw`（取得本文）。
+        検証済みリーダー（非公開アドレス拒否・robots.txt 遵守）を使い、limiter の対象。
+      parameters:
+        - { name: url, in: query, required: true, schema: { type: string }, description: 対象 URL（絶対 http(s)） }
+        - { name: formats, in: query, schema: { type: string }, description: "カンマ区切り（markdown,links,records,raw）。既定 markdown。未知の名前は 400。" }
+        - { name: max_chars, in: query, schema: { type: integer, minimum: 1, maximum: 20000 }, description: markdown/raw の文字数上限（既定 4000） }
+        - { name: include_fingerprint, in: query, schema: { type: string }, description: 本文の content fingerprint（16 桁 hex）を返す。0/false/no/off 以外で有効 }
+      responses:
+        '200':
+          description: 取得結果（要求した形式のフィールドのみ返る）
+        '400':
+          description: url 欠落・不正、formats の未知の名前
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '429': { description: limiter }
+        '502': { description: 取得失敗 }
+    post:
+      summary: 複数ページの一括取得
+      description: |
+        `urls`（16 件まで）を同時 4 件・全体 60 秒の期限で取得する。
+        1 件の失敗はその URL の `status: "error"` に留まり、バッチ全体は失敗しない。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [urls]
+              properties:
+                urls:
+                  type: array
+                  minItems: 1
+                  maxItems: 16
+                  items: { type: string }
+                formats:
+                  type: array
+                  items: { type: string, enum: [markdown, links, records, raw] }
+                max_chars: { type: integer, minimum: 1, maximum: 20000 }
+                include_fingerprint: { type: boolean }
+      responses:
+        '200':
+          description: URL ごとの結果（要求順）
+        '400':
+          description: urls 空・16 件超過、formats の未知の名前
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '429': { description: limiter }
+  /crawl:
+    get:
+      summary: サイト内クロール（上流にない拡張）
+      description: |
+        シードから同一 origin のリンクを幅優先で辿り、各ページの可読本文と
+        fingerprint を返す。ページ数・深さ・全体 90 秒で打ち切る。
+        robots.txt と nofollow を尊重し、失敗したページは `status: "error"` に留まる。
+      parameters:
+        - { name: url, in: query, required: true, schema: { type: string }, description: シード URL（絶対 http(s)） }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 50 }, description: 取得するページ数の上限（既定 10） }
+        - { name: depth, in: query, schema: { type: integer, minimum: 0, maximum: 3 }, description: シードから辿るリンク段数（既定 1、0 はシードのみ） }
+        - { name: include_paths, in: query, schema: { type: string }, description: "カンマ区切り regex（8 件まで）。候補 URL の path+query に適用" }
+        - { name: exclude_paths, in: query, schema: { type: string }, description: "同上。include より優先" }
+        - { name: include_links, in: query, schema: { type: string, enum: ['0', '1', 'true', 'false', 'on', 'off', 'yes', 'no'] }, description: 各ページの同一 origin リンク一覧も返す }
+        - { name: max_chars, in: query, schema: { type: integer, minimum: 1, maximum: 20000 }, description: ページごとの文字数上限（既定 4000） }
+      responses:
+        '200':
+          description: "ページごとの結果と集計（期限到達時は truncated: true）"
+        '400':
+          description: url 欠落・不正、include/exclude_paths の regex 不正
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '429': { description: limiter }
+        '502': { description: シードの取得失敗 }
   /research:
     get:
       summary: 深掘り調査（上流にない拡張）

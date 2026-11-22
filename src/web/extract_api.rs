@@ -55,6 +55,19 @@ pub(crate) fn url_argument(url: &Option<String>) -> Option<String> {
         .map(str::to_string)
 }
 
+/// Whether a flag query parameter is on: only an explicit `0`, `false`,
+/// `no` or `off` counts as off, so a bare `&include_links` enables the
+/// feature — the same rule every `include_*` flag on these routes uses.
+pub(crate) fn flag_enabled(flag: &Option<String>) -> bool {
+    let Some(value) = flag.as_deref() else {
+        return false;
+    };
+    !matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "0" | "false" | "no" | "off"
+    )
+}
+
 /// `GET /map`: the URLs a site declares, without crawling it.
 pub async fn map(
     State(state): State<AppState>,
