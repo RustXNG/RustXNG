@@ -373,7 +373,18 @@ fn dissect(
         vec![target]
     } else {
         crate::crawl::crawlable_links_limited(&document, &base, crate::crawl::MAX_PAGE_LINKS)
-    };
+    }
+    .into_iter()
+    // An off-origin `<base href>` or refresh target can only ever resolve
+    // to pages the walk itself refuses to fetch ("redirect left the
+    // crawl's origin") — drop them here instead of spending page slots
+    // on guaranteed error entries.
+    .filter(|link| {
+        Url::parse(link)
+            .map(|url| crate::crawl::same_origin(boundary, &url))
+            .unwrap_or(false)
+    })
+    .collect();
     Dissected {
         markdown,
         truncated,

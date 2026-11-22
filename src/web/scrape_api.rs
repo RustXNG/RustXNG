@@ -249,6 +249,8 @@ pub(crate) async fn scrape_one(
             };
         total_hops = total_hops.saturating_add(hops);
         // The caller's validators still hold — no body was served to parse.
+        // (`fetch` itself rejects a 304 it never sent validators for, so a
+        // `NotModified` reaching this arm is always an authorised answer.)
         if let crate::fetch::ServedBody::NotModified {
             last_modified,
             etag,

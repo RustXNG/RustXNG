@@ -121,6 +121,10 @@ SSRF・robots チェックが再実行され、条件付き validator は最初�
 `if_modified_since`/`if_none_match` で前回の `last_modified`/`etag` を送れば
 条件付き再取得になる: サーバが `304` を返したとき `status: "not_modified"`
 で応答し、markup 由来のフィールドは空で validator だけが返る。
+validator は最初に要求した origin にしか送られない — リダイレクトで別の
+ホストに移ったときは剥がされ、その先が `304` を返しても freshness の
+証明にはならず upstream エラーになる。validators を送らなかったのに
+`304` が返る場合も同じく upstream エラー。
 未知の形式名・`url` の欠落や不正・`accept_language` の不正は 400、取得失敗は 502。
 
 `POST /scrape` は JSON ボディで最大 16 URL を一括取得する:

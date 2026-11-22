@@ -197,6 +197,38 @@ async fn start_fixture() -> (SocketAddr, Arc<AtomicUsize>) {
                 )
             }),
         )
+        // Cross-origin redirect: the foreign handler answers 304 only when
+        // the caller's validator actually leaked across origins.
+        .route(
+            "/cross",
+            get(|headers: axum::http::HeaderMap| async move {
+                let host = headers
+                    .get(header::HOST)
+                    .and_then(|value| value.to_str().ok())
+                    .unwrap_or_default()
+                    .replace("example.com", "foreign.test");
+                (
+                    StatusCode::FOUND,
+                    [(header::LOCATION, format!("http://{host}/foreign-cond"))],
+                    "",
+                )
+            }),
+        )
+        .route(
+            "/foreign-cond",
+            get(|headers: axum::http::HeaderMap| async move {
+                let leaked = headers.contains_key(header::IF_NONE_MATCH)
+                    || headers.contains_key(header::IF_MODIFIED_SINCE);
+                if leaked {
+                    (StatusCode::NOT_MODIFIED, "".to_string())
+                } else {
+                    (
+                        StatusCode::OK,
+                        "<html><body><main><p>foreign body</p></main></body></html>".to_string(),
+                    )
+                }
+            }),
+        )
         // A soft redirect: the page's own meta refresh says the content
         // lives elsewhere — like a moved site still serving the stub.
         .route(
@@ -576,6 +608,40 @@ async fn pagination_links_surface_from_the_link_header() {
 }
 
 #[tokio::test]
+async fn conditional_headers_never_leak_across_a_redirect_origin() {
+    let (address, _) = start_fixture().await;
+    // Both names resolve to the fixture: the redirect crosses origins and
+    // the foreign page 304s only if the validator actually leaked.
+    let mut searcher = Searcher::new(settings_for(&format!("http://{address}"))).expect("searcher");
+    searcher.page_reader = PageReader::new(
+        &searcher.settings.outgoing,
+        &[
+            ("example.com".into(), address),
+            ("foreign.test".into(), address),
+        ],
+    )
+    .expect("page reader");
+    let app = router(AppState::new(searcher));
+    let (status, json) = get_uri(
+        &app,
+        &format!(
+            "/scrape?url={}&if_none_match=%22v1%22",
+            encoded(&page_url(address, "/cross"))
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    // A leaked If-None-Match would have answered not_modified here.
+    assert_eq!(json["status"], "ok", "{json}");
+    assert!(
+        json["markdown"]
+            .as_str()
+            .is_some_and(|text| text.contains("foreign body")),
+        "{json}"
+    );
+}
+
+#[tokio::test]
 async fn a_meta_refresh_redirect_is_followed_once() {
     let (address, _) = start_fixture().await;
     let app = scrape_app(address);
@@ -806,7 +872,7 @@ async fn conditional_headers_ride_every_redirect_hop() {
 }
 
 #[tokio::test]
-async fn a_bare_304_is_not_modified_without_validators() {
+async fn an_unsolicited_304_is_an_upstream_error() {
     let (address, _) = start_fixture().await;
     let app = scrape_app(address);
     let (status, json) = get_uri(
@@ -814,10 +880,10 @@ async fn a_bare_304_is_not_modified_without_validators() {
         &format!("/scrape?url={}", encoded(&page_url(address, "/bare-304"))),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{json}");
-    assert_eq!(json["status"], "not_modified", "{json}");
-    assert!(json.get("etag").is_none(), "{json}");
-    assert!(json.get("markdown").is_none(), "{json}");
+    // No validators were sent, so a 304 is a broken upstream answer — not
+    // proof the caller's copy is fresh.
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "{json}");
+    assert_eq!(json["error_kind"], "upstream", "{json}");
 }
 
 #[tokio::test]

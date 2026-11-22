@@ -98,7 +98,10 @@ impl Directives {
 
     fn absorb(&mut self, text: &str) {
         let lowered = text.to_ascii_lowercase();
-        for token in lowered.split([',', ' ']).map(str::trim) {
+        for token in lowered
+            .split(|c: char| c == ',' || c == ';' || c.is_ascii_whitespace())
+            .map(str::trim)
+        {
             match token {
                 "noindex" => self.noindex = true,
                 "nofollow" => self.nofollow = true,
@@ -116,15 +119,21 @@ impl Directives {
 /// produced here, so callers get a `kind` to branch on without parsing the
 /// human-readable message themselves.
 pub fn error_kind(message: &str) -> &'static str {
-    if message.contains("robots.txt") {
+    // Match only the phrases this pipeline writes itself — a wrapped
+    // transport error can quote the request URL, and a path segment like
+    // `robots.txt` or `redirect` must not be read as a block or a hop.
+    if message.contains("robots.txt asks") {
         "robots"
     } else if message.contains("non-public address") || message.contains("only public") {
         "ssrf"
-    } else if message.contains("took too long") {
+    } else if message.contains("took too long")
+        || message.contains("timed out")
+        || message.contains("did not finish")
+    {
         "timeout"
     } else if message.starts_with("the page answered") {
         "upstream"
-    } else if message.contains("redirect") {
+    } else if message.starts_with("redirect") {
         "redirect"
     } else if message.contains("could not be read") || message.contains("body limit") {
         "body"
@@ -142,12 +151,21 @@ pub fn header_directives(value: &str, our_agent: &str) -> Directives {
     for part in value.split([',', ';']) {
         let part = part.trim();
         match part.split_once(':') {
-            Some((agent, rest)) if !agent.contains(char::is_whitespace) => {
+            Some((agent, rest)) if !agent.is_empty() && !agent.contains(char::is_whitespace) => {
                 let agent = agent.trim().to_ascii_lowercase();
                 if matches!(
                     agent.as_str(),
                     "max-snippet" | "max-image-preview" | "max-video-preview" | "unavailable_after"
                 ) {
+                    continue;
+                }
+                if rest.trim().is_empty() {
+                    // `noindex:` — a directive carrying a stray colon, not
+                    // a bot scope; absorb the left side so the malformed
+                    // token neither drops the rule nor silences later ones.
+                    if applies {
+                        directives.absorb(&agent);
+                    }
                     continue;
                 }
                 applies = agent == our_agent || agent == "*";
@@ -496,6 +514,42 @@ mod tests {
             !header_directives("rustxng-index: noindex, googlebot: nofollow", PRODUCT).nofollow
         );
         assert!(header_directives("max-snippet: 50, noindex", PRODUCT).noindex);
+        // A stray colon after a directive is a typo, not a bot scope: it
+        // must still apply and must not silence the rules that follow it.
+        assert!(header_directives("noindex:, nofollow", PRODUCT).nofollow);
+        assert!(header_directives("noindex:", PRODUCT).noindex);
+        // Tabs and semicolons separate directives too.
+        assert!(header_directives("noindex\tnofollow", PRODUCT).nofollow);
+    }
+
+    #[test]
+    fn error_kind_ignores_lookalike_text_inside_a_wrapped_url() {
+        // A transport error quotes the request URL — path segments like
+        // `robots.txt` or `redirect` must not be read as our own phrases.
+        assert_eq!(
+            error_kind(
+                "the page could not be fetched: error sending request for url (https://a/robots.txt)"
+            ),
+            "fetch"
+        );
+        assert_eq!(
+            error_kind(
+                "the page could not be fetched: error sending request for url (https://a/go/redirect)"
+            ),
+            "fetch"
+        );
+        assert_eq!(
+            error_kind("the site's robots.txt asks automated tools not to read this page"),
+            "robots"
+        );
+        assert_eq!(error_kind("redirect left the crawl's origin"), "redirect");
+        // Both timeouts land on the same kind — whichever one fires first.
+        assert_eq!(error_kind("the page took too long to load"), "timeout");
+        assert_eq!(
+            error_kind("the page could not be fetched: operation timed out"),
+            "timeout"
+        );
+        assert_eq!(error_kind("the batch did not finish within 60s"), "timeout");
     }
 
     #[test]

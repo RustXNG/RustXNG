@@ -1085,36 +1085,50 @@ pub(crate) fn feed_links(html: &Html, base: Option<&url::Url>) -> Vec<String> {
         .collect()
 }
 
+/// Split an HTTP field value on a delimiter that sits outside `<...>` URI
+/// brackets and double-quoted strings, honouring `\` escapes inside those
+/// quotes — separators RFC 9110 leaves legal inside either span.
+fn split_quoted(text: &str, delimiter: u8) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut start = 0usize;
+    let mut in_quote = false;
+    let mut in_uri = false;
+    let mut escaped = false;
+    for (i, b) in text.bytes().enumerate() {
+        if escaped {
+            escaped = false;
+        } else if in_quote && b == b'\\' {
+            escaped = true;
+        } else if b == b'"' {
+            in_quote = !in_quote;
+        } else if !in_quote && b == b'<' {
+            in_uri = true;
+        } else if !in_quote && b == b'>' {
+            in_uri = false;
+        } else if !in_quote && !in_uri && b == delimiter {
+            parts.push(&text[start..i]);
+            start = i + 1;
+        }
+    }
+    parts.push(&text[start..]);
+    parts
+}
+
 /// The `rel=next`/`rel=prev` targets of an RFC 8288 `Link:` response
 /// header, resolved against the served URL — docs series and paginated
 /// APIs advertise their neighbours there. Entries are split on commas
-/// *outside* quoted strings; only the first 16 entries are read and the
-/// first `next`/`prev` target wins, so a hostile header cannot grow the
-/// answer or the parse cost.
+/// *outside* `<...>` and quoted strings; only the first 16 non-empty
+/// entries are read and the first `next`/`prev` target wins, so a hostile
+/// header cannot grow the answer or the parse cost.
 pub(crate) fn pagination_links(header: &str, base: &url::Url) -> (Option<String>, Option<String>) {
     let mut next = None;
     let mut prev = None;
-    let mut entry = String::new();
-    let mut in_quote = false;
-    let mut seen = 0usize;
-    let mut chars = header.chars().peekable();
-    // Flush `entry` either on an unquoted comma or at the end of input.
-    let mut entries = std::iter::from_fn(|| {
-        loop {
-            match chars.next() {
-                Some('"') => {
-                    in_quote = !in_quote;
-                    entry.push('"');
-                }
-                Some(',') if !in_quote => return Some(std::mem::take(&mut entry)),
-                Some(c) => entry.push(c),
-                None => return (!entry.trim().is_empty()).then(|| std::mem::take(&mut entry)),
-            }
-        }
-    });
-    for part in &mut entries {
-        seen += 1;
-        if seen > 16 || (next.is_some() && prev.is_some()) {
+    for part in split_quoted(header, b',')
+        .into_iter()
+        .filter(|part| !part.trim().is_empty())
+        .take(16)
+    {
+        if next.is_some() && prev.is_some() {
             break;
         }
         let Some(rest) = part.trim().strip_prefix('<') else {
@@ -1123,7 +1137,7 @@ pub(crate) fn pagination_links(header: &str, base: &url::Url) -> (Option<String>
         let Some((uri, params)) = rest.split_once('>') else {
             continue;
         };
-        for param in params.split(';') {
+        for param in split_quoted(params, b';') {
             let Some((key, value)) = param.split_once('=') else {
                 continue;
             };
@@ -1145,6 +1159,28 @@ pub(crate) fn pagination_links(header: &str, base: &url::Url) -> (Option<String>
     (next, prev)
 }
 
+/// Split a refresh `content` value on `;` outside single/double quotes —
+/// `url='http://x/a;b'` keeps its semicolon the way a browser would.
+fn refresh_parts(content: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut start = 0usize;
+    let mut quote = 0u8;
+    for (i, b) in content.bytes().enumerate() {
+        if quote != 0 {
+            if b == quote {
+                quote = 0;
+            }
+        } else if b == b'"' || b == b'\'' {
+            quote = b;
+        } else if b == b';' {
+            parts.push(&content[start..i]);
+            start = i + 1;
+        }
+    }
+    parts.push(&content[start..]);
+    parts
+}
+
 /// The target of a `<meta http-equiv=refresh>` soft redirect —
 /// `content="0;url=/next"`. A delay-only refresh (no `url=` part) has no
 /// target: following it would loop on the same page. Resolved like a link,
@@ -1160,14 +1196,17 @@ pub(crate) fn meta_refresh_target(html: &Html, base: Option<&url::Url>) -> Optio
         })
         .find_map(|element| {
             let content = element.value().attr("content")?;
-            let target = content.split(';').map(str::trim).find_map(|part| {
-                let (key, value) = part.split_once('=')?;
-                if !key.trim().eq_ignore_ascii_case("url") {
-                    return None;
-                }
-                let value = value.trim().trim_matches(['\'', '"']);
-                (!value.is_empty()).then_some(value)
-            })?;
+            let target = refresh_parts(content)
+                .into_iter()
+                .map(str::trim)
+                .find_map(|part| {
+                    let (key, value) = part.split_once('=')?;
+                    if !key.trim().eq_ignore_ascii_case("url") {
+                        return None;
+                    }
+                    let value = value.trim().trim_matches(['\'', '"']);
+                    (!value.is_empty()).then_some(value)
+                })?;
             resolve_link(base, target)
         })
 }
@@ -1274,6 +1313,43 @@ mod tests {
         // parse never walks past 16 entries.
         assert_eq!(next, None);
         assert_eq!(prev, None);
+    }
+
+    #[test]
+    fn link_header_keeps_a_comma_inside_the_uri_brackets() {
+        let base = url::Url::parse("https://example.com/").unwrap();
+        // A comma is a legal URI sub-delimiter: it only separates entries
+        // when it sits outside the <...> brackets.
+        let (next, _) = pagination_links(r#"</items?after=a,b>; rel="next""#, &base);
+        assert_eq!(next.as_deref(), Some("https://example.com/items?after=a,b"));
+    }
+
+    #[test]
+    fn link_header_ignores_rel_looking_text_inside_a_quoted_param() {
+        let base = url::Url::parse("https://example.com/").unwrap();
+        let (next, _) = pagination_links(r#"</p2>; title="x;rel=next""#, &base);
+        assert_eq!(next, None);
+    }
+
+    #[test]
+    fn link_header_respects_an_escaped_quote() {
+        let base = url::Url::parse("https://example.com/").unwrap();
+        // `title="a\",b"` is one quoted value; the comma inside it must
+        // not split the entry before its real rel=next.
+        let (next, _) = pagination_links(r#"</u>; title="a\",b"; rel=next"#, &base);
+        assert_eq!(next.as_deref(), Some("https://example.com/u"));
+    }
+
+    #[test]
+    fn a_quoted_refresh_url_keeps_its_semicolon() {
+        let html = Html::parse_document(
+            r#"<meta http-equiv="refresh" content="0;url='http://x.test/a;b'">"#,
+        );
+        let base = url::Url::parse("http://x.test/").unwrap();
+        assert_eq!(
+            meta_refresh_target(&html, Some(&base)).as_deref(),
+            Some("http://x.test/a;b")
+        );
     }
 
     #[test]

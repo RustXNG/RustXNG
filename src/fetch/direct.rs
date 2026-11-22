@@ -109,8 +109,9 @@ const REMEMBERED_PAGES: usize = 8;
 const FETCH_TIMEOUT: Duration = Duration::from_secs(8);
 const MAX_REDIRECTS: usize = 5;
 /// The longest a `Retry-After` is allowed to hold one fetch, whatever the
-/// server asked for — politeness never outranks the fetch timeout.
-const MAX_RETRY_AFTER: Duration = Duration::from_secs(10);
+/// server asked for — bounded below `FETCH_TIMEOUT` so the retry still
+/// leaves room for its own answer.
+const MAX_RETRY_AFTER: Duration = Duration::from_secs(6);
 /// How long a site's robots.txt is remembered.
 const ROBOTS_TTL: Duration = Duration::from_secs(3600);
 /// robots.txt bytes read at most (RFC 9309 asks parsers to accept 500 KiB).
@@ -468,6 +469,12 @@ impl ConditionalHeaders {
         if_modified_since: None,
         if_none_match: None,
     };
+
+    /// Whether no validators were supplied — an unconditional fetch must
+    /// not take a 304 at face value.
+    pub fn is_unconditional(&self) -> bool {
+        self.if_modified_since.is_none() && self.if_none_match.is_none()
+    }
 
     /// Validate header values from an API caller: bounded, non-empty and
     /// free of control characters — a CR/LF would smuggle extra headers.
@@ -1045,6 +1052,10 @@ impl PageReader {
         // One politeness retry when a site asks for it: a 429/503 carrying a
         // Retry-After gets one bounded wait, never an open-ended loop.
         let mut rate_retried = false;
+        // Validators describe the requested document only: a redirect to
+        // another origin must not leak the caller's ETag/Last-Modified to a
+        // third-party host, nor answer its 304 for a different resource.
+        let first_origin = url.origin();
         let mut response = loop {
             if origin.is_some_and(|origin| origin.origin() != url.origin()) {
                 return Err("redirect left the crawl's origin".into());
@@ -1063,8 +1074,13 @@ impl PageReader {
                 "Accept",
                 "text/html,application/xhtml+xml;q=0.9,application/pdf;q=0.9,text/plain;q=0.8",
             );
+            let request = if url.origin() == first_origin {
+                conditional.apply(request)
+            } else {
+                request
+            };
             let received = language
-                .apply(conditional.apply(request))
+                .apply(request)
                 .send()
                 .await
                 .map_err(|error| format!("the page could not be fetched: {error}"))?;
@@ -1102,6 +1118,13 @@ impl PageReader {
             break received;
         };
         if response.status() == reqwest::StatusCode::NOT_MODIFIED {
+            // A 304 is only a valid answer to the conditional request this
+            // loop actually sent: an unconditional fetch, or a redirect
+            // hop whose validators were stripped at the origin change,
+            // must not take a foreign 304 as proof of freshness.
+            if conditional.is_unconditional() || url.origin() != first_origin {
+                return Err("the page answered not-modified without being asked for it".into());
+            }
             let take = |name: reqwest::header::HeaderName| {
                 response
                     .headers()
