@@ -257,6 +257,7 @@ components:
           type: object
           additionalProperties: { type: string }
           description: "link[rel=alternate][hreflang] の言語バリアント（lang → 解決済み URL、最大 16 件）"
+        language: { type: string, description: "<html lang> の値" }
     CrawlReport:
       type: object
       required: [seed, pages, truncated, elapsed_ms, errors]

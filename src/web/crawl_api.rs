@@ -162,6 +162,9 @@ pub struct CrawledPage {
     /// the served URL — the page's own translations.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub alternates: Option<std::collections::BTreeMap<String, String>>,
+    /// The page's declared language from `<html lang>` — scrape parity.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
 }
 
 /// The result of a `/crawl` call.
@@ -237,6 +240,7 @@ impl PageOutcome {
                 truncated: false,
                 elapsed_ms: started.elapsed().as_millis() as u64,
                 alternates: None,
+                language: None,
             },
             followable: Vec::new(),
         }
@@ -313,6 +317,7 @@ struct Dissected {
     links: Vec<String>,
     followable: Vec<String>,
     alternates: Option<std::collections::BTreeMap<String, String>>,
+    language: Option<String>,
 }
 
 /// The parse-time facts of one fetched body. Runs on the blocking pool like
@@ -372,6 +377,7 @@ fn dissect(
                 let alternates = crate::content::language_alternates(&document, None);
                 (!alternates.is_empty()).then_some(alternates)
             },
+            language: crate::content::page_language(&document),
         };
     };
     // The served URL sets the crawl boundary; the declared `<base href>`
@@ -430,6 +436,7 @@ fn dissect(
             let alternates = crate::content::language_alternates(&document, Some(&base));
             (!alternates.is_empty()).then_some(alternates)
         },
+        language: crate::content::page_language(&document),
     }
 }
 
@@ -512,6 +519,7 @@ async fn fetch_page(
                         truncated,
                         elapsed_ms: started.elapsed().as_millis() as u64,
                         alternates: None,
+                        language: None,
                     },
                     followable: Vec::new(),
                 }
@@ -587,6 +595,7 @@ async fn fetch_page(
             truncated: parts.truncated,
             elapsed_ms: started.elapsed().as_millis() as u64,
             alternates: parts.alternates,
+            language: parts.language,
         },
         followable: parts.followable,
     }
@@ -1004,6 +1013,7 @@ mod tests {
                     truncated: false,
                     elapsed_ms: 3,
                     alternates: None,
+                    language: None,
                 },
                 CrawledPage {
                     url: "https://example.com/blocked".into(),
@@ -1030,6 +1040,7 @@ mod tests {
                     truncated: false,
                     elapsed_ms: 1,
                     alternates: None,
+                    language: None,
                 },
             ],
             truncated: true,
