@@ -260,7 +260,7 @@ async fn fetch_page(
     let Ok(_permit) = CRAWL_FETCHES.acquire().await else {
         return PageOutcome::error(url, depth, "the crawl scheduler is shut down");
     };
-    let (body, final_url) = match reader.raw_resolved(url).await {
+    let (body, final_url) = match reader.raw_resolved_same_origin(url, boundary).await {
         Ok(pair) => pair,
         Err(reason) => return PageOutcome::error(url, depth, &reason),
     };

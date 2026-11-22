@@ -260,7 +260,16 @@ fn public_client_with_resolver(
     overrides: &[(String, SocketAddr)],
     resolver: Arc<dyn Resolve>,
 ) -> Result<(reqwest::Client, bool), String> {
-    let redirects = reqwest::redirect::Policy::custom(|attempt| {
+    public_client_with_redirects(outgoing, overrides, resolver, true)
+}
+
+fn public_client_with_redirects(
+    outgoing: &crate::settings::Outgoing,
+    overrides: &[(String, SocketAddr)],
+    resolver: Arc<dyn Resolve>,
+    automatic_redirects: bool,
+) -> Result<(reqwest::Client, bool), String> {
+    let checked_redirects = reqwest::redirect::Policy::custom(|attempt| {
         if attempt.previous().len() >= MAX_REDIRECTS {
             attempt.error("too many redirects")
         } else if is_fetchable(attempt.url()) {
@@ -269,6 +278,11 @@ fn public_client_with_resolver(
             attempt.error("redirect to a non-public address")
         }
     });
+    let redirects = if automatic_redirects {
+        checked_redirects
+    } else {
+        reqwest::redirect::Policy::none()
+    };
     let mut builder = reqwest::Client::builder()
         .no_proxy()
         .redirect(redirects)
@@ -368,11 +382,14 @@ type RobotsCache = HashMap<String, (Instant, Arc<crate::robots::Robots>)>;
 #[derive(Clone)]
 pub struct PageReader {
     client: reqwest::Client,
+    /// Page requests follow redirects manually so every hop can be checked
+    /// against robots.txt and, for /crawl, the seed origin.
+    page_client: reqwest::Client,
     permits: Arc<tokio::sync::Semaphore>,
     pages: Arc<Mutex<VecDeque<CachedPage>>>,
     proxy_blocked: bool,
     cache_ttl: Option<Duration>,
-    /// robots.txt per site (`host:port`), kept for an hour.
+    /// robots.txt per origin (scheme, host and port), kept for an hour.
     robots: Arc<Mutex<RobotsCache>>,
     /// Optional external backend, such as a provider API. `None` keeps the
     /// direct fetcher.
@@ -391,6 +408,7 @@ impl PageReader {
 
     #[cfg(test)]
     pub(crate) fn with_test_client(mut self, client: reqwest::Client) -> Self {
+        self.page_client = client.clone();
         self.client = client;
         self.proxy_blocked = false;
         self
@@ -404,8 +422,11 @@ impl PageReader {
         overrides: &[(String, SocketAddr)],
     ) -> Result<Self, String> {
         let (client, proxy_blocked) = public_client(outgoing, overrides)?;
+        let (page_client, _) =
+            public_client_with_redirects(outgoing, overrides, Arc::new(SystemResolver), false)?;
         Ok(Self {
             client,
+            page_client,
             proxy_blocked,
             cache_ttl: None,
             renderer_command: Arc::from([]),
@@ -505,12 +526,9 @@ impl PageReader {
             self.remember(url, max_chars, language, content.clone());
             return Ok(content);
         }
-        // An external provider fetches the page itself; robots.txt is checked
-        // here for our own (direct) fetches.
-        if !self.robots_allow(&parsed).await {
-            return Err("the site's robots.txt asks automated tools not to read this page".into());
-        }
-        let body = tokio::time::timeout(FETCH_TIMEOUT, self.fetch(parsed, language, false))
+        // The direct fetch checks robots.txt on the initial URL and every
+        // redirect before sending a page request.
+        let body = tokio::time::timeout(FETCH_TIMEOUT, self.fetch(parsed, language, false, None))
             .await
             .map_err(|_| "the page took too long to load".to_string())??;
         let mut degraded: Option<(Option<String>, Option<String>)> = None;
@@ -593,6 +611,24 @@ impl PageReader {
     /// callers that read links or label the answer must use it rather than
     /// the requested URL.
     pub async fn raw_resolved(&self, url: &str) -> Result<(String, String), String> {
+        self.raw_resolved_with_origin(url, None).await
+    }
+
+    /// A raw read whose redirects must stay within `origin`. Used by /crawl:
+    /// validating only the final URL would already have fetched a foreign page.
+    pub async fn raw_resolved_same_origin(
+        &self,
+        url: &str,
+        origin: &reqwest::Url,
+    ) -> Result<(String, String), String> {
+        self.raw_resolved_with_origin(url, Some(origin)).await
+    }
+
+    async fn raw_resolved_with_origin(
+        &self,
+        url: &str,
+        origin: Option<&reqwest::Url>,
+    ) -> Result<(String, String), String> {
         if self.source.is_some() {
             return Err("raw reads require the direct page fetch provider".into());
         }
@@ -608,12 +644,9 @@ impl PageReader {
             .acquire()
             .await
             .map_err(|error| error.to_string())?;
-        if !self.robots_allow(&parsed).await {
-            return Err("the site's robots.txt asks automated tools not to read this page".into());
-        }
         match tokio::time::timeout(
             FETCH_TIMEOUT,
-            self.fetch(parsed, &AcceptLanguage::default(), true),
+            self.fetch(parsed, &AcceptLanguage::default(), true, origin),
         )
         .await
         .map_err(|_| "the page took too long to load".to_string())??
@@ -633,13 +666,10 @@ impl PageReader {
     /// that cannot be reached at all (network failure) does not block a page
     /// the user asked for, because the page fetch would fail the same way.
     async fn robots_allow(&self, url: &reqwest::Url) -> bool {
-        let Some(host) = url.host_str() else {
+        if url.host_str().is_none() {
             return true;
-        };
-        let site = match url.port() {
-            Some(port) => format!("{host}:{port}"),
-            None => host.to_string(),
-        };
+        }
+        let site = url.origin().ascii_serialization();
         let cached = self.robots.lock().ok().and_then(|robots| {
             robots
                 .get(&site)
@@ -689,19 +719,52 @@ impl PageReader {
     /// sniffed for the PDF magic below like any other response.
     async fn fetch(
         &self,
-        url: reqwest::Url,
+        mut url: reqwest::Url,
         language: &AcceptLanguage,
         markup: bool,
+        origin: Option<&reqwest::Url>,
     ) -> Result<PageBody, String> {
-        let request = self.client.get(url).header(
-            "Accept",
-            "text/html,application/xhtml+xml;q=0.9,application/pdf;q=0.9,text/plain;q=0.8",
-        );
-        let mut response = language
-            .apply(request)
-            .send()
-            .await
-            .map_err(|error| format!("the page could not be fetched: {error}"))?;
+        let mut redirects = 0;
+        let mut response = loop {
+            if origin.is_some_and(|origin| origin.origin() != url.origin()) {
+                return Err("redirect left the crawl's origin".into());
+            }
+            if !is_fetchable(&url) {
+                return Err(
+                    "the page could not be fetched: redirect to a non-public address".into(),
+                );
+            }
+            if !self.robots_allow(&url).await {
+                return Err(
+                    "the site's robots.txt asks automated tools not to read this page".into(),
+                );
+            }
+            let request = self.page_client.get(url.clone()).header(
+                "Accept",
+                "text/html,application/xhtml+xml;q=0.9,application/pdf;q=0.9,text/plain;q=0.8",
+            );
+            let received = language
+                .apply(request)
+                .send()
+                .await
+                .map_err(|error| format!("the page could not be fetched: {error}"))?;
+            if received.status().is_redirection() {
+                if redirects >= MAX_REDIRECTS {
+                    return Err("too many redirects".into());
+                }
+                let location = received
+                    .headers()
+                    .get(reqwest::header::LOCATION)
+                    .and_then(|value| value.to_str().ok())
+                    .ok_or_else(|| "redirect has no valid Location".to_string())?;
+                url = url
+                    .join(location)
+                    .map_err(|_| "redirect has an invalid Location".to_string())?;
+                redirects += 1;
+                continue;
+            }
+            break received;
+        };
         if !response.status().is_success() {
             return Err(format!("the page answered {}", response.status()));
         }
