@@ -585,11 +585,12 @@ async fn fetch_page(
     }
 }
 
-/// How long to pause after a page answered `429` — the `Retry-After`
-/// hint echoed in the error when it parses as seconds (capped like the
-/// fetch's own wait), otherwise a polite one-second default.
+/// How long to pause after a page answered `429` or `503` — the statuses
+/// the fetch itself retries once on `Retry-After`. The hint echoed in the
+/// error is used when it parses as seconds (capped like the fetch's own
+/// wait), otherwise a polite one-second default.
 fn throttle_delay(error: &str) -> Option<Duration> {
-    if !error.contains("the page answered 429") {
+    if !error.contains("the page answered 429") && !error.contains("the page answered 503") {
         return None;
     }
     let hinted = error
@@ -891,6 +892,35 @@ mod tests {
         for missing in [None, Some(String::new()), Some("   ".to_string())] {
             assert!(url_argument(&missing).is_none(), "{missing:?}");
         }
+    }
+
+    #[test]
+    fn a_throttled_answer_names_a_bounded_pause() {
+        // No hint in the message — a polite one-second default.
+        assert_eq!(
+            throttle_delay("the page answered 429"),
+            Some(Duration::from_secs(1))
+        );
+        // The echoed Retry-After parses.
+        assert_eq!(
+            throttle_delay(
+                "the page answered 429 Too Many Requests; the site asks to retry after 4"
+            ),
+            Some(Duration::from_secs(4))
+        );
+        // 503 signals the same "slow down"; a huge hint is capped.
+        assert_eq!(
+            throttle_delay(
+                "the page answered 503 Service Unavailable; the site asks to retry after 99"
+            ),
+            Some(Duration::from_secs(6))
+        );
+        // Junk hints and other statuses are not throttling signals.
+        assert_eq!(
+            throttle_delay("the page answered 429; the site asks to retry after bogus"),
+            Some(Duration::from_secs(1))
+        );
+        assert_eq!(throttle_delay("the page answered 404"), None);
     }
 
     #[test]
