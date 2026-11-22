@@ -378,7 +378,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
         '429': { description: limiter }
-        '502': { description: 予期しない取得層の失敗（robots.txt・sitemap・シードの個別失敗は 200 の `errors[]` に入る） }
+        '502': { description: "予期しない取得層の失敗（robots.txt・sitemap・シードの個別失敗は 200 の `errors[]` に入る）" }
   /extract:
     get:
       summary: ページからの構造化抽出（上流にない拡張）
