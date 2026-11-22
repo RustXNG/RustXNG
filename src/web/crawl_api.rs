@@ -92,6 +92,11 @@ pub struct CrawledPage {
     pub status: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// Machine-readable class of `error` (robots/ssrf/timeout/upstream/
+    /// redirect/body/fetch) — for retry-or-drop decisions without parsing
+    /// the message.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error_kind: Option<&'static str>,
     /// `<title>` or `og:title` of the served page.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
@@ -196,6 +201,7 @@ impl PageOutcome {
                 depth,
                 status: "error",
                 error: Some(reason.to_string()),
+                error_kind: Some(crate::crawl::error_kind(reason)),
                 title: None,
                 last_modified: None,
                 etag: None,
@@ -438,6 +444,7 @@ async fn fetch_page(
                         depth,
                         status: "ok",
                         error: None,
+                        error_kind: None,
                         title: None,
                         last_modified,
                         etag,
@@ -503,6 +510,7 @@ async fn fetch_page(
             depth,
             status: "ok",
             error: None,
+            error_kind: None,
             title: parts.title,
             last_modified,
             etag,
@@ -849,6 +857,7 @@ mod tests {
                     depth: 0,
                     status: "ok",
                     error: None,
+                    error_kind: None,
                     title: Some("Root".into()),
                     last_modified: None,
                     etag: None,
@@ -870,6 +879,7 @@ mod tests {
                     depth: 1,
                     status: "error",
                     error: Some("robots".into()),
+                    error_kind: Some("robots"),
                     title: None,
                     last_modified: None,
                     etag: None,

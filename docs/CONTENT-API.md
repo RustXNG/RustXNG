@@ -170,6 +170,9 @@ curl --fail --get 'http://127.0.0.1:29483/crawl' \
 （`/scrape` では追従する）。
 失敗したページは `status: "error"` として理由を持ち、クロール全体は止まらない。
 シード自体が読めないときだけ 502。
+`error` には機械可読な `error_kind` が付く（`robots`/`ssrf`/`timeout`/`upstream`/
+`redirect`/`body`/`fetch`）— メッセージを解析せずに再試行可否を判断できる。
+GET /scrape の 502 エンベロープにも `error_kind` が含まれる。
 PDF は `markdown` に抽出テキストを返すリーフで、リンクは展開しない
 （`/scrape` と同じく `pdftotext` が必要）。ページは `title` だけでなく
 `author`・`published`・`modified` も返し、サーバが送った `last_modified` と

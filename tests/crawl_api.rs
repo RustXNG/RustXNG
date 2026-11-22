@@ -372,6 +372,7 @@ async fn crawl_walks_breadth_first_deduplicates_and_reports_links() {
     // A robots-disallowed page is an error entry, not an abort.
     let private = page_at(&json, "/private/zone");
     assert_eq!(private["status"], "error");
+    assert_eq!(private["error_kind"], "robots", "{private}");
     assert!(
         private["error"]
             .as_str()

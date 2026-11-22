@@ -128,6 +128,10 @@ components:
           enum: [ok, error, not_modified]
           description: "not_modified は条件付き取得で 304 のとき（markup フィールドは空）"
         error: { type: string }
+        error_kind:
+          type: string
+          enum: [robots, ssrf, timeout, upstream, redirect, body, fetch]
+          description: "error の機械可読分類（robots=再試行不可・timeout=再試行可候補）。502 エンベロープにも同名で入る"
         elapsed_ms: { type: integer, minimum: 0 }
         truncated: { type: boolean, description: markdown/raw が max_chars で切られた }
         title: { type: string, description: "<title> または og:title" }
@@ -183,6 +187,10 @@ components:
           type: string
           enum: [ok, error]
         error: { type: string }
+        error_kind:
+          type: string
+          enum: [robots, ssrf, timeout, upstream, redirect, body, fetch]
+          description: "error の機械可読分類（robots=再試行不可・timeout=再試行可候補）"
         title: { type: string, description: "<title> または og:title" }
         media_type:
           type: string

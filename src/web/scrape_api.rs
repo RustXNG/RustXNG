@@ -101,6 +101,11 @@ pub struct ScrapeResult {
     pub status: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// Machine-readable class of `error` (robots/ssrf/timeout/upstream/
+    /// redirect/body/fetch) — for retry-or-drop decisions without parsing
+    /// the message.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error_kind: Option<&'static str>,
     pub elapsed_ms: u64,
     /// The `markdown` text hit `max_chars`.
     pub truncated: bool,
@@ -178,10 +183,12 @@ impl ScrapeResult {
     /// A result for a URL that could not be scraped: batches report it per
     /// entry instead of failing the whole request.
     fn failed(url: &str, message: String, started: Instant) -> Self {
+        let error_kind = Some(crate::crawl::error_kind(&message));
         Self {
             url: url.to_string(),
             status: "error",
             error: Some(message),
+            error_kind,
             elapsed_ms: started.elapsed().as_millis() as u64,
             truncated: false,
             title: None,
@@ -251,6 +258,7 @@ pub(crate) async fn scrape_one(
                 url: final_url,
                 status: "not_modified",
                 error: None,
+                error_kind: None,
                 elapsed_ms: started.elapsed().as_millis() as u64,
                 truncated: false,
                 title: None,
@@ -290,6 +298,7 @@ pub(crate) async fn scrape_one(
                         url: final_url,
                         status: "ok",
                         error: None,
+                        error_kind: None,
                         elapsed_ms: started.elapsed().as_millis() as u64,
                         truncated,
                         title: None,
@@ -353,6 +362,7 @@ pub(crate) async fn scrape_one(
                 url: owned_url,
                 status: "ok",
                 error: None,
+                error_kind: None,
                 elapsed_ms: 0,
                 truncated: false,
                 title: crate::content::page_title(&document),
@@ -551,13 +561,17 @@ pub async fn scrape(
     if result.status == "ok" || result.status == "not_modified" {
         Json(result).into_response()
     } else {
-        error(
+        (
             StatusCode::BAD_GATEWAY,
-            result
-                .error
-                .as_deref()
-                .unwrap_or("the page could not be scraped"),
+            Json(serde_json::json!({
+                "error": result
+                    .error
+                    .as_deref()
+                    .unwrap_or("the page could not be scraped"),
+                "error_kind": result.error_kind,
+            })),
         )
+            .into_response()
     }
 }
 
@@ -783,6 +797,7 @@ mod tests {
             url: "https://example.com/".into(),
             status: "ok",
             error: None,
+            error_kind: None,
             elapsed_ms: 3,
             truncated: false,
             title: Some("Example".into()),

@@ -831,6 +831,7 @@ async fn a_malformed_retry_after_never_waits() {
     .await;
     // The 429 surfaces as the page's answer instead of an open-ended wait.
     assert_eq!(status, StatusCode::BAD_GATEWAY, "{json}");
+    assert_eq!(json["error_kind"], "upstream", "{json}");
     assert!(
         json["error"]
             .as_str()

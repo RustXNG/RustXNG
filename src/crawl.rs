@@ -112,6 +112,27 @@ impl Directives {
     }
 }
 
+/// A machine-readable class for the fetch pipeline's error strings — all
+/// produced here, so callers get a `kind` to branch on without parsing the
+/// human-readable message themselves.
+pub fn error_kind(message: &str) -> &'static str {
+    if message.contains("robots.txt") {
+        "robots"
+    } else if message.contains("non-public address") || message.contains("only public") {
+        "ssrf"
+    } else if message.contains("took too long") {
+        "timeout"
+    } else if message.starts_with("the page answered") {
+        "upstream"
+    } else if message.contains("redirect") {
+        "redirect"
+    } else if message.contains("could not be read") || message.contains("body limit") {
+        "body"
+    } else {
+        "fetch"
+    }
+}
+
 /// Directives from an `X-Robots-Tag` header value. A value may start with a
 /// user agent token (`rustxng-index: noindex`); only tokens for `agent` (or
 /// `*`) apply — rules addressed to other bots are ignored.
