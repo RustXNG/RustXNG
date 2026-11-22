@@ -173,6 +173,30 @@ async fn start_fixture() -> (SocketAddr, Arc<AtomicUsize>) {
                 ([(header::CONTENT_TYPE, "text/html")], body)
             }),
         )
+        // A redirect whose target answers 304: validators must ride every
+        // hop, so the conditional survives the jump.
+        .route(
+            "/to-cond",
+            get(|| async move { (StatusCode::FOUND, [(header::LOCATION, "/cond")], "") }),
+        )
+        // A 304 with no validators at all: still "not_modified", never a
+        // redirect-loop error.
+        .route(
+            "/bare-304",
+            get(|| async move { (StatusCode::NOT_MODIFIED, "".to_string()) }),
+        )
+        // A Retry-After that is not a number cannot be honoured — the 429
+        // surfaces as a page error instead of an open-ended wait.
+        .route(
+            "/flaky-bad",
+            get(|| async move {
+                (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    [(header::RETRY_AFTER, "bogus")],
+                    "slow down",
+                )
+            }),
+        )
         // RFC 8288 pagination: the neighbours live in a Link header.
         .route(
             "/paged",
@@ -674,6 +698,76 @@ async fn conditional_fetch_echoes_validators_and_answers_not_modified() {
         &format!(
             "/scrape?url={}&if_none_match=%22v1%22%0d%0aX-Bad:1",
             encoded(&url)
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn conditional_headers_ride_every_redirect_hop() {
+    let (address, _) = start_fixture().await;
+    let app = scrape_app(address);
+    // /to-cond 302s to /cond; the validator must reach the second hop or
+    // the answer is a 200 page, not "not_modified".
+    let (status, json) = get_uri(
+        &app,
+        &format!(
+            "/scrape?url={}&if_none_match=%22v1%22",
+            encoded(&page_url(address, "/to-cond"))
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(json["status"], "not_modified", "{json}");
+    // The reported URL is the final address, like every other answer.
+    assert_eq!(json["url"], page_url(address, "/cond"), "{json}");
+}
+
+#[tokio::test]
+async fn a_bare_304_is_not_modified_without_validators() {
+    let (address, _) = start_fixture().await;
+    let app = scrape_app(address);
+    let (status, json) = get_uri(
+        &app,
+        &format!("/scrape?url={}", encoded(&page_url(address, "/bare-304"))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(json["status"], "not_modified", "{json}");
+    assert!(json.get("etag").is_none(), "{json}");
+    assert!(json.get("markdown").is_none(), "{json}");
+}
+
+#[tokio::test]
+async fn a_malformed_retry_after_never_waits() {
+    let (address, _) = start_fixture().await;
+    let app = scrape_app(address);
+    let (status, json) = get_uri(
+        &app,
+        &format!("/scrape?url={}", encoded(&page_url(address, "/flaky-bad"))),
+    )
+    .await;
+    // The 429 surfaces as the page's answer instead of an open-ended wait.
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "{json}");
+    assert!(
+        json["error"]
+            .as_str()
+            .is_some_and(|error| error.contains("429")),
+        "{json}"
+    );
+}
+
+#[tokio::test]
+async fn an_oversized_validator_is_rejected() {
+    let (address, _) = start_fixture().await;
+    let app = scrape_app(address);
+    let oversized = "a".repeat(300);
+    let (status, _) = get_uri(
+        &app,
+        &format!(
+            "/scrape?url={}&if_none_match={oversized}",
+            encoded(&page_url(address, "/cond"))
         ),
     )
     .await;
