@@ -87,6 +87,9 @@ pub struct CrawledPage {
     pub status: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// `<title>` or `og:title` of the served page.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     /// The readable text, capped at `max_chars`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub markdown: Option<String>,
@@ -145,6 +148,7 @@ impl PageOutcome {
                 depth,
                 status: "error",
                 error: Some(reason.to_string()),
+                title: None,
                 markdown: None,
                 links: None,
                 fingerprint: None,
@@ -210,6 +214,16 @@ fn admitted(candidate: &str, bounds: &CrawlBounds) -> bool {
     bounds.include.is_empty() || bounds.include.iter().any(|pattern| pattern.is_match(&path))
 }
 
+/// The parse-time facts of one fetched body.
+struct Dissected {
+    markdown: String,
+    truncated: bool,
+    fingerprint: String,
+    title: Option<String>,
+    links: Vec<String>,
+    followable: Vec<String>,
+}
+
 /// The parse-time facts of one fetched body. Runs on the blocking pool like
 /// the fetch path's own parse: a multi-megabyte body must not stall an
 /// async worker.
@@ -219,18 +233,30 @@ fn dissect(
     boundary: &Url,
     x_robots_tag: Option<&str>,
     max_chars: usize,
-) -> (String, bool, String, Vec<String>, Vec<String>) {
+) -> Dissected {
     let document = Html::parse_document(body);
     // The fingerprint hashes the *whole* readable text so it is stable
     // across `max_chars` choices and two pages cannot collide by sharing a
     // prefix; the returned markdown is then capped separately.
-    let full = crate::content::main_text_limited(&document, usize::MAX);
-    let truncated = full.chars().count() > max_chars;
-    let markdown = crate::content::truncate(&full, max_chars);
-    let fingerprint = format!("{:016x}", crate::crawl::content_fingerprint(&full));
+    let full_text = crate::content::main_text_limited(&document, usize::MAX);
+    let fingerprint = format!("{:016x}", crate::crawl::content_fingerprint(&full_text));
+    let title = crate::content::page_title(&document);
     let Ok(base) = Url::parse(url) else {
-        return (markdown, truncated, fingerprint, Vec::new(), Vec::new());
+        return Dissected {
+            markdown: crate::content::truncate_markdown(
+                &crate::content::main_markdown(&document, None, usize::MAX),
+                max_chars,
+            ),
+            truncated: false,
+            fingerprint,
+            title,
+            links: Vec::new(),
+            followable: Vec::new(),
+        };
     };
+    let full = crate::content::main_markdown(&document, Some(&base), usize::MAX);
+    let truncated = full.chars().count() > max_chars;
+    let markdown = crate::content::truncate_markdown(&full, max_chars);
     let links = crate::crawl::page_links_limited(&document, &base, crate::crawl::MAX_PAGE_LINKS);
     // Links only propagate when the page stays inside the crawl: a
     // `meta[name=robots]` or `X-Robots-Tag` `nofollow` forbids expanding
@@ -247,7 +273,14 @@ fn dissect(
     } else {
         crate::crawl::crawlable_links_limited(&document, &base, crate::crawl::MAX_PAGE_LINKS)
     };
-    (markdown, truncated, fingerprint, links, followable)
+    Dissected {
+        markdown,
+        truncated,
+        fingerprint,
+        title,
+        links,
+        followable,
+    }
 }
 
 /// Fetch and dissect one page; every failure degrades to an error entry
@@ -296,7 +329,6 @@ async fn fetch_page(
             return PageOutcome::error(url, depth, &format!("page analysis failed: {join}"));
         }
     };
-    let (markdown, truncated, fingerprint, links, followable) = parts;
     PageOutcome {
         page: CrawledPage {
             // The URL the page was finally served from: a redirect must not
@@ -305,12 +337,13 @@ async fn fetch_page(
             depth,
             status: "ok",
             error: None,
-            markdown: Some(markdown),
-            links: bounds.include_links.then_some(links),
-            fingerprint: Some(fingerprint),
-            truncated,
+            title: parts.title,
+            markdown: Some(parts.markdown),
+            links: bounds.include_links.then_some(parts.links),
+            fingerprint: Some(parts.fingerprint),
+            truncated: parts.truncated,
         },
-        followable,
+        followable: parts.followable,
     }
 }
 
@@ -595,6 +628,7 @@ mod tests {
                     depth: 0,
                     status: "ok",
                     error: None,
+                    title: Some("Root".into()),
                     markdown: Some("hello".into()),
                     links: None,
                     fingerprint: Some("000000000000002a".into()),
@@ -605,6 +639,7 @@ mod tests {
                     depth: 1,
                     status: "error",
                     error: Some("robots".into()),
+                    title: None,
                     markdown: None,
                     links: None,
                     fingerprint: None,

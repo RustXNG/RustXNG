@@ -128,7 +128,11 @@ components:
         error: { type: string }
         elapsed_ms: { type: integer, minimum: 0 }
         truncated: { type: boolean, description: markdown/raw が max_chars で切られた }
-        markdown: { type: string }
+        title: { type: string, description: "<title> または og:title" }
+        description: { type: string, description: meta[name=description] または og:description }
+        canonical: { type: string, description: 配信 URL で解決した link[rel=canonical] }
+        language: { type: string, description: "<html lang> の値" }
+        markdown: { type: string, description: 構造を保持した Markdown（見出し・リンク・リスト・コードフェンス・引用・表） }
         links:
           type: array
           items: { type: string }
@@ -158,7 +162,8 @@ components:
           type: string
           enum: [ok, error]
         error: { type: string }
-        markdown: { type: string }
+        title: { type: string, description: "<title> または og:title" }
+        markdown: { type: string, description: 構造を保持した Markdown }
         links:
           type: array
           items: { type: string }
@@ -299,8 +304,10 @@ paths:
     get:
       summary: 1 ページの取得結果（上流にない拡張）
       description: |
-        ページを 1 回だけ取得し、指定した形式で返す: `markdown`（可読本文）、
-        `links`（同一 origin のリンク）、`records`（構造化レコード）、`raw`（取得本文）。
+        ページを 1 回だけ取得し、指定した形式で返す: `markdown`（見出し・リンク・
+        リスト・コード・引用・表の構造を保持した Markdown）、`links`（同一 origin の
+        リンク）、`records`（構造化レコード）、`raw`（取得本文）。
+        `title`/`description`/`canonical`/`language` メタデータも常に返す。
         検証済みリーダー（非公開アドレス拒否・robots.txt 遵守）を使い、limiter の対象。
       parameters:
         - { name: url, in: query, required: true, schema: { type: string }, description: 対象 URL（絶対 http(s)） }
@@ -359,8 +366,8 @@ paths:
     get:
       summary: サイト内クロール（上流にない拡張）
       description: |
-        シードから同一 origin のリンクを幅優先で辿り、各ページの可読本文と
-        fingerprint を返す。ページ数・深さ・全体 90 秒で打ち切る。
+        シードから同一 origin のリンクを幅優先で辿り、各ページの構造化 Markdown・
+        title・fingerprint を返す。ページ数・深さ・全体 90 秒で打ち切る。
         robots.txt（Crawl-delay 含む）と meta / X-Robots-Tag の nofollow を尊重し、
         失敗したページは `status: "error"` に留まる。
         各ページの `url` は最終配信 URL（リダイレクト後）。シードの http→https

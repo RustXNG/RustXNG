@@ -76,11 +76,16 @@ curl --fail --get 'http://127.0.0.1:29483/scrape' \
 
 1 回の取得から、要求した形式だけを返す:
 
-- `markdown`（既定）: 可読本文（`read_page` と同じ抽出）
+- `markdown`（既定）: 見出し・リンク・リスト・コードフェンス・引用・表の構造を
+  保持した Markdown。リンクは最終配信 URL で絶対解決される
 - `links`: 同一 origin のリンク一覧（正規化・重複除去済み）
 - `records`: `/extract` と同じ構造化レコード
 - `raw`: 取得した本文そのもの（`max_chars` で打ち切り）
 - `include_fingerprint=1`: 本文の content fingerprint（16 桁 hex）を付ける
+
+メタデータは常に返す: `title`（`<title>` または `og:title`）、`description`
+（`meta[name=description]` または `og:description`）、`canonical`（`rel=canonical`
+を配信 URL で解決）、`language`（`<html lang>`）。
 
 `max_chars` は `read_page` と同じ範囲（既定 4000、上限 20000）。`markdown`/`raw` が
 それで切られたとき `truncated: true`。`url` は最終配信 URL（リダイレクト後）で、
@@ -108,8 +113,8 @@ curl --fail --get 'http://127.0.0.1:29483/crawl' \
 ```
 
 `/map` が URL の列挙だけなのに対し、`/crawl` はページを実際に取得する。
-シードから同一 origin のリンクを幅優先で辿り、各ページの `markdown`・`fingerprint`・
-（`include_links=1` で）リンク一覧を返す。
+シードから同一 origin のリンクを幅優先で辿り、各ページの構造化 `markdown`・
+`title`・`fingerprint`・（`include_links=1` で）リンク一覧を返す。
 
 - `limit`: ページ数の上限（既定 10、最大 50）
 - `depth`: 辿るリンク段数（既定 1、最大 3、0 はシードのみ）
@@ -134,7 +139,8 @@ curl --fail --get 'http://127.0.0.1:29483/crawl' \
   "seed": "https://doc.rust-lang.org/book/",
   "pages": [
     {"url": "https://doc.rust-lang.org/book/ch01-00-getting-started.html", "depth": 1,
-     "status": "ok", "markdown": "…", "fingerprint": "0123…", "links": ["…"]}
+     "status": "ok", "title": "Getting Started", "markdown": "…",
+     "fingerprint": "0123…", "links": ["…"]}
   ],
   "truncated": false,
   "elapsed_ms": 1234,

@@ -44,7 +44,7 @@ const BATCH_DEADLINE: Duration = Duration::from_secs(60);
 /// An output format `/scrape` derives from the fetched document.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Format {
-    /// Main readable text (`content::main_text_limited`).
+    /// The main content as Markdown (`content::main_markdown`).
     Markdown,
     /// Same-origin links (`crawl::page_links`).
     Links,
@@ -104,6 +104,18 @@ pub struct ScrapeResult {
     pub elapsed_ms: u64,
     /// The `markdown` text hit `max_chars`.
     pub truncated: bool,
+    /// `<title>` or `og:title` of the served page.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// `meta[name=description]` or `og:description` of the served page.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// `link[rel=canonical]` resolved against the served URL.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub canonical: Option<String>,
+    /// The page's `<html lang>` value.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub markdown: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -128,6 +140,10 @@ impl ScrapeResult {
             error: Some(message),
             elapsed_ms: started.elapsed().as_millis() as u64,
             truncated: false,
+            title: None,
+            description: None,
+            canonical: None,
+            language: None,
             markdown: None,
             links: None,
             records: None,
@@ -162,12 +178,19 @@ async fn scrape_one(
     // scrapes several pages at once.
     let derived = tokio::task::spawn_blocking(move || {
         let document = scraper::Html::parse_document(&body);
+        // Metadata and links resolve against the URL the page was served
+        // from, so a redirect cannot mislabel canonicals or relative hrefs.
+        let base = reqwest::Url::parse(&owned_url).ok();
         let mut result = ScrapeResult {
             url: owned_url,
             status: "ok",
             error: None,
             elapsed_ms: 0,
             truncated: false,
+            title: crate::content::page_title(&document),
+            description: crate::content::meta_description(&document),
+            canonical: crate::content::canonical_url(&document, base.as_ref()),
+            language: crate::content::page_language(&document),
             markdown: None,
             links: None,
             records: None,
@@ -178,14 +201,15 @@ async fn scrape_one(
         // across `max_chars` choices and two pages cannot collide by sharing
         // a prefix; the markdown field is then capped separately.
         if include_fingerprint || owned_formats.contains(&Format::Markdown) {
-            let full = crate::content::main_text_limited(&document, usize::MAX);
-            result.truncated |= full.chars().count() > max_chars;
             if include_fingerprint {
+                let full = crate::content::main_text_limited(&document, usize::MAX);
                 result.fingerprint =
                     Some(format!("{:016x}", crate::crawl::content_fingerprint(&full)));
             }
             if owned_formats.contains(&Format::Markdown) {
-                result.markdown = Some(crate::content::truncate(&full, max_chars));
+                let full = crate::content::main_markdown(&document, base.as_ref(), usize::MAX);
+                result.truncated |= full.chars().count() > max_chars;
+                result.markdown = Some(crate::content::truncate_markdown(&full, max_chars));
             }
         }
         for format in &owned_formats {
@@ -195,11 +219,11 @@ async fn scrape_one(
                     // `body` only returns for a parseable URL, so the None
                     // arm here is an empty list, never a panic.
                     result.links = Some(
-                        reqwest::Url::parse(&result.url)
+                        base.as_ref()
                             .map(|base| {
                                 crate::crawl::page_links_limited(
                                     &document,
-                                    &base,
+                                    base,
                                     crate::crawl::MAX_PAGE_LINKS,
                                 )
                             })
@@ -485,6 +509,10 @@ mod tests {
             error: None,
             elapsed_ms: 3,
             truncated: false,
+            title: Some("Example".into()),
+            description: None,
+            canonical: None,
+            language: None,
             markdown: Some("readable text".into()),
             links: None,
             records: None,
