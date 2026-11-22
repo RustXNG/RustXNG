@@ -195,16 +195,47 @@ pub(crate) async fn scrape_one(
     max_chars: usize,
     include_fingerprint: bool,
     language: &crate::fetch::AcceptLanguage,
+    conditional: &crate::fetch::ConditionalHeaders,
 ) -> ScrapeResult {
     let started = Instant::now();
     // The answer is labelled with the URL the page was finally served from
     // and its links resolve against it — redirects would otherwise
     // misattribute content to the requested address and mis-resolve every
     // relative href.
-    let (served, final_url) = match reader.served_resolved(url, language).await {
+    let (served, final_url) = match reader.served_resolved(url, language, conditional).await {
         Ok(served) => served,
         Err(message) => return ScrapeResult::failed(url, message, started),
     };
+    // The caller's validators still hold — no body was served to parse.
+    if let crate::fetch::ServedBody::NotModified {
+        last_modified,
+        etag,
+    } = served
+    {
+        return ScrapeResult {
+            url: final_url,
+            status: "not_modified",
+            error: None,
+            elapsed_ms: started.elapsed().as_millis() as u64,
+            truncated: false,
+            title: None,
+            description: None,
+            canonical: None,
+            language: None,
+            media_type: None,
+            last_modified,
+            etag,
+            author: None,
+            published: None,
+            modified: None,
+            feeds: None,
+            markdown: None,
+            links: None,
+            records: None,
+            raw: None,
+            fingerprint: None,
+        };
+    }
     if let crate::fetch::ServedBody::Pdf {
         bytes,
         last_modified,
@@ -379,6 +410,10 @@ pub struct ScrapeParams {
     pub include_fingerprint: Option<String>,
     /// Explicit Accept-Language preference for the upstream fetch.
     pub accept_language: Option<String>,
+    /// Conditional re-fetch: `If-Modified-Since` validator.
+    pub if_modified_since: Option<String>,
+    /// Conditional re-fetch: `If-None-Match` validator.
+    pub if_none_match: Option<String>,
 }
 
 /// `GET /scrape`: one page as agent-ready output.
@@ -409,6 +444,13 @@ pub async fn scrape(
         Ok(language) => language,
         Err(message) => return error(StatusCode::BAD_REQUEST, &message),
     };
+    let conditional = match crate::fetch::ConditionalHeaders::parse(
+        params.if_modified_since.as_deref(),
+        params.if_none_match.as_deref(),
+    ) {
+        Ok(conditional) => conditional,
+        Err(message) => return error(StatusCode::BAD_REQUEST, &message),
+    };
     let max_chars = params
         .max_chars
         .unwrap_or(DEFAULT_CHARS)
@@ -420,9 +462,10 @@ pub async fn scrape(
         max_chars,
         flag_enabled(&params.include_fingerprint),
         &language,
+        &conditional,
     )
     .await;
-    if result.status == "ok" {
+    if result.status == "ok" || result.status == "not_modified" {
         Json(result).into_response()
     } else {
         error(
@@ -454,6 +497,12 @@ pub struct BatchRequest {
     /// Explicit Accept-Language preference for every fetch in the batch.
     #[serde(default)]
     pub accept_language: String,
+    /// Conditional re-fetch: `If-Modified-Since` for every URL in the batch.
+    #[serde(default)]
+    pub if_modified_since: Option<String>,
+    /// Conditional re-fetch: `If-None-Match` for every URL in the batch.
+    #[serde(default)]
+    pub if_none_match: Option<String>,
 }
 
 /// The `POST /scrape` answer: one entry per requested URL, in request order.
@@ -510,6 +559,13 @@ pub async fn scrape_batch(
         Ok(language) => language,
         Err(message) => return error(StatusCode::BAD_REQUEST, &message),
     };
+    let conditional = match crate::fetch::ConditionalHeaders::parse(
+        request.if_modified_since.as_deref(),
+        request.if_none_match.as_deref(),
+    ) {
+        Ok(conditional) => conditional,
+        Err(message) => return error(StatusCode::BAD_REQUEST, &message),
+    };
     // One fetch per distinct URL: `canonical` maps each slot to the index
     // of the URL's first occurrence, so a repeated entry shares the fetch.
     let mut first_of: std::collections::HashMap<String, usize> =
@@ -530,6 +586,7 @@ pub async fn scrape_batch(
         let semaphore = semaphore.clone();
         let formats = formats.clone();
         let language = language.clone();
+        let conditional = conditional.clone();
         let url = url.trim().to_string();
         pending.push(async move {
             // The permit lives inside the held `Result` until the scrape is
@@ -543,6 +600,7 @@ pub async fn scrape_batch(
                 max_chars,
                 include_fingerprint,
                 &language,
+                &conditional,
             )
             .await;
             drop(permit);

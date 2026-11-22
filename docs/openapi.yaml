@@ -125,7 +125,8 @@ components:
         url: { type: string, description: 最終的に配信された URL（リダイレクト後） }
         status:
           type: string
-          enum: [ok, error]
+          enum: [ok, error, not_modified]
+          description: "not_modified は条件付き取得で 304 のとき（markup フィールドは空）"
         error: { type: string }
         elapsed_ms: { type: integer, minimum: 0 }
         truncated: { type: boolean, description: markdown/raw が max_chars で切られた }
@@ -341,6 +342,8 @@ paths:
         - { name: max_chars, in: query, schema: { type: integer, minimum: 1, maximum: 20000 }, description: markdown/raw の文字数上限（既定 4000） }
         - { name: include_fingerprint, in: query, schema: { type: string }, description: 本文の content fingerprint（16 桁 hex）を返す。0/false/no/off 以外で有効 }
         - { name: accept_language, in: query, schema: { type: string }, description: 上流取得時の Accept-Language（例 ja,en;q=0.8）。不正な値は 400 }
+        - { name: if_modified_since, in: query, schema: { type: string, maxLength: 256 }, description: 条件付き再取得の If-Modified-Since。304 は status not_modified }
+        - { name: if_none_match, in: query, schema: { type: string, maxLength: 256 }, description: 条件付き再取得の If-None-Match（前回の etag）。304 は status not_modified }
       responses:
         '200':
           description: 取得結果（要求した形式のフィールドのみ返る）
@@ -379,6 +382,8 @@ paths:
                 max_chars: { type: integer, minimum: 1, maximum: 20000 }
                 include_fingerprint: { type: boolean }
                 accept_language: { type: string, description: 上流取得時の Accept-Language }
+                if_modified_since: { type: string, maxLength: 256, description: 全 URL への If-Modified-Since }
+                if_none_match: { type: string, maxLength: 256, description: 全 URL への If-None-Match }
       responses:
         '200':
           description: URL ごとの結果（要求順）

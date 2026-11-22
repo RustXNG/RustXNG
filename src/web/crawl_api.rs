@@ -350,7 +350,12 @@ async fn fetch_page(
         return PageOutcome::error(url, depth, "the crawl scheduler is shut down");
     };
     let (served_body, final_url) = match reader
-        .served_resolved_same_origin(url, boundary, &bounds.language)
+        .served_resolved_same_origin(
+            url,
+            boundary,
+            &bounds.language,
+            &crate::fetch::ConditionalHeaders::NONE,
+        )
         .await
     {
         Ok(parts) => parts,
@@ -404,6 +409,11 @@ async fn fetch_page(
             }
             Err(reason) => PageOutcome::error(url, depth, &reason),
         };
+    }
+    // The crawl sends no validators, so a 304 can only be the server
+    // misbehaving — record it like any other failed page.
+    if let crate::fetch::ServedBody::NotModified { .. } = served_body {
+        return PageOutcome::error(url, depth, "the page answered 304 Not Modified");
     }
     let crate::fetch::ServedBody::Markup {
         body,

@@ -108,6 +108,9 @@ records・raw は空）。抽出には `pdftotext`（Poppler）が必要。
 `links` もそれを基準に解決される。`fingerprint` は可読本文全体のハッシュなので
 `max_chars` とは無関係に安定し、`/crawl` の同名フィールドと比較できる。
 `accept_language` で上流取得の言語優先順位を指定できる（`read_page` と同じ構文）。
+`if_modified_since`/`if_none_match` で前回の `last_modified`/`etag` を送れば
+条件付き再取得になる: サーバが `304` を返したとき `status: "not_modified"`
+で応答し、markup 由来のフィールドは空で validator だけが返る。
 未知の形式名・`url` の欠落や不正・`accept_language` の不正は 400、取得失敗は 502。
 
 `POST /scrape` は JSON ボディで最大 16 URL を一括取得する:

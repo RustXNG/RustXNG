@@ -419,6 +419,12 @@ enum PageBody {
         last_modified: Option<String>,
         etag: Option<String>,
     },
+    /// A 304: no body, but the response may carry refreshed validators.
+    NotModified {
+        url: reqwest::Url,
+        last_modified: Option<String>,
+        etag: Option<String>,
+    },
 }
 
 /// A served page with its kind preserved for a caller that wants more than
@@ -435,6 +441,64 @@ pub enum ServedBody {
         last_modified: Option<String>,
         etag: Option<String>,
     },
+    /// The validators the caller sent still hold: a 304 carries no body,
+    /// only (possibly refreshed) validators.
+    NotModified {
+        last_modified: Option<String>,
+        etag: Option<String>,
+    },
+}
+
+/// Validators for a conditional re-fetch (`If-Modified-Since` +
+/// `If-None-Match`), from a previous answer's `last_modified`/`etag`.
+#[derive(Debug, Clone, Default)]
+pub struct ConditionalHeaders {
+    pub if_modified_since: Option<String>,
+    pub if_none_match: Option<String>,
+}
+
+impl ConditionalHeaders {
+    /// No conditional headers — the common case.
+    pub const NONE: ConditionalHeaders = ConditionalHeaders {
+        if_modified_since: None,
+        if_none_match: None,
+    };
+
+    /// Validate header values from an API caller: bounded, non-empty and
+    /// free of control characters — a CR/LF would smuggle extra headers.
+    pub fn parse(
+        if_modified_since: Option<&str>,
+        if_none_match: Option<&str>,
+    ) -> Result<Self, String> {
+        fn checked(name: &str, value: Option<&str>) -> Result<Option<String>, String> {
+            let Some(value) = value else { return Ok(None) };
+            let value = value.trim();
+            if value.is_empty() {
+                return Err(format!("{name} must not be empty"));
+            }
+            if value.len() > 256 {
+                return Err(format!("{name} must be at most 256 bytes"));
+            }
+            if value.chars().any(|c| c.is_control()) {
+                return Err(format!("{name} must not contain control characters"));
+            }
+            Ok(Some(value.to_string()))
+        }
+        Ok(Self {
+            if_modified_since: checked("if_modified_since", if_modified_since)?,
+            if_none_match: checked("if_none_match", if_none_match)?,
+        })
+    }
+
+    fn apply(&self, mut request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        if let Some(value) = &self.if_modified_since {
+            request = request.header(reqwest::header::IF_MODIFIED_SINCE, value);
+        }
+        if let Some(value) = &self.if_none_match {
+            request = request.header(reqwest::header::IF_NONE_MATCH, value);
+        }
+        request
+    }
 }
 
 /// Extracted page text and whether the readable source exceeded the limit.
@@ -593,9 +657,12 @@ impl PageReader {
         }
         // The direct fetch checks robots.txt on the initial URL and every
         // redirect before sending a page request.
-        let body = tokio::time::timeout(FETCH_TIMEOUT, self.fetch(parsed, language, false, None))
-            .await
-            .map_err(|_| "the page took too long to load".to_string())??;
+        let body = tokio::time::timeout(
+            FETCH_TIMEOUT,
+            self.fetch(parsed, language, false, None, &ConditionalHeaders::NONE),
+        )
+        .await
+        .map_err(|_| "the page took too long to load".to_string())??;
         let mut degraded: Option<(Option<String>, Option<String>)> = None;
         let text = match body {
             PageBody::Text {
@@ -642,6 +709,10 @@ impl PageReader {
                 .map_err(|error| error.to_string())?
             }
             PageBody::Pdf { bytes, .. } => super::pdf::extract(bytes, max_chars).await?,
+            // `read` sends no validators, so a 304 is the server misbehaving.
+            PageBody::NotModified { .. } => {
+                return Err("the page answered 304 Not Modified".into());
+            }
         };
         if text.is_empty() {
             return Err("the page has no readable text".into());
@@ -694,7 +765,10 @@ impl PageReader {
         origin: Option<&reqwest::Url>,
         language: &AcceptLanguage,
     ) -> Result<(String, String, Option<String>), String> {
-        match self.fetch_served(url, origin, language).await? {
+        match self
+            .fetch_served(url, origin, language, &ConditionalHeaders::NONE)
+            .await?
+        {
             (
                 PageBody::Text {
                     content,
@@ -705,6 +779,7 @@ impl PageReader {
                 _,
             ) => Ok((content, final_url.to_string(), x_robots_tag)),
             (PageBody::Pdf { .. }, _) => Err("the page is a PDF, not markup".into()),
+            (PageBody::NotModified { .. }, _) => Err("the page answered 304 Not Modified".into()),
         }
     }
 
@@ -715,8 +790,10 @@ impl PageReader {
         &self,
         url: &str,
         language: &AcceptLanguage,
+        conditional: &ConditionalHeaders,
     ) -> Result<(ServedBody, String), String> {
-        self.served_resolved_with_origin(url, None, language).await
+        self.served_resolved_with_origin(url, None, language, conditional)
+            .await
     }
 
     /// Like [`served_resolved`](Self::served_resolved) but every redirect
@@ -726,8 +803,9 @@ impl PageReader {
         url: &str,
         origin: &reqwest::Url,
         language: &AcceptLanguage,
+        conditional: &ConditionalHeaders,
     ) -> Result<(ServedBody, String), String> {
-        self.served_resolved_with_origin(url, Some(origin), language)
+        self.served_resolved_with_origin(url, Some(origin), language, conditional)
             .await
     }
 
@@ -736,8 +814,12 @@ impl PageReader {
         url: &str,
         origin: Option<&reqwest::Url>,
         language: &AcceptLanguage,
+        conditional: &ConditionalHeaders,
     ) -> Result<(ServedBody, String), String> {
-        match self.fetch_served(url, origin, language).await? {
+        match self
+            .fetch_served(url, origin, language, conditional)
+            .await?
+        {
             (
                 PageBody::Text {
                     content,
@@ -773,6 +855,20 @@ impl PageReader {
                 },
                 url.to_string(),
             )),
+            (
+                PageBody::NotModified {
+                    url,
+                    last_modified,
+                    etag,
+                },
+                _,
+            ) => Ok((
+                ServedBody::NotModified {
+                    last_modified,
+                    etag,
+                },
+                url.to_string(),
+            )),
         }
     }
 
@@ -781,6 +877,7 @@ impl PageReader {
         url: &str,
         origin: Option<&reqwest::Url>,
         language: &AcceptLanguage,
+        conditional: &ConditionalHeaders,
     ) -> Result<(PageBody, String), String> {
         if self.source.is_some() {
             return Err("raw reads require the direct page fetch provider".into());
@@ -797,10 +894,12 @@ impl PageReader {
             .acquire()
             .await
             .map_err(|error| error.to_string())?;
-        let mut body =
-            tokio::time::timeout(FETCH_TIMEOUT, self.fetch(parsed, language, true, origin))
-                .await
-                .map_err(|_| "the page took too long to load".to_string())??;
+        let mut body = tokio::time::timeout(
+            FETCH_TIMEOUT,
+            self.fetch(parsed, language, true, origin, conditional),
+        )
+        .await
+        .map_err(|_| "the page took too long to load".to_string())??;
         // The configured page renderer applies to markup served to
         // /scrape and /crawl the same way it does to read_page: a
         // JavaScript-built page is only readable after rendering. The
@@ -837,7 +936,9 @@ impl PageReader {
             }
         }
         let final_url = match &body {
-            PageBody::Text { url, .. } | PageBody::Pdf { url, .. } => url.to_string(),
+            PageBody::Text { url, .. }
+            | PageBody::Pdf { url, .. }
+            | PageBody::NotModified { url, .. } => url.to_string(),
         };
         Ok((body, final_url))
     }
@@ -921,6 +1022,7 @@ impl PageReader {
         language: &AcceptLanguage,
         markup: bool,
         origin: Option<&reqwest::Url>,
+        conditional: &ConditionalHeaders,
     ) -> Result<PageBody, String> {
         let mut redirects = 0;
         // One politeness retry when a site asks for it: a 429/503 carrying a
@@ -945,11 +1047,15 @@ impl PageReader {
                 "text/html,application/xhtml+xml;q=0.9,application/pdf;q=0.9,text/plain;q=0.8",
             );
             let received = language
-                .apply(request)
+                .apply(conditional.apply(request))
                 .send()
                 .await
                 .map_err(|error| format!("the page could not be fetched: {error}"))?;
-            if received.status().is_redirection() {
+            // 304 is technically a redirection status but carries no
+            // Location — it answers the conditional fetch, not a hop.
+            if received.status().is_redirection()
+                && received.status() != reqwest::StatusCode::NOT_MODIFIED
+            {
                 if redirects >= MAX_REDIRECTS {
                     return Err("too many redirects".into());
                 }
@@ -978,6 +1084,19 @@ impl PageReader {
             }
             break received;
         };
+        if response.status() == reqwest::StatusCode::NOT_MODIFIED {
+            let take = |name: reqwest::header::HeaderName| {
+                response
+                    .headers()
+                    .get(name)
+                    .and_then(|value| value.to_str().ok().map(str::to_string))
+            };
+            return Ok(PageBody::NotModified {
+                url: response.url().clone(),
+                last_modified: take(reqwest::header::LAST_MODIFIED),
+                etag: take(reqwest::header::ETAG),
+            });
+        }
         if !response.status().is_success() {
             return Err(format!("the page answered {}", response.status()));
         }

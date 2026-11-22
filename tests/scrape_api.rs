@@ -98,6 +98,37 @@ async fn start_fixture() -> (SocketAddr, Arc<AtomicUsize>) {
                 )
             }),
         )
+        // Conditional re-fetch: echoes validators, answers 304 when the
+        // client's If-None-Match or If-Modified-Since still holds.
+        .route(
+            "/cond",
+            get(|headers: axum::http::HeaderMap| async move {
+                let mut validators = axum::http::HeaderMap::new();
+                validators.insert(header::ETAG, "\"v1\"".parse().unwrap());
+                validators.insert(
+                    header::LAST_MODIFIED,
+                    "Wed, 01 May 2024 00:00:00 GMT".parse().unwrap(),
+                );
+                let not_modified = headers
+                    .get(header::IF_NONE_MATCH)
+                    .and_then(|value| value.to_str().ok())
+                    .is_some_and(|value| value.trim() == "\"v1\"")
+                    || headers
+                        .get(header::IF_MODIFIED_SINCE)
+                        .and_then(|value| value.to_str().ok())
+                        .is_some_and(|value| !value.trim().is_empty());
+                if not_modified {
+                    (StatusCode::NOT_MODIFIED, validators, "".to_string())
+                } else {
+                    validators.insert(header::CONTENT_TYPE, "text/html".parse().unwrap());
+                    (
+                        StatusCode::OK,
+                        validators,
+                        "<html><body><main><p>fresh body</p></main></body></html>".to_string(),
+                    )
+                }
+            }),
+        )
         // Rate-limited once: the first hit is a 429 asking politely, the
         // retry gets the real page — proving Retry-After is honoured.
         .route(
@@ -560,4 +591,59 @@ async fn a_rate_limited_page_is_retried_once_after_retry_after() {
             .contains("served after the wait"),
         "{json}"
     );
+}
+
+#[tokio::test]
+async fn conditional_fetch_echoes_validators_and_answers_not_modified() {
+    let (address, _) = start_fixture().await;
+    let app = scrape_app(address);
+    let url = page_url(address, "/cond");
+
+    // No validators: the page is served and its validators come back.
+    let (status, json) = get_uri(
+        &app,
+        &format!("/scrape?url={}&formats=markdown", encoded(&url)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(json["status"], "ok", "{json}");
+    assert_eq!(json["etag"], "\"v1\"", "{json}");
+    assert_eq!(json["last_modified"], "Wed, 01 May 2024 00:00:00 GMT");
+
+    // If-None-Match still holds: 304 becomes status "not_modified" with
+    // the refreshed validators, not a fetch error.
+    let (status, json) = get_uri(
+        &app,
+        &format!(
+            "/scrape?url={}&formats=markdown&if_none_match=%22v1%22",
+            encoded(&url)
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(json["status"], "not_modified", "{json}");
+    assert_eq!(json["etag"], "\"v1\"", "{json}");
+    assert!(json.get("markdown").is_none(), "{json}");
+
+    // If-Modified-Since alone answers the same.
+    let (_, json) = get_uri(
+        &app,
+        &format!(
+            "/scrape?url={}&if_modified_since=Wed,%2001%20May%202024",
+            encoded(&url)
+        ),
+    )
+    .await;
+    assert_eq!(json["status"], "not_modified", "{json}");
+
+    // A control character would smuggle headers — refused as 400.
+    let (status, _) = get_uri(
+        &app,
+        &format!(
+            "/scrape?url={}&if_none_match=%22v1%22%0d%0aX-Bad:1",
+            encoded(&url)
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
 }

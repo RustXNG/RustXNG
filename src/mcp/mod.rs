@@ -245,6 +245,16 @@ pub struct ScrapePageArgs {
     #[serde(default)]
     #[schemars(length(max = 512))]
     pub accept_language: String,
+    /// Conditional re-fetch: `If-Modified-Since` from a previous answer;
+    /// empty sends no header.
+    #[serde(default)]
+    #[schemars(length(max = 256))]
+    pub if_modified_since: String,
+    /// Conditional re-fetch: `If-None-Match` from a previous answer; empty
+    /// sends no header.
+    #[serde(default)]
+    #[schemars(length(max = 256))]
+    pub if_none_match: String,
 }
 
 /// The MCP server: one per connection.
@@ -409,6 +419,10 @@ impl McpServer {
         }
         let formats = crate::web::scrape_api::formats(args.formats.split(','))?;
         let language = crate::fetch::AcceptLanguage::parse(&args.accept_language)?;
+        let conditional = crate::fetch::ConditionalHeaders::parse(
+            (!args.if_modified_since.is_empty()).then_some(args.if_modified_since.as_str()),
+            (!args.if_none_match.is_empty()).then_some(args.if_none_match.as_str()),
+        )?;
         let mut result = crate::web::scrape_api::scrape_one(
             &self.pages,
             &args.url,
@@ -416,6 +430,7 @@ impl McpServer {
             args.max_chars,
             args.include_fingerprint,
             &language,
+            &conditional,
         )
         .await;
         if result.status == "error" {
@@ -926,6 +941,8 @@ mod tests {
             max_chars: DEFAULT_READ_CHARS,
             include_fingerprint: false,
             accept_language: String::new(),
+            if_modified_since: String::new(),
+            if_none_match: String::new(),
         };
         let Err(message) = server.scrape_page(Parameters(args)).await else {
             panic!("an unreturned URL must be refused");
@@ -940,6 +957,8 @@ mod tests {
             max_chars: DEFAULT_READ_CHARS,
             include_fingerprint: false,
             accept_language: String::new(),
+            if_modified_since: String::new(),
+            if_none_match: String::new(),
         };
         let Err(message) = server.scrape_page(Parameters(args)).await else {
             panic!("an unknown format must be refused");
