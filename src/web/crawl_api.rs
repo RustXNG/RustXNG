@@ -52,6 +52,10 @@ const MAX_PATH_PATTERNS: usize = 8;
 /// proportional to the work, not to a link-farm page's markup.
 const MAX_FRONTIER_URLS: usize = 10_000;
 
+/// Structured records kept per crawled page — far tighter than
+/// `/extract`'s cap since a crawl fans out over many pages.
+const MAX_CRAWL_RECORDS: usize = 8;
+
 /// Pages in flight across all `/crawl` requests: the same process-wide
 /// throttle as the page renderer's (`RENDERERS`), so a burst of crawls
 /// cannot queue a burst of outbound fetches.
@@ -70,6 +74,9 @@ pub struct CrawlParams {
     pub max_chars: Option<usize>,
     /// `1`/`true`/`on`/`yes` also returns each page's link list.
     pub include_links: Option<String>,
+    /// `1`/`true`/`on`/`yes` also extracts each page's structured records
+    /// (JSON-LD, tables, definition lists — capped per page).
+    pub include_records: Option<String>,
     /// Comma-separated regexes a candidate's path must match to be crawled.
     pub include_paths: Option<String>,
     /// Comma-separated regexes barring a candidate's path; they win over
@@ -178,6 +185,10 @@ pub struct CrawledPage {
     /// Syndication feeds the page advertises — scrape parity.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub feeds: Option<Vec<String>>,
+    /// Structured records when `include_records` was set — JSON-LD,
+    /// tables and definition lists, capped at [`MAX_CRAWL_RECORDS`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub records: Option<Vec<crate::extract::Record>>,
 }
 
 /// The result of a `/crawl` call.
@@ -203,6 +214,7 @@ struct CrawlBounds {
     limit: usize,
     max_chars: usize,
     include_links: bool,
+    include_records: bool,
     include: Vec<regex::Regex>,
     exclude: Vec<regex::Regex>,
     language: crate::fetch::AcceptLanguage,
@@ -258,6 +270,7 @@ impl PageOutcome {
                 canonical: None,
                 image: None,
                 feeds: None,
+                records: None,
             },
             followable: Vec::new(),
         }
@@ -339,6 +352,7 @@ struct Dissected {
     canonical: Option<String>,
     image: Option<String>,
     feeds: Option<Vec<String>>,
+    records: Vec<crate::extract::Record>,
 }
 
 /// The parse-time facts of one fetched body. Runs on the blocking pool like
@@ -351,8 +365,14 @@ fn dissect(
     x_robots_tag: Option<&str>,
     link_header: Option<&str>,
     max_chars: usize,
+    include_records: bool,
 ) -> Dissected {
     let document = Html::parse_document(body);
+    let records = if include_records {
+        crate::extract::records_from_document(url, &document, MAX_CRAWL_RECORDS)
+    } else {
+        Vec::new()
+    };
     // The fingerprint hashes the *whole* readable text so it is stable
     // across `max_chars` choices and two pages cannot collide by sharing a
     // prefix; the returned markdown is then capped separately.
@@ -402,6 +422,7 @@ fn dissect(
             description: crate::content::meta_description(&document),
             canonical: crate::content::canonical_url(&document, None),
             image: crate::content::lead_image(&document, None),
+            records,
             feeds: {
                 let feeds = crate::content::feed_links(&document, None);
                 (!feeds.is_empty()).then_some(feeds)
@@ -468,6 +489,7 @@ fn dissect(
         description: crate::content::meta_description(&document),
         canonical: crate::content::canonical_url(&document, Some(&base)),
         image: crate::content::lead_image(&document, Some(&base)),
+        records,
         feeds: {
             let feeds = crate::content::feed_links(&document, Some(&base));
             (!feeds.is_empty()).then_some(feeds)
@@ -559,6 +581,7 @@ async fn fetch_page(
                         canonical: None,
                         image: None,
                         feeds: None,
+                        records: None,
                     },
                     followable: Vec::new(),
                 }
@@ -584,6 +607,7 @@ async fn fetch_page(
         return PageOutcome::error(url, depth, "the page served an unexpected kind", started);
     };
     let digest = crate::crawl::body_digest(body.as_bytes());
+    let include_records = bounds.include_records;
     let parts = match tokio::task::spawn_blocking(move || {
         dissect(
             &body,
@@ -592,6 +616,7 @@ async fn fetch_page(
             x_robots_tag.as_deref(),
             link_header.as_deref(),
             max_chars,
+            include_records,
         )
     })
     .await
@@ -639,6 +664,7 @@ async fn fetch_page(
             canonical: parts.canonical,
             image: parts.image,
             feeds: parts.feeds,
+            records: bounds.include_records.then_some(parts.records),
         },
         followable: parts.followable,
     }
@@ -923,6 +949,7 @@ pub async fn crawl(
             .unwrap_or(DEFAULT_PAGE_CHARS)
             .clamp(1, MAX_PAGE_CHARS),
         include_links: flag_enabled(&params.include_links),
+        include_records: flag_enabled(&params.include_records),
         include,
         exclude,
         language,
@@ -1004,6 +1031,7 @@ mod tests {
             limit: 10,
             max_chars: 100,
             include_links: false,
+            include_records: false,
             include: path_patterns(Some("^/docs"), "include_paths").unwrap(),
             exclude: path_patterns(Some("private"), "exclude_paths").unwrap(),
             language: crate::fetch::AcceptLanguage::default(),
@@ -1018,6 +1046,7 @@ mod tests {
             limit: 10,
             max_chars: 100,
             include_links: false,
+            include_records: false,
             include: Vec::new(),
             exclude: Vec::new(),
             language: crate::fetch::AcceptLanguage::default(),
@@ -1061,6 +1090,7 @@ mod tests {
                     canonical: None,
                     image: None,
                     feeds: None,
+                    records: None,
                 },
                 CrawledPage {
                     url: "https://example.com/blocked".into(),
@@ -1092,6 +1122,7 @@ mod tests {
                     canonical: None,
                     image: None,
                     feeds: None,
+                    records: None,
                 },
             ],
             truncated: true,

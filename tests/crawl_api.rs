@@ -40,7 +40,8 @@ const PAGES: &[(&str, &str, &str)] = &[
         r#"<meta name="author" content="Ada">
            <meta name="robots" content="noindex">
            <meta property="article:published_time" content="2024-03-14">
-           <meta property="article:modified_time" content="2024-06-01">"#,
+           <meta property="article:modified_time" content="2024-06-01">
+           <script type="application/ld+json">{"@type":"Article","name":"Alpha"}</script>"#,
         r#"<p>Alpha page.</p>
            <a href="/deep">deep</a>
            <a href="/b">b again</a>
@@ -599,5 +600,27 @@ async fn a_throttled_site_slows_the_rest_of_the_crawl() {
     assert!(
         json["elapsed_ms"].as_u64().unwrap_or_default() >= 3000,
         "{json}"
+    );
+}
+
+#[tokio::test]
+async fn include_records_extracts_structured_data_per_page() {
+    let (app, base) = fixture().await;
+    // Without the flag the field is absent entirely.
+    let (status, json) = get(&app, &crawl_uri(&format!("{base}/"), "&depth=1")).await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert!(page_at(&json, "/a").get("records").is_none(), "{json}");
+
+    // With it, /a's JSON-LD article surfaces — capped per page.
+    let (status, json) = get(
+        &app,
+        &crawl_uri(&format!("{base}/"), "&depth=1&include_records=1"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    let records = page_at(&json, "/a")["records"].as_array().unwrap();
+    assert!(
+        records.iter().any(|r| r["source"] == "jsonld"),
+        "JSON-LD record expected on /a: {json}"
     );
 }
