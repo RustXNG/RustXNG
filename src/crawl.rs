@@ -163,39 +163,97 @@ pub fn canonical_url(html: &Html, base: &Url) -> Option<String> {
     None
 }
 
+/// One entry of a sitemap or sitemap index.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SitemapUrl {
+    /// The declared address.
+    pub url: String,
+    /// `<lastmod>` of the same `<url>`/`<sitemap>` block, when declared.
+    pub lastmod: Option<String>,
+}
+
 /// Parse URL locations from a sitemap or sitemap index.
-pub fn sitemap_locations(xml: &[u8], limit: usize) -> Result<(bool, Vec<String>), String> {
+///
+/// `<loc>` and `<lastmod>` are paired by their enclosing block so an entry's
+/// declared freshness cannot slide onto a neighbouring URL. A block without a
+/// `<loc>`, a `<loc>` that fails to normalise, and stray tags outside a block
+/// are skipped; the first entry past `limit` ends the document.
+pub fn sitemap_locations(xml: &[u8], limit: usize) -> Result<(bool, Vec<SitemapUrl>), String> {
     use quick_xml::Reader;
     use quick_xml::events::Event;
 
     let mut reader = Reader::from_reader(xml);
     let mut index = None;
     let mut urls = Vec::new();
+    // The block being read: `<url>` inside a urlset, `<sitemap>` inside an
+    // index. Holds the loc and lastmod seen so far in it, and the depth the
+    // block opened at so nested `<x:loc>` (image/news entries) stay out.
+    let mut block: Option<(Option<String>, Option<String>)> = None;
+    let mut block_depth = 0usize;
+    let mut depth = 0usize;
     loop {
         match reader.read_event().map_err(|error| error.to_string())? {
-            Event::Start(element) if index.is_none() => {
-                index = match element.local_name().as_ref() {
-                    "urlset" => Some(false),
-                    "sitemapindex" => Some(true),
-                    _ => return Err("not a sitemap document".into()),
-                };
-            }
-            Event::Start(element) if element.local_name().as_ref() == "loc" => {
-                if urls.len() >= limit {
-                    break;
+            Event::Start(element) => {
+                depth += 1;
+                if index.is_none() {
+                    index = match element.local_name().as_ref() {
+                        "urlset" => Some(false),
+                        "sitemapindex" => Some(true),
+                        _ => return Err("not a sitemap document".into()),
+                    };
+                    continue;
                 }
-                let text = reader
-                    .read_text(element.name())
-                    .map_err(|error| error.to_string())?;
-                let text = quick_xml::escape::unescape(&text).map_err(|error| error.to_string())?;
-                if text.len() <= 8192 {
-                    if let Some(url) = normalize_url(&text) {
-                        urls.push(url);
+                match element.local_name().as_ref() {
+                    "url" if index == Some(false) => {
+                        block = Some((None, None));
+                        block_depth = depth;
+                    }
+                    "sitemap" if index == Some(true) => {
+                        block = Some((None, None));
+                        block_depth = depth;
+                    }
+                    "loc" | "lastmod" if block.is_some() && depth == block_depth + 1 => {
+                        // `read_text` consumes the matching end tag, so the
+                        // depth this Start added is balanced here, not by an
+                        // End event the loop would never see.
+                        let text = reader
+                            .read_text(element.name())
+                            .map_err(|error| error.to_string())?;
+                        depth = depth.saturating_sub(1);
+                        let text = quick_xml::escape::unescape(&text)
+                            .map_err(|error| error.to_string())?;
+                        if text.len() > 8192 {
+                            continue;
+                        }
+                        let Some((loc, lastmod)) = block.as_mut() else {
+                            continue;
+                        };
+                        if element.local_name().as_ref() == "loc" {
+                            if let Some(url) = normalize_url(&text) {
+                                *loc = Some(url);
+                            }
+                        } else {
+                            *lastmod = Some(text.trim().to_string());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Event::End(element) => {
+                let name = element.local_name();
+                let closes = (index == Some(false) && name.as_ref() == "url")
+                    || (index == Some(true) && name.as_ref() == "sitemap");
+                if closes {
+                    if let Some((Some(url), lastmod)) = block.take() {
+                        if urls.len() >= limit {
+                            break;
+                        }
+                        urls.push(SitemapUrl { url, lastmod });
+                    } else {
+                        block = None;
                     }
                 }
-                if urls.len() >= limit {
-                    break;
-                }
+                depth = depth.saturating_sub(1);
             }
             Event::Eof => break,
             _ => {}
@@ -438,11 +496,46 @@ mod tests {
         </sm:urlset>"#;
         assert_eq!(
             sitemap_locations(xml, 1).unwrap(),
-            (false, vec!["https://example.org/p?a=1&b=2".into()])
+            (
+                false,
+                vec![SitemapUrl {
+                    url: "https://example.org/p?a=1&b=2".into(),
+                    lastmod: None,
+                }]
+            )
         );
         assert!(sitemap_locations(xml, 0).unwrap().1.is_empty());
         assert_eq!(sitemap_locations(xml, 10).unwrap().1.len(), 2);
         assert!(sitemap_locations(b"<html><loc>x</loc></html>", 10).is_err());
+    }
+
+    #[test]
+    fn sitemaps_pair_lastmod_with_its_own_url_and_skip_nested_locs() {
+        let xml = br#"<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"
+            xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">
+            <url>
+                <loc>https://example.org/first</loc>
+                <lastmod>2024-05-01</lastmod>
+                <image:image><image:loc>https://example.org/cover.png</image:loc></image:image>
+            </url>
+            <url><loc>https://example.org/second</loc></url>
+            <url><lastmod>2024-06-01</lastmod></url>
+        </urlset>"#;
+        let (index, urls) = sitemap_locations(xml, 10).unwrap();
+        assert!(!index);
+        assert_eq!(
+            urls,
+            vec![
+                SitemapUrl {
+                    url: "https://example.org/first".into(),
+                    lastmod: Some("2024-05-01".into()),
+                },
+                SitemapUrl {
+                    url: "https://example.org/second".into(),
+                    lastmod: None,
+                },
+            ]
+        );
     }
 
     #[test]

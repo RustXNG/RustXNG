@@ -156,6 +156,7 @@ mod tests {
                 url: "https://example.com/a".into(),
                 depth: 1,
                 source: crate::extract::UrlSource::RobotsSitemap,
+                lastmod: None,
             }],
             errors: Vec::new(),
         };

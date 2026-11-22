@@ -34,6 +34,7 @@ URL は正規化（フラグメント・追跡パラメータを除去）し、�
 ```
 
 `source` は `robots_sitemap` / `sitemap_index` / `seed_links`。
+sitemap が `<lastmod>` を宣言していればそのまま `lastmod` に入る（鮮度の目安）。
 `errors` には読めなかった sitemap と短い理由が入る（1 件失敗しても残りは返す）。
 
 ## `/extract` — ページを構造化する

@@ -77,7 +77,7 @@ async fn fixture() -> (Router, String) {
     let sitemap = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
          <urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n\
-         <url><loc>{origin}/orphan</loc></url>\n\
+         <url><loc>{origin}/orphan</loc><lastmod>2024-05-01</lastmod></url>\n\
          </urlset>"
     );
     let mut upstream = Router::new()

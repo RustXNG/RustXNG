@@ -48,6 +48,9 @@ pub struct MappedUrl {
     /// 1 for a sitemap reached from `robots.txt`, 2 for one nested in an index.
     pub depth: u8,
     pub source: UrlSource,
+    /// The `<lastmod>` the sitemap declared for this URL, when present.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lastmod: Option<String>,
 }
 
 /// The result of a `/map` call.
@@ -146,26 +149,27 @@ pub async fn map_site(reader: &PageReader, seed: &str, limit: usize) -> Result<M
             Ok((is_index, locations)) => {
                 used_sitemap = true;
                 if is_index {
-                    for location in locations {
+                    for entry in locations {
                         if queue.len() >= MAX_SITEMAPS {
                             break;
                         }
-                        queue.push((location, depth.saturating_add(1), UrlSource::SitemapIndex));
+                        queue.push((entry.url, depth.saturating_add(1), UrlSource::SitemapIndex));
                     }
                     continue;
                 }
-                for location in locations {
+                for entry in locations {
                     if urls.len() >= limit {
                         break;
                     }
-                    if !same_origin(&seed_url, &location) {
+                    if !same_origin(&seed_url, &entry.url) {
                         continue;
                     }
-                    if seen.insert(location.clone()) {
+                    if seen.insert(entry.url.clone()) {
                         urls.push(MappedUrl {
-                            url: location,
+                            url: entry.url,
                             depth,
                             source,
+                            lastmod: entry.lastmod,
                         });
                     }
                 }
@@ -207,6 +211,7 @@ pub async fn map_site(reader: &PageReader, seed: &str, limit: usize) -> Result<M
                     url: link,
                     depth: 0,
                     source: UrlSource::SeedLinks,
+                    lastmod: None,
                 });
             }
         }
@@ -602,7 +607,8 @@ mod tests {
                         concat!(
                             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
                             "<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">",
-                            "<url><loc>http://example.test/kept</loc></url>",
+                            "<url><loc>http://example.test/kept</loc>",
+                            "<lastmod>2024-05-01</lastmod></url>",
                             "<url><loc>http://example.test.evil.example/x</loc></url>",
                             "<url><loc>http://example.testify/x</loc></url>",
                             "<url><loc>http://example.test:9/other-port</loc></url>",
@@ -639,6 +645,11 @@ mod tests {
                 .map(|u| u.url.as_str())
                 .collect::<Vec<_>>(),
             ["http://example.test/kept"]
+        );
+        assert_eq!(
+            report.urls[0].lastmod.as_deref(),
+            Some("2024-05-01"),
+            "the declared lastmod must reach the mapped URL"
         );
     }
 

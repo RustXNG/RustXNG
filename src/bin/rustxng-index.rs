@@ -832,7 +832,8 @@ fn sitemap_urls(
         let Ok((is_index, urls)) = crawl::sitemap_locations(&bytes, SITEMAP_MAX_LOCATIONS) else {
             continue;
         };
-        for location in urls {
+        for entry in urls {
+            let location = entry.url;
             let Ok(url) = url::Url::parse(&location) else {
                 continue;
             };
