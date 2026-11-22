@@ -62,18 +62,39 @@ const PAGES: &[(&str, &str, &str)] = &[
            <a href="/corrupt.pdf">corrupt</a>
            <a href="/paper">paper redirect</a>"#,
     ),
+    // Declared in the sitemap but linked from nowhere — a pure link walk
+    // cannot reach it.
+    ("/orphan", "", "<p>Orphan page.</p>"),
 ];
-
-/// The robots.txt every fixture site serves: `/private/` stays out.
-const ROBOTS: &str = "User-agent: *\nDisallow: /private/\n";
 
 /// Serve the fixture site and return the `/crawl` app plus the base URL the
 /// seed is addressed with (`http://example.com:<port>`).
 async fn fixture() -> (Router, String) {
-    let mut upstream = Router::new().route(
-        "/robots.txt",
-        axum_get(|| async { ([(header::CONTENT_TYPE, "text/plain")], ROBOTS) }),
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address: SocketAddr = listener.local_addr().unwrap();
+    let origin = format!("http://example.com:{}", address.port());
+    let robots = format!("User-agent: *\nDisallow: /private/\nSitemap: {origin}/sitemap.xml\n");
+    let sitemap = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+         <urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n\
+         <url><loc>{origin}/orphan</loc></url>\n\
+         </urlset>"
     );
+    let mut upstream = Router::new()
+        .route(
+            "/robots.txt",
+            axum_get(move || {
+                let robots = robots.clone();
+                async move { ([(header::CONTENT_TYPE, "text/plain")], robots) }
+            }),
+        )
+        .route(
+            "/sitemap.xml",
+            axum_get(move || {
+                let sitemap = sitemap.clone();
+                async move { ([(header::CONTENT_TYPE, "application/xml")], sitemap) }
+            }),
+        );
     for &(path, head, body) in PAGES {
         let page = format!("<html><head>{head}</head><body>{body}</body></html>");
         upstream = upstream.route(
@@ -108,8 +129,6 @@ async fn fixture() -> (Router, String) {
         "/paper",
         axum_get(|| async { (StatusCode::FOUND, [(header::LOCATION, "/doc.pdf")]) }),
     );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address: SocketAddr = listener.local_addr().unwrap();
     tokio::spawn(async move {
         axum::serve(listener, upstream).await.unwrap();
     });
@@ -271,6 +290,28 @@ async fn a_same_origin_redirect_to_a_pdf_keeps_the_final_url() {
     assert_eq!(page["media_type"], "pdf", "{json}");
     // The requested URL is replaced by the served one, never duplicated.
     assert_eq!(page_urls(&json).len(), 1, "{json}");
+}
+
+#[tokio::test]
+async fn include_sitemap_queues_pages_no_link_leads_to() {
+    let (app, base) = fixture().await;
+    let (status, json) = get(
+        &app,
+        &crawl_uri(&format!("{base}/"), "&depth=1&include_sitemap=1"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    let orphan = page_at(&json, "/orphan");
+    assert_eq!(orphan["status"], "ok", "{json}");
+    assert_eq!(orphan["depth"], 1, "{json}");
+
+    // Without the flag the same site leaves the orphan undiscovered.
+    let (status, json) = get(&app, &crawl_uri(&format!("{base}/"), "&depth=1")).await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert!(
+        page_urls(&json).iter().all(|url| !url.ends_with("/orphan")),
+        "{json}"
+    );
 }
 
 #[tokio::test]

@@ -77,6 +77,9 @@ pub struct CrawlParams {
     pub exclude_paths: Option<String>,
     /// Explicit Accept-Language preference for every page fetch.
     pub accept_language: Option<String>,
+    /// `1`/`true`/`on`/`yes` also queues URLs declared by the site's
+    /// sitemaps — orphan pages no link leads to.
+    pub include_sitemap: Option<String>,
 }
 
 /// One visited page of a `/crawl` answer.
@@ -137,6 +140,9 @@ struct CrawlBounds {
     include: Vec<regex::Regex>,
     exclude: Vec<regex::Regex>,
     language: crate::fetch::AcceptLanguage,
+    /// Also queue the URLs the site's sitemaps declare — a pure link walk
+    /// cannot reach orphan pages nothing links to.
+    include_sitemap: bool,
 }
 
 /// One page's outcome: the serialisable entry plus the links the page
@@ -450,6 +456,31 @@ async fn crawl_site(
             truncated = true;
         }
         let level_urls: Vec<String> = frontier.drain(..budget.min(frontier.len())).collect();
+        if level == 0 && bounds.include_sitemap {
+            // Declared-only pages a link walk cannot reach: the site's own
+            // sitemap joins the frontier as depth-1 candidates. Seed-page
+            // links are skipped — breadth-first discovery covers those.
+            match crate::extract::map_site(reader, seed, crate::extract::MAX_MAP_URLS).await {
+                Ok(report) => {
+                    errors.extend(report.errors);
+                    for mapped in report.urls {
+                        if mapped.source == crate::extract::UrlSource::SeedLinks {
+                            continue;
+                        }
+                        if !admitted(&mapped.url, bounds) || seen.contains(&mapped.url) {
+                            continue;
+                        }
+                        if frontier.len() >= MAX_FRONTIER_URLS {
+                            truncated = true;
+                            break;
+                        }
+                        seen.insert(mapped.url.clone());
+                        frontier.push(mapped.url);
+                    }
+                }
+                Err(message) => errors.push(format!("sitemap seeding failed: {message}")),
+            }
+        }
         let mut outcomes: Vec<(usize, PageOutcome)> = Vec::new();
         if let Some(delay) = pacing {
             for (order, url) in level_urls.iter().enumerate() {
@@ -618,6 +649,7 @@ pub async fn crawl(
         include,
         exclude,
         language,
+        include_sitemap: flag_enabled(&params.include_sitemap),
     };
     match crawl_site(&state.searcher.page_reader, &seed, &bounds).await {
         Ok(report) => Json(report).into_response(),
@@ -669,6 +701,7 @@ mod tests {
             include: path_patterns(Some("^/docs"), "include_paths").unwrap(),
             exclude: path_patterns(Some("private"), "exclude_paths").unwrap(),
             language: crate::fetch::AcceptLanguage::default(),
+            include_sitemap: false,
         };
         assert!(admitted("https://example.com/docs/a", &bounds));
         assert!(admitted("https://example.com/docs/a?page=2", &bounds));
@@ -682,6 +715,7 @@ mod tests {
             include: Vec::new(),
             exclude: Vec::new(),
             language: crate::fetch::AcceptLanguage::default(),
+            include_sitemap: false,
         };
         assert!(admitted("https://example.com/anything", &open));
     }

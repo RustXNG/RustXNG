@@ -137,6 +137,8 @@ curl --fail --get 'http://127.0.0.1:29483/crawl' \
   error になる。カンマを含む量指定子 `{m,n}` は書けない）
 - `max_chars`: ページごとの文字数上限（既定 4000、最大 20000。切ったページは `truncated: true`）
 - `accept_language`: 全ページ取得の言語優先順位（`read_page` と同じ構文）
+- `include_sitemap`: サイトの sitemap が宣言する URL を depth=1 候補として追加取得
+  （リンクで辿れない孤立ページを取りこぼさない）
 
 全体 90 秒の期限があり、達したときは集めた分を `truncated: true` で返す。
 `meta[nofollow]`・`X-Robots-Tag: nofollow` のページはリンクを展開しない（ページ自体は返す）。

@@ -394,6 +394,7 @@ paths:
         - { name: include_paths, in: query, schema: { type: string }, description: "カンマ区切り regex（8 件まで）。候補と実配信 URL の path+query に適用。カンマを含む量指定子 {m,n} は書けない" }
         - { name: exclude_paths, in: query, schema: { type: string }, description: "同上。include より優先。リダイレクト先にも適用される" }
         - { name: include_links, in: query, schema: { type: string }, description: "各ページの同一 origin リンク一覧も返す。0/false/no/off 以外で有効" }
+        - { name: include_sitemap, in: query, schema: { type: string }, description: "サイトの sitemap が宣言する URL（リンクで辿れない孤立ページ）も depth=1 候補として取得。0/false/no/off 以外で有効" }
         - { name: max_chars, in: query, schema: { type: integer, minimum: 1, maximum: 20000 }, description: ページごとの文字数上限（既定 4000） }
         - { name: accept_language, in: query, schema: { type: string }, description: 全ページ取得時の Accept-Language。不正な値は 400 }
       responses:
