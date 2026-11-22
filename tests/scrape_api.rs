@@ -406,6 +406,15 @@ async fn scrape_returns_markdown_links_records_and_a_fingerprint() {
     let fingerprint = json["fingerprint"].as_str().unwrap();
     assert_eq!(fingerprint.len(), 16, "{fingerprint}");
     assert!(fingerprint.chars().all(|c| c.is_ascii_hexdigit()));
+
+    // `digest` is sha256 over the body as the pipeline consumed it — for
+    // the UTF-8 fixture that is the served bytes themselves.
+    use sha2::Digest;
+    let expected: String = sha2::Sha256::digest(PAGE.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    assert_eq!(json["digest"], format!("sha256:{expected}"), "{json}");
 }
 
 #[tokio::test]

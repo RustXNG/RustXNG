@@ -132,6 +132,11 @@ pub struct ScrapeResult {
     /// re-fetching later.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub etag: Option<String>,
+    /// `sha256:` hex of the body the pipeline consumed (decoded markup,
+    /// raw PDF bytes) — unlike `fingerprint` it catches changes anywhere
+    /// in what was served, not only in the readable text.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub digest: Option<String>,
     /// Declared author (`meta[name=author]` and friends).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub author: Option<String>,
@@ -198,6 +203,7 @@ impl ScrapeResult {
             media_type: None,
             last_modified: None,
             etag: None,
+            digest: None,
             author: None,
             published: None,
             modified: None,
@@ -270,6 +276,7 @@ pub(crate) async fn scrape_one(
                 media_type: None,
                 last_modified,
                 etag,
+                digest: None,
                 author: None,
                 published: None,
                 modified: None,
@@ -293,6 +300,7 @@ pub(crate) async fn scrape_one(
         {
             // A PDF has no markup to parse: the `markdown` field carries the
             // extracted text, and formats that need markup stay absent.
+            let digest = crate::crawl::body_digest(&bytes);
             return match crate::fetch::pdf::extract(bytes, usize::MAX).await {
                 Ok(text) => {
                     let truncated = text.chars().count() > max_chars;
@@ -310,6 +318,7 @@ pub(crate) async fn scrape_one(
                         media_type: Some("pdf"),
                         last_modified,
                         etag,
+                        digest: Some(digest),
                         author: None,
                         published: None,
                         modified: None,
@@ -341,6 +350,9 @@ pub(crate) async fn scrape_one(
         else {
             unreachable!("non-PDF bodies are markup")
         };
+        // Digest the body as consumed (decoded, post-render) so a caller
+        // can spot any upstream change, not only readable-text churn.
+        let digest = crate::crawl::body_digest(body.as_bytes());
         // RFC 8288 `Link:` targets resolve against the request URI — the
         // served URL — never the page's declared `<base href>`.
         let (next, prev) = link_header
@@ -374,6 +386,7 @@ pub(crate) async fn scrape_one(
                 media_type: None,
                 last_modified,
                 etag,
+                digest: Some(digest),
                 author: crate::content::page_author(&document),
                 published: crate::content::page_published(&document),
                 modified: crate::content::page_modified(&document),
@@ -809,6 +822,7 @@ mod tests {
             media_type: None,
             last_modified: None,
             etag: None,
+            digest: None,
             author: None,
             published: None,
             modified: None,

@@ -115,6 +115,19 @@ impl Directives {
     }
 }
 
+/// `sha256:<hex>` over a body the pipeline consumed — the decoded markup
+/// string or the raw PDF bytes. Unlike `fingerprint` (which hashes only
+/// the readable text), this detects *any* change in what was served,
+/// including chrome and metadata an extractor drops.
+pub fn body_digest(bytes: &[u8]) -> String {
+    use sha2::Digest;
+    let hash: String = sha2::Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    format!("sha256:{hash}")
+}
+
 /// A machine-readable class for the fetch pipeline's error strings — all
 /// produced here, so callers get a `kind` to branch on without parsing the
 /// human-readable message themselves.

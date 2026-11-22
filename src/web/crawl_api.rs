@@ -106,6 +106,11 @@ pub struct CrawledPage {
     /// `ETag` of the final response, when the server sent one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub etag: Option<String>,
+    /// `sha256:` hex of the body the pipeline consumed — detects any
+    /// change in what was served, where `fingerprint` only tracks the
+    /// readable text.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub digest: Option<String>,
     /// Declared author (`meta[name=author]` and friends).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub author: Option<String>,
@@ -205,6 +210,7 @@ impl PageOutcome {
                 title: None,
                 last_modified: None,
                 etag: None,
+                digest: None,
                 author: None,
                 published: None,
                 modified: None,
@@ -446,6 +452,7 @@ async fn fetch_page(
     {
         // A PDF is a leaf: its text fills `markdown` and it has no links to
         // expand, so it never widens the frontier.
+        let digest = crate::crawl::body_digest(&bytes);
         return match crate::fetch::pdf::extract(bytes, usize::MAX).await {
             Ok(text) => {
                 let truncated = text.chars().count() > max_chars;
@@ -459,6 +466,7 @@ async fn fetch_page(
                         title: None,
                         last_modified,
                         etag,
+                        digest: Some(digest),
                         author: None,
                         published: None,
                         modified: None,
@@ -494,8 +502,11 @@ async fn fetch_page(
         link_header,
     } = served_body
     else {
-        unreachable!("non-PDF bodies are markup")
+        // Unreachable while Pdf and NotModified are handled above — keep
+        // a page error rather than a panic if that ever changes.
+        return PageOutcome::error(url, depth, "the page served an unexpected kind");
     };
+    let digest = crate::crawl::body_digest(body.as_bytes());
     let parts = match tokio::task::spawn_blocking(move || {
         dissect(
             &body,
@@ -525,6 +536,7 @@ async fn fetch_page(
             title: parts.title,
             last_modified,
             etag,
+            digest: Some(digest),
             author: parts.author,
             published: parts.published,
             modified: parts.modified,
@@ -872,6 +884,7 @@ mod tests {
                     title: Some("Root".into()),
                     last_modified: None,
                     etag: None,
+                    digest: None,
                     author: None,
                     published: None,
                     modified: None,
@@ -894,6 +907,7 @@ mod tests {
                     title: None,
                     last_modified: None,
                     etag: None,
+                    digest: None,
                     author: None,
                     published: None,
                     modified: None,

@@ -117,6 +117,9 @@ SSRF・robots チェックが再実行され、条件付き validator は最初�
 それで切られたとき `truncated: true`。`url` は最終配信 URL（リダイレクト後）で、
 `links` もそれを基準に解決される。`fingerprint` は可読本文全体のハッシュなので
 `max_chars` とは無関係に安定し、`/crawl` の同名フィールドと比較できる。
+`digest` はパイプラインが消費した body（デコード済み markup / PDF raw bytes）の
+`sha256:<64hex>` — fingerprint と違い、ヘッダや装飾を含め配信コンテンツ全体の
+変更を検知できるので、監視・差分取得・重複排除に使える。
 `accept_language` で上流取得の言語優先順位を指定できる（`read_page` と同じ構文）。
 `if_modified_since`/`if_none_match` で前回の `last_modified`/`etag` を送れば
 条件付き再取得になる: サーバが `304` を返したとき `status: "not_modified"`
