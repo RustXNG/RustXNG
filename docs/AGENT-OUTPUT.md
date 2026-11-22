@@ -39,6 +39,8 @@ lists, code fences, quotes and tables; `links`, `records` and `raw` add the page
 URLs, structured records and served markup. `title`, `description`, `canonical` and `language`
 always come along, and `include_fingerprint` adds the full-text fingerprint.
 Its `max_chars` follows the same 1–20000 range and default as `read_page`.
+`links` and `records` are capped at 200 and 50 entries for the tool answer;
+`truncated` marks the trim.
 
 Only URLs actually delivered by `search` become readable in the same MCP session.
 Page retrieval uses public-address DNS and redirect validation, robots policy, bounded bodies and concurrency.

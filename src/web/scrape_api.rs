@@ -124,8 +124,8 @@ pub struct ScrapeResult {
     pub records: Option<Vec<Record>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub raw: Option<String>,
-    /// `content_fingerprint` of the markdown text as 16 lowercase hex
-    /// digits: stable across serialisation and easy to compare and store.
+    /// `content_fingerprint` of the full readable text as 16 lowercase hex
+    /// digits: stable across serialisation and `max_chars`, easy to store.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fingerprint: Option<String>,
 }

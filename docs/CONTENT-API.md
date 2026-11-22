@@ -163,6 +163,8 @@ allowed_hosts = ["search.example.org"]
 `read_page` / `scrape_page`）を Streamable HTTP で提供する。
 `scrape_page` は検索が返した URL を 1 回取得し、構造化 Markdown・メタデータ・
 リンク・fingerprint を返す（HTTP `/scrape` の MCP 版）。
+ツール応答の集計上限として `links` は 200 件・`records` は 50 件までで、
+切り詰め時は `truncated` が立つ。
 
 ```bash
 curl -s -X POST 'http://127.0.0.1:29483/mcp' \

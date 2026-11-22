@@ -416,6 +416,7 @@ pub fn main_markdown(html: &Html, base: Option<&url::Url>, max: usize) -> String
         out: Vec::new(),
         line: String::new(),
         line_prefix: String::new(),
+        line_heading: false,
         lists: Vec::new(),
         list_epoch: 0,
         quotes: 0,
@@ -438,6 +439,9 @@ pub fn main_markdown(html: &Html, base: Option<&url::Url>, max: usize) -> String
 
 /// Cut Markdown at a line boundary so a truncated page never ends mid-token.
 pub(crate) fn truncate_markdown(markdown: &str, max: usize) -> String {
+    if max == 0 {
+        return String::new();
+    }
     if markdown.chars().count() <= max {
         return markdown.to_string();
     }
@@ -455,6 +459,9 @@ pub(crate) fn truncate_markdown(markdown: &str, max: usize) -> String {
 struct ListContext {
     ordered: bool,
     next: usize,
+    /// Width of the current item's marker (`- ` is 2, `10. ` is 4): nested
+    /// lists indent by it so they stay inside the parent item.
+    item_width: usize,
 }
 
 /// An open emphasis or code marker: where in `line` it started, so an empty
@@ -513,6 +520,9 @@ struct Renderer<'a> {
     /// The `- ` or `3. ` marker of the list item being collected: it lives
     /// outside `line` because whitespace normalisation would drop the indent.
     line_prefix: String,
+    /// `line` begins with a heading marker this renderer wrote — it is real
+    /// markup, so the line-start escape must leave it alone.
+    line_heading: bool,
     lists: Vec<ListContext>,
     /// Incremented when a list opens outside any other; sibling lists get
     /// different epochs so their items do not merge.
@@ -577,7 +587,9 @@ impl<'a> Renderer<'a> {
             }
             "pre" => {
                 let code = preformatted_text(*element);
-                self.push_block(&format!("```\n{}\n```", code.trim_matches('\n')));
+                // A ``` line inside the code must not end the fence early.
+                let fence = if code.contains("```") { "````" } else { "```" };
+                self.push_block(&format!("{fence}\n{}\n{fence}", code.trim_matches('\n')));
                 Enter::Skip
             }
             "table" => {
@@ -585,7 +597,8 @@ impl<'a> Renderer<'a> {
                 Enter::Skip
             }
             "math" => {
-                self.line.push_str(&math_text(*element));
+                // TeX like `a_b` or `x*(y)` would read as markup.
+                self.line.push_str(&escape_text(&math_text(*element)));
                 Enter::Skip
             }
             "img" => {
@@ -625,6 +638,11 @@ impl<'a> Renderer<'a> {
                 self.lists.push(ListContext {
                     ordered: name == "ol",
                     next: index,
+                    item_width: if name == "ol" {
+                        index.checked_ilog10().map_or(1, |log| log as usize + 1) + 2
+                    } else {
+                        2
+                    },
                 });
                 Enter::Exit(Exit::List)
             }
@@ -641,9 +659,13 @@ impl<'a> Renderer<'a> {
                 self.heading(name[1..].parse().unwrap_or(1));
                 Enter::Exit(Exit::Block)
             }
-            // Block containers split paragraphs; unknown inline elements
-            // (`span`, `abbr`, …) flow their text without a boundary.
-            _ if BLOCKS.contains(&name) => Enter::Exit(Exit::Block),
+            // Block containers split paragraphs — the boundary is emitted
+            // on entry so text before a block child keeps its own line;
+            // unknown inline elements (`span`, `abbr`, …) flow without one.
+            _ if BLOCKS.contains(&name) => {
+                self.flush_line();
+                Enter::Exit(Exit::Block)
+            }
             _ => Enter::Open,
         }
     }
@@ -668,6 +690,16 @@ impl<'a> Renderer<'a> {
     }
 
     fn emit(&mut self, text: &str) {
+        // A list marker that never collected a line (the item opened with a
+        // block such as a code fence or a nested list) is kept as a bare
+        // marker line rather than silently dropped.
+        if !self.line_prefix.is_empty() {
+            let prefix = std::mem::take(&mut self.line_prefix);
+            self.out.push(Block {
+                text: prefix.trim_end().to_string(),
+                tight: (!self.lists.is_empty()).then_some(self.list_epoch),
+            });
+        }
         if self.quotes == 0 {
             self.out.push(Block {
                 text: text.to_string(),
@@ -678,12 +710,17 @@ impl<'a> Renderer<'a> {
         let prefix = "> ".repeat(self.quotes);
         let prefixed = format!("{prefix}{}", text.replace('\n', &format!("\n{prefix}")));
         // Consecutive quoted blocks merge into one quote joined by a `>`
-        // rule instead of ending it and starting another.
+        // rule instead of ending it and starting another. List items join
+        // with a bare newline: a `>` rule between them would split the list.
         if let Some(last) = self.out.last_mut()
             && last.text.starts_with('>')
         {
-            last.text
-                .push_str(&format!("\n{}\n{prefixed}", ">".repeat(self.quotes)));
+            if self.lists.is_empty() {
+                last.text
+                    .push_str(&format!("\n{}\n{prefixed}", ">".repeat(self.quotes)));
+            } else {
+                last.text.push_str(&format!("\n{prefixed}"));
+            }
             return;
         }
         self.out.push(Block {
@@ -694,9 +731,31 @@ impl<'a> Renderer<'a> {
 
     /// Close the inline buffer into a block line. A list item's `line_prefix`
     /// is applied here and continuation lines get its width as indent.
+    ///
+    /// A block boundary ends every open inline marker: marks and anchors
+    /// cannot span a paragraph split, so their open markers are removed from
+    /// the emitted line and their closing steps become no-ops. Leaving them
+    /// would let a stale byte offset corrupt the *next* line.
     fn flush_line(&mut self) {
-        let prefix = std::mem::take(&mut self.line_prefix);
-        let text: Vec<String> = self
+        // Remove open markers innermost-last-opened first so each `at`
+        // position stays valid while the string shrinks.
+        let mut stray: Vec<(usize, usize)> = Vec::new();
+        for mark in self.marks.drain(..) {
+            stray.push((mark.at, mark.open.len()));
+        }
+        for anchor in self.anchors.drain(..) {
+            if anchor.url.is_some() {
+                stray.push((anchor.at, 1));
+            }
+        }
+        stray.sort_unstable_by_key(|&(at, _)| std::cmp::Reverse(at));
+        for (at, len) in stray {
+            if self.line.len() >= at + len {
+                self.line.replace_range(at..at + len, "");
+            }
+        }
+        let trusted_marker = std::mem::take(&mut self.line_heading);
+        let mut text: Vec<String> = self
             .line
             .split('\n')
             .map(|line| tidy(&normalise(line)))
@@ -705,6 +764,15 @@ impl<'a> Renderer<'a> {
         self.line.clear();
         if text.is_empty() {
             return;
+        }
+        let prefix = std::mem::take(&mut self.line_prefix);
+        // Plain text that begins with a Markdown trigger is escaped so it
+        // cannot mint a heading, list, quote or raw-HTML block — except
+        // markup this renderer placed there itself.
+        if prefix.is_empty() && !trusted_marker {
+            for segment in &mut text {
+                *segment = escape_leading(segment);
+            }
         }
         let indent = " ".repeat(prefix.chars().count());
         let joined = format!("{prefix}{}", text.join(&format!("\n{indent}")));
@@ -725,8 +793,28 @@ impl<'a> Renderer<'a> {
 
     fn close_mark(&mut self) {
         if let Some(mark) = self.marks.pop() {
-            if self.line.len() == mark.at + mark.open.len() {
+            let content = &self.line[mark.at + mark.open.len()..];
+            if content.trim().is_empty() {
+                // Only the open marker was added — or nothing but spaces.
                 self.line.truncate(mark.at);
+            } else if mark.open == "`" && content.contains('`') {
+                // A backtick inside the code would end the span early: the
+                // fence must outrun the content's longest backtick run, and
+                // edge backticks need the padding space CommonMark asks for.
+                let longest = content
+                    .split(|character: char| character != '`')
+                    .map(str::len)
+                    .max()
+                    .unwrap_or(0);
+                let fence = "`".repeat(longest + 1);
+                let pad = content.starts_with('`') || content.ends_with('`');
+                let (open, close) = if pad {
+                    (format!("{fence} "), format!(" {fence}"))
+                } else {
+                    (fence.clone(), fence)
+                };
+                self.line.replace_range(mark.at..mark.at + 1, &open);
+                self.line.push_str(&close);
             } else {
                 self.line.push_str(mark.close);
             }
@@ -750,10 +838,12 @@ impl<'a> Renderer<'a> {
             return;
         };
         match anchor.url {
-            Some(url) if self.line.len() > anchor.at + 1 => {
-                self.line.push_str(&format!("]({url})"));
+            Some(url) if !self.line[anchor.at + 1..].trim().is_empty() => {
+                self.line
+                    .push_str(&format!("]({})", link_destination(&url)));
             }
             Some(_) => {
+                // No link text: drop the `[` rather than emit `[](u)`.
                 self.line.truncate(anchor.at);
             }
             None => {}
@@ -771,14 +861,23 @@ impl<'a> Renderer<'a> {
         let alt = element
             .value()
             .attr("alt")
-            .map(normalise)
+            .map(|alt| escape_text(&normalise(alt)))
             .unwrap_or_default();
-        self.line.push_str(&format!("![{alt}]({url})"));
+        self.line
+            .push_str(&format!("![{alt}]({})", link_destination(&url)));
     }
 
     fn list_item(&mut self) {
         self.flush_line();
-        let indent = "  ".repeat(self.lists.len().saturating_sub(1));
+        // A nested list indents by the width of the parent item's marker —
+        // `10. ` needs four columns where `- ` needs two — a fixed two
+        // spaces would read as a sibling list under an ordered parent.
+        let indent = " ".repeat(
+            self.lists[..self.lists.len().saturating_sub(1)]
+                .iter()
+                .map(|list| list.item_width)
+                .sum::<usize>(),
+        );
         let Some(list) = self.lists.last_mut() else {
             return;
         };
@@ -789,6 +888,7 @@ impl<'a> Renderer<'a> {
         } else {
             "- ".to_string()
         };
+        list.item_width = marker.len();
         self.line_prefix = format!("{indent}{marker}");
     }
 
@@ -796,6 +896,7 @@ impl<'a> Renderer<'a> {
         self.flush_line();
         self.line.push_str(&"#".repeat(level));
         self.line.push(' ');
+        self.line_heading = true;
     }
 
     fn exit(&mut self, kind: Exit) {
@@ -816,15 +917,50 @@ impl<'a> Renderer<'a> {
 }
 
 /// Escape the characters Markdown would read as markup inside flowing text.
+/// `!` is included: left unescaped, `text![x](u)` mints an image.
 fn escape_text(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for character in text.chars() {
-        if matches!(character, '\\' | '*' | '_' | '[' | ']' | '`') {
+        if matches!(character, '\\' | '*' | '_' | '[' | ']' | '`' | '!') {
             out.push('\\');
         }
         out.push(character);
     }
     out
+}
+
+/// Escape a line's leading Markdown trigger so plain text cannot mint a
+/// heading, list, quote, setext rule or raw-HTML block. The backslash goes
+/// right before the trigger (`3\. x`, `\- x`) — escaping the line's first
+/// byte would leave a `-` after whitespace still able to open a list.
+/// Renderer markup (`line_prefix`, heading `#`) is real and never reaches
+/// here.
+fn escape_leading(text: &str) -> String {
+    let rest = text.trim_start_matches(' ');
+    let leading = text.len() - rest.len();
+    let at = match rest.chars().next() {
+        Some('#' | '>' | '+' | '<' | '~' | '-' | '=') => Some(leading),
+        Some(character) if character.is_ascii_digit() => {
+            // `1.` or `1)` at the start is an ordered-list marker.
+            let digits = rest.bytes().take_while(|b| b.is_ascii_digit()).count();
+            matches!(rest[digits..].chars().next(), Some('.' | ')')).then_some(leading + digits)
+        }
+        _ => None,
+    };
+    match at {
+        Some(at) => format!("{}\\{}", &text[..at], &text[at..]),
+        None => text.to_string(),
+    }
+}
+
+/// A link destination: `](url)` breaks on a literal `)` or space, which URLs
+/// may legally carry — the `<>` form is immune to both.
+fn link_destination(url: &str) -> String {
+    if url.contains(['(', ')', ' ']) {
+        format!("<{url}>")
+    } else {
+        url.to_string()
+    }
 }
 
 /// Resolve `href`/`src` against the page URL: only web URLs are linked, so
@@ -838,8 +974,9 @@ fn resolve_link(base: Option<&url::Url>, value: &str) -> Option<String> {
 }
 
 /// The page's `<title>`, or its `og:title` when the element is empty.
+/// `head > title` scopes out SVG `<title>` elements in the body.
 pub(crate) fn page_title(html: &Html) -> Option<String> {
-    let title = scraper::Selector::parse("title").ok()?;
+    let title = scraper::Selector::parse("head title").ok()?;
     html.select(&title)
         .find_map(|element| {
             let text = normalise(&element.text().collect::<String>());
@@ -848,10 +985,17 @@ pub(crate) fn page_title(html: &Html) -> Option<String> {
         .or_else(|| meta_property(html, "og:title"))
 }
 
-/// The page's `meta[name=description]`, or `og:description`.
+/// The page's `meta[name=description]`, or `og:description`. The `name`
+/// attribute is compared case-insensitively like robots parsers do.
 pub(crate) fn meta_description(html: &Html) -> Option<String> {
-    let selector = scraper::Selector::parse("meta[name=description]").ok()?;
+    let selector = scraper::Selector::parse("meta[name]").ok()?;
     html.select(&selector)
+        .filter(|element| {
+            element
+                .value()
+                .attr("name")
+                .is_some_and(|name| name.eq_ignore_ascii_case("description"))
+        })
         .find_map(|element| {
             let text = normalise(element.value().attr("content")?);
             (!text.is_empty()).then_some(text)
@@ -869,10 +1013,17 @@ fn meta_property(html: &Html, name: &str) -> Option<String> {
     })
 }
 
-/// The declared canonical URL of the page, resolved like a link.
+/// The declared canonical URL of the page, resolved like a link. `rel` is a
+/// token list compared case-insensitively: `rel="Canonical alternate"` counts.
 pub(crate) fn canonical_url(html: &Html, base: Option<&url::Url>) -> Option<String> {
-    let selector = scraper::Selector::parse("link[rel=canonical]").ok()?;
+    let selector = scraper::Selector::parse("link[rel]").ok()?;
     html.select(&selector)
+        .filter(|element| {
+            element.value().attr("rel").is_some_and(|rel| {
+                rel.split_whitespace()
+                    .any(|token| token.eq_ignore_ascii_case("canonical"))
+            })
+        })
         .find_map(|element| element.value().attr("href"))
         .and_then(|href| resolve_link(base, href))
 }
@@ -1353,5 +1504,168 @@ mod tests {
         );
         assert_eq!(page_title(&html).as_deref(), Some("OG"));
         assert_eq!(meta_description(&html).as_deref(), Some("desc"));
+    }
+
+    #[test]
+    fn markdown_separates_inline_text_from_a_nested_block() {
+        let html = Html::parse_document(
+            "<html><body><article><div>intro<p>para</p>tail</div></article></body></html>",
+        );
+        let markdown = main_markdown(&html, None, usize::MAX);
+        assert_eq!(markdown, "intro\n\npara\n\ntail", "{markdown}");
+    }
+
+    #[test]
+    fn markdown_drops_marks_and_anchors_crossing_a_block_boundary() {
+        let base = url::Url::parse("https://example.com/").unwrap();
+        // `<p>` inside `<strong>` is normalised away by the parser itself;
+        // a `div` inside one is kept, which is where the crossing shows.
+        let html = Html::parse_document(
+            "<html><body><article>\
+             <div>a<strong>x<div>inner</div>y</strong>z</div>\
+             <div><a href=\"/u\">one<div>two</div></a>three</div>\
+             </article></body></html>",
+        );
+        let markdown = main_markdown(&html, Some(&base), usize::MAX);
+        assert_eq!(
+            markdown, "ax\n\ninner\n\nyz\n\none\n\ntwo\n\nthree",
+            "{markdown}"
+        );
+    }
+
+    #[test]
+    fn markdown_nests_lists_by_the_parent_marker_width() {
+        let html = Html::parse_document(
+            "<html><body><article>\
+             <ol><li>a<ol><li>b</li></ol></li></ol>\
+             <ol start=\"9\"><li>c<ul><li>d</li></ul></li></ol>\
+             </article></body></html>",
+        );
+        let markdown = main_markdown(&html, None, usize::MAX);
+        assert_eq!(markdown, "1. a\n   1. b\n\n9. c\n   - d", "{markdown}");
+    }
+
+    #[test]
+    fn markdown_exclamation_does_not_mint_an_image() {
+        let base = url::Url::parse("https://example.com/").unwrap();
+        let html = Html::parse_document(
+            "<html><body><article><p>wow! <a href=\"/x\">link</a> wow!<a href=\"/y\">b</a></p></article></body></html>",
+        );
+        let markdown = main_markdown(&html, Some(&base), usize::MAX);
+        assert_eq!(
+            markdown, "wow\\! [link](https://example.com/x) wow\\![b](https://example.com/y)",
+            "{markdown}"
+        );
+    }
+
+    #[test]
+    fn markdown_keeps_the_marker_of_a_block_first_list_item() {
+        let html = Html::parse_document(
+            "<html><body><article><ul>\
+             <li><pre>code</pre></li><li><h3>head</h3></li>\
+             </ul></article></body></html>",
+        );
+        let markdown = main_markdown(&html, None, usize::MAX);
+        assert_eq!(markdown, "-\n```\ncode\n```\n- ### head", "{markdown}");
+    }
+
+    #[test]
+    fn markdown_list_items_inside_a_quote_stay_in_the_list() {
+        let html = Html::parse_document(
+            "<html><body><article><blockquote><ul>\
+             <li>one</li><li>two</li></ul></blockquote></article></body></html>",
+        );
+        let markdown = main_markdown(&html, None, usize::MAX);
+        assert_eq!(markdown, "> - one\n> - two", "{markdown}");
+    }
+
+    #[test]
+    fn markdown_escapes_markdown_triggers_at_a_line_start() {
+        let html = Html::parse_document(
+            "<html><body><article>\
+             <p>- not a bullet</p><p>3. not ordered</p>\
+             <p>a<br>- also not</p><p># not a heading</p>\
+             </article></body></html>",
+        );
+        let markdown = main_markdown(&html, None, usize::MAX);
+        assert_eq!(
+            markdown,
+            "\\- not a bullet\n\n3\\. not ordered\n\na\n\\- also not\n\n\\# not a heading",
+            "{markdown}"
+        );
+    }
+
+    #[test]
+    fn markdown_headings_survive_the_line_start_escape() {
+        // `#` mid-line is literal text — a heading's own `#` run is markup.
+        let html = Html::parse_document(
+            "<html><body><article><h2>#includes</h2><p>x</p></article></body></html>",
+        );
+        let markdown = main_markdown(&html, None, usize::MAX);
+        assert_eq!(markdown, "## #includes\n\nx", "{markdown}");
+    }
+
+    #[test]
+    fn markdown_code_with_backticks_uses_a_longer_span() {
+        let html = Html::parse_document(
+            "<html><body><article>\
+             <p>run <code>a`b</code> and <code>`c`</code></p>\
+             </article></body></html>",
+        );
+        let markdown = main_markdown(&html, None, usize::MAX);
+        assert_eq!(markdown, "run ``a`b`` and `` `c` ``", "{markdown}");
+    }
+
+    #[test]
+    fn markdown_pre_with_a_fence_line_gets_a_longer_fence() {
+        let html = Html::parse_document(
+            "<html><body><article><pre>before\n```\nafter</pre></article></body></html>",
+        );
+        let markdown = main_markdown(&html, None, usize::MAX);
+        assert_eq!(markdown, "````\nbefore\n```\nafter\n````", "{markdown}");
+    }
+
+    #[test]
+    fn markdown_links_and_images_escape_destinations_and_alt() {
+        let base = url::Url::parse("https://example.com/").unwrap();
+        let html = Html::parse_document(
+            "<html><body><article><p>\
+             <a href=\"/a_(b)\">paren</a>\
+             <img src=\"/i.png\" alt=\"a [b] c\">\
+             </p></article></body></html>",
+        );
+        let markdown = main_markdown(&html, Some(&base), usize::MAX);
+        assert_eq!(
+            markdown,
+            "[paren](<https://example.com/a_(b)>)![a \\[b\\] c](https://example.com/i.png)",
+            "{markdown}"
+        );
+    }
+
+    #[test]
+    fn markdown_math_escapes_tex_punctuation() {
+        let html = Html::parse_document(
+            "<html><body><article><p><math><mi>a</mi><mo>_</mo><msub><mi>b</mi></msub></math></p>\
+             </article></body></html>",
+        );
+        let markdown = main_markdown(&html, None, usize::MAX);
+        assert!(markdown.contains("a\\_"), "unescaped markup: {markdown}");
+    }
+
+    #[test]
+    fn page_metadata_ignores_svg_titles_and_matches_rel_tokens() {
+        let base = url::Url::parse("https://example.com/x/").unwrap();
+        let html = Html::parse_document(
+            "<html><head><title>Real Title</title>\
+             <meta name=\"DESCRIPTION\" content=\"Upper\">\
+             <link rel=\"Alternate Canonical\" href=\"./c\">\
+             </head><body><svg><title>icon</title></svg></body></html>",
+        );
+        assert_eq!(page_title(&html).as_deref(), Some("Real Title"));
+        assert_eq!(meta_description(&html).as_deref(), Some("Upper"));
+        assert_eq!(
+            canonical_url(&html, Some(&base)).as_deref(),
+            Some("https://example.com/x/c")
+        );
     }
 }

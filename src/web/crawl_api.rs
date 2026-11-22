@@ -242,12 +242,13 @@ fn dissect(
     let fingerprint = format!("{:016x}", crate::crawl::content_fingerprint(&full_text));
     let title = crate::content::page_title(&document);
     let Ok(base) = Url::parse(url) else {
+        // Unreachable for pages that were actually served — `raw_resolved`
+        // only returns for a parseable URL — but keep the cap honest.
+        let full = crate::content::main_markdown(&document, None, usize::MAX);
+        let truncated = full.chars().count() > max_chars;
         return Dissected {
-            markdown: crate::content::truncate_markdown(
-                &crate::content::main_markdown(&document, None, usize::MAX),
-                max_chars,
-            ),
-            truncated: false,
+            markdown: crate::content::truncate_markdown(&full, max_chars),
+            truncated,
             fingerprint,
             title,
             links: Vec::new(),
