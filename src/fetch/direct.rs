@@ -412,6 +412,9 @@ enum PageBody {
         last_modified: Option<String>,
         /// `ETag` of the final response, for conditional re-fetch callers.
         etag: Option<String>,
+        /// `Link:` response header values, joined — RFC 8288 pagination
+        /// (`rel=next`/`prev`) lives there, never in the markup.
+        link_header: Option<String>,
     },
     Pdf {
         bytes: Vec<u8>,
@@ -435,6 +438,8 @@ pub enum ServedBody {
         x_robots_tag: Option<String>,
         last_modified: Option<String>,
         etag: Option<String>,
+        /// `Link:` response header values, joined (RFC 8288 pagination).
+        link_header: Option<String>,
     },
     Pdf {
         bytes: Vec<u8>,
@@ -827,6 +832,7 @@ impl PageReader {
                     x_robots_tag,
                     last_modified,
                     etag,
+                    link_header,
                     ..
                 },
                 _,
@@ -836,6 +842,7 @@ impl PageReader {
                     x_robots_tag,
                     last_modified,
                     etag,
+                    link_header,
                 },
                 final_url.to_string(),
             )),
@@ -1138,6 +1145,15 @@ impl PageReader {
             .headers()
             .get(reqwest::header::ETAG)
             .and_then(|value| value.to_str().ok().map(str::to_string));
+        let link_header = {
+            let values: Vec<String> = response
+                .headers()
+                .get_all(reqwest::header::LINK)
+                .iter()
+                .filter_map(|value| value.to_str().ok().map(str::to_string))
+                .collect();
+            (!values.is_empty()).then(|| values.join(", "))
+        };
         // Read at most the configured decoded bytes, whatever Content-Length says.
         let max_bytes = self.max_body_bytes;
         let mut body = Vec::new();
@@ -1172,6 +1188,7 @@ impl PageReader {
                 x_robots_tag,
                 last_modified,
                 etag,
+                link_header,
             })
         } else {
             Err(format!("not a text page ({content_type})"))

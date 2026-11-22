@@ -144,6 +144,13 @@ pub struct ScrapeResult {
     /// `<meta name=robots>` and `X-Robots-Tag` (e.g. `"noindex,nofollow"`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub robots: Option<String>,
+    /// `rel=next`/`rel=prev` from the `Link:` response header, resolved
+    /// against the served URL — docs series and paginated APIs advertise
+    /// their neighbours there.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prev: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub markdown: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -180,6 +187,8 @@ impl ScrapeResult {
             modified: None,
             feeds: None,
             robots: None,
+            next: None,
+            prev: None,
             markdown: None,
             links: None,
             records: None,
@@ -235,6 +244,8 @@ pub(crate) async fn scrape_one(
             modified: None,
             feeds: None,
             robots: None,
+            next: None,
+            prev: None,
             markdown: None,
             links: None,
             records: None,
@@ -271,6 +282,8 @@ pub(crate) async fn scrape_one(
                     modified: None,
                     feeds: None,
                     robots: None,
+                    next: None,
+                    prev: None,
                     markdown: formats
                         .contains(&Format::Markdown)
                         .then(|| crate::content::truncate(&text, max_chars)),
@@ -289,10 +302,18 @@ pub(crate) async fn scrape_one(
         x_robots_tag,
         last_modified,
         etag,
+        link_header,
     } = served
     else {
         unreachable!("non-PDF bodies are markup")
     };
+    // RFC 8288 `Link:` targets resolve against the request URI — the
+    // served URL — never the page's declared `<base href>`.
+    let (next, prev) = link_header
+        .as_deref()
+        .zip(url::Url::parse(&final_url).ok())
+        .map(|(header, base)| crate::content::pagination_links(header, &base))
+        .unwrap_or_default();
     let owned_url = final_url;
     let owned_formats = formats.to_vec();
     // Parsing several MiB of markup is CPU work; like the reader's own text
@@ -335,6 +356,8 @@ pub(crate) async fn scrape_one(
                 }
                 directives.label()
             },
+            next,
+            prev,
             markdown: None,
             links: None,
             records: None,
@@ -732,6 +755,8 @@ mod tests {
             modified: None,
             feeds: None,
             robots: None,
+            next: None,
+            prev: None,
             markdown: Some("readable text".into()),
             links: None,
             records: None,

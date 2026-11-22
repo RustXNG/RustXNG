@@ -104,6 +104,9 @@ records・raw は空）。抽出には `pdftotext`（Poppler）が必要。
 各記法）と、ページが広告する RSS/Atom/JSON Feed の `feeds` 一覧も返す。
 ページが `<meta name=robots>` や `X-Robots-Tag` でインデックス制限を求めて
 いる場合は `robots` に `"noindex"` / `"nofollow"` 等が入る（引用・収録判断用）。
+応答の `Link:` ヘッダ（RFC 8288）に `rel=next`/`rel=prev` があれば `next`/`prev`
+に配信 URL で解決して返す — ドキュメント連載やページネーション API の
+連続取得に使える。
 
 `max_chars` は `read_page` と同じ範囲（既定 4000、上限 20000）。`markdown`/`raw` が
 それで切られたとき `truncated: true`。`url` は最終配信 URL（リダイレクト後）で、

@@ -172,6 +172,22 @@ async fn start_fixture() -> (SocketAddr, Arc<AtomicUsize>) {
                 };
                 ([(header::CONTENT_TYPE, "text/html")], body)
             }),
+        )
+        // RFC 8288 pagination: the neighbours live in a Link header.
+        .route(
+            "/paged",
+            get(|| async move {
+                let mut headers = axum::http::HeaderMap::new();
+                headers.insert(header::CONTENT_TYPE, "text/html".parse().unwrap());
+                headers.insert(
+                    header::LINK,
+                    r#"</paged/2>; rel="next", </paged/0>; rel="prev""#.parse().unwrap(),
+                );
+                (
+                    headers,
+                    "<html><body><main><p>page one</p></main></body></html>",
+                )
+            }),
         );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -481,6 +497,20 @@ async fn accept_language_is_negotiated_with_the_upstream() {
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn pagination_links_surface_from_the_link_header() {
+    let (address, _) = start_fixture().await;
+    let app = scrape_app(address);
+    let (status, json) = get_uri(
+        &app,
+        &format!("/scrape?url={}", encoded(&page_url(address, "/paged"))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(json["next"], page_url(address, "/paged/2"), "{json}");
+    assert_eq!(json["prev"], page_url(address, "/paged/0"), "{json}");
 }
 
 #[tokio::test]

@@ -114,6 +114,12 @@ pub struct CrawledPage {
     /// `<meta name=robots>` and `X-Robots-Tag` (e.g. `"noindex,nofollow"`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub robots: Option<String>,
+    /// `rel=next`/`rel=prev` from the `Link:` response header, resolved
+    /// against the served URL (RFC 8288 pagination).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prev: Option<String>,
     /// `pdf` when the served body was a document rather than markup — like
     /// `/scrape`, so a caller can tell an empty `title`/`links` is the
     /// format's nature, not a failure.
@@ -188,6 +194,8 @@ impl PageOutcome {
                 published: None,
                 modified: None,
                 robots: None,
+                next: None,
+                prev: None,
                 media_type: None,
                 markdown: None,
                 links: None,
@@ -264,6 +272,8 @@ struct Dissected {
     published: Option<String>,
     modified: Option<String>,
     robots: Option<String>,
+    next: Option<String>,
+    prev: Option<String>,
     links: Vec<String>,
     followable: Vec<String>,
 }
@@ -276,6 +286,7 @@ fn dissect(
     url: &str,
     boundary: &Url,
     x_robots_tag: Option<&str>,
+    link_header: Option<&str>,
     max_chars: usize,
 ) -> Dissected {
     let document = Html::parse_document(body);
@@ -296,6 +307,12 @@ fn dissect(
         ));
     }
     let robots = directives.label();
+    // RFC 8288 `Link:` targets resolve against the request URI — the
+    // served URL — never the page's declared `<base href>`.
+    let (next, prev) = link_header
+        .zip(Url::parse(url).ok())
+        .map(|(header, base)| crate::content::pagination_links(header, &base))
+        .unwrap_or_default();
     let Ok(base) = Url::parse(url) else {
         // Unreachable for pages that were actually served — `raw_resolved`
         // only returns for a parseable URL — but keep the cap honest.
@@ -310,6 +327,8 @@ fn dissect(
             published,
             modified,
             robots,
+            next,
+            prev,
             links: Vec::new(),
             followable: Vec::new(),
         };
@@ -342,6 +361,8 @@ fn dissect(
         published,
         modified,
         robots,
+        next,
+        prev,
         links,
         followable,
     }
@@ -408,6 +429,8 @@ async fn fetch_page(
                         published: None,
                         modified: None,
                         robots: None,
+                        next: None,
+                        prev: None,
                         media_type: Some("pdf"),
                         markdown: Some(crate::content::truncate(&text, max_chars)),
                         links: bounds.include_links.then(Vec::new),
@@ -433,6 +456,7 @@ async fn fetch_page(
         x_robots_tag,
         last_modified,
         etag,
+        link_header,
     } = served_body
     else {
         unreachable!("non-PDF bodies are markup")
@@ -443,6 +467,7 @@ async fn fetch_page(
             &final_url,
             &boundary,
             x_robots_tag.as_deref(),
+            link_header.as_deref(),
             max_chars,
         )
     })
@@ -468,6 +493,8 @@ async fn fetch_page(
             published: parts.published,
             modified: parts.modified,
             robots: parts.robots,
+            next: parts.next,
+            prev: parts.prev,
             media_type: None,
             markdown: Some(parts.markdown),
             links: bounds.include_links.then_some(parts.links),
@@ -811,6 +838,8 @@ mod tests {
                     published: None,
                     modified: None,
                     robots: None,
+                    next: None,
+                    prev: None,
                     media_type: None,
                     markdown: Some("hello".into()),
                     links: None,
@@ -829,6 +858,8 @@ mod tests {
                     published: None,
                     modified: None,
                     robots: None,
+                    next: None,
+                    prev: None,
                     media_type: None,
                     markdown: None,
                     links: None,

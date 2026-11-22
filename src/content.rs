@@ -1085,6 +1085,66 @@ pub(crate) fn feed_links(html: &Html, base: Option<&url::Url>) -> Vec<String> {
         .collect()
 }
 
+/// The `rel=next`/`rel=prev` targets of an RFC 8288 `Link:` response
+/// header, resolved against the served URL — docs series and paginated
+/// APIs advertise their neighbours there. Entries are split on commas
+/// *outside* quoted strings; only the first 16 entries are read and the
+/// first `next`/`prev` target wins, so a hostile header cannot grow the
+/// answer or the parse cost.
+pub(crate) fn pagination_links(header: &str, base: &url::Url) -> (Option<String>, Option<String>) {
+    let mut next = None;
+    let mut prev = None;
+    let mut entry = String::new();
+    let mut in_quote = false;
+    let mut seen = 0usize;
+    let mut chars = header.chars().peekable();
+    // Flush `entry` either on an unquoted comma or at the end of input.
+    let mut entries = std::iter::from_fn(|| {
+        loop {
+            match chars.next() {
+                Some('"') => {
+                    in_quote = !in_quote;
+                    entry.push('"');
+                }
+                Some(',') if !in_quote => return Some(std::mem::take(&mut entry)),
+                Some(c) => entry.push(c),
+                None => return (!entry.trim().is_empty()).then(|| std::mem::take(&mut entry)),
+            }
+        }
+    });
+    for part in &mut entries {
+        seen += 1;
+        if seen > 16 || (next.is_some() && prev.is_some()) {
+            break;
+        }
+        let Some(rest) = part.trim().strip_prefix('<') else {
+            continue;
+        };
+        let Some((uri, params)) = rest.split_once('>') else {
+            continue;
+        };
+        for param in params.split(';') {
+            let Some((key, value)) = param.split_once('=') else {
+                continue;
+            };
+            if !key.trim().eq_ignore_ascii_case("rel") {
+                continue;
+            }
+            for rel in value.trim().trim_matches('"').split_whitespace() {
+                let slot = match rel.to_ascii_lowercase().as_str() {
+                    "next" => &mut next,
+                    "prev" => &mut prev,
+                    _ => continue,
+                };
+                if slot.is_none() {
+                    *slot = resolve_link(Some(base), uri);
+                }
+            }
+        }
+    }
+    (next, prev)
+}
+
 /// The declared canonical URL of the page, resolved like a link. `rel` is a
 /// token list compared case-insensitively: `rel="Canonical alternate"` counts.
 pub(crate) fn canonical_url(html: &Html, base: Option<&url::Url>) -> Option<String> {
@@ -1151,6 +1211,43 @@ pub(crate) fn truncate(text: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn link_header_parses_next_and_prev() {
+        let base = url::Url::parse("https://example.com/docs/1").unwrap();
+        let (next, prev) = pagination_links(
+            r#"</docs/2>; rel="next", </docs/0>; rel="prev"; title="Start", <https://cdn.example.com/f>; rel="preconnect""#,
+            &base,
+        );
+        assert_eq!(next.as_deref(), Some("https://example.com/docs/2"));
+        assert_eq!(prev.as_deref(), Some("https://example.com/docs/0"));
+    }
+
+    #[test]
+    fn link_header_tolerates_quoted_commas_and_space_lists() {
+        let base = url::Url::parse("https://example.com/p").unwrap();
+        // A comma inside a quoted parameter must not start a new entry, and
+        // `rel="next alternate"` is a space-separated token list.
+        let (next, _) = pagination_links(
+            r#"<https://a.test/x>; title="a, b"; rel=alternate, </p2>; rel="next alternate""#,
+            &base,
+        );
+        assert_eq!(next.as_deref(), Some("https://example.com/p2"));
+    }
+
+    #[test]
+    fn link_header_is_bounded_and_filters_non_http() {
+        let base = url::Url::parse("https://example.com/p").unwrap();
+        let mut header = "<javascript:alert(1)>; rel=next, <data:x>; rel=prev".to_string();
+        for index in 0..40 {
+            header.push_str(&format!(", </{index}>; rel=alternate"));
+        }
+        let (next, prev) = pagination_links(&header, &base);
+        // Non-web schemes resolve to nothing; the first valid wins and the
+        // parse never walks past 16 entries.
+        assert_eq!(next, None);
+        assert_eq!(prev, None);
+    }
 
     #[test]
     fn article_wins_over_body() {
