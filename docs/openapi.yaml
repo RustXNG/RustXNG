@@ -258,6 +258,12 @@ components:
           additionalProperties: { type: string }
           description: "link[rel=alternate][hreflang] の言語バリアント（lang → 解決済み URL、最大 16 件）"
         language: { type: string, description: "<html lang> の値" }
+        description: { type: string, description: "meta[name=description] または og:description" }
+        canonical: { type: string, description: "link[rel=canonical]（配信 URL で解決）" }
+        feeds:
+          type: array
+          items: { type: string }
+          description: ページが広告する syndication feed の URL（解決済み）
     CrawlReport:
       type: object
       required: [seed, pages, truncated, elapsed_ms, errors]

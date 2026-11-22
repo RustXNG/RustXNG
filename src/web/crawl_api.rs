@@ -165,6 +165,15 @@ pub struct CrawledPage {
     /// The page's declared language from `<html lang>` — scrape parity.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
+    /// `meta[name=description]` or `og:description` — scrape parity.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// `link[rel=canonical]` resolved against the served URL.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub canonical: Option<String>,
+    /// Syndication feeds the page advertises — scrape parity.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub feeds: Option<Vec<String>>,
 }
 
 /// The result of a `/crawl` call.
@@ -241,6 +250,9 @@ impl PageOutcome {
                 elapsed_ms: started.elapsed().as_millis() as u64,
                 alternates: None,
                 language: None,
+                description: None,
+                canonical: None,
+                feeds: None,
             },
             followable: Vec::new(),
         }
@@ -318,6 +330,9 @@ struct Dissected {
     followable: Vec<String>,
     alternates: Option<std::collections::BTreeMap<String, String>>,
     language: Option<String>,
+    description: Option<String>,
+    canonical: Option<String>,
+    feeds: Option<Vec<String>>,
 }
 
 /// The parse-time facts of one fetched body. Runs on the blocking pool like
@@ -378,6 +393,12 @@ fn dissect(
                 (!alternates.is_empty()).then_some(alternates)
             },
             language: crate::content::page_language(&document),
+            description: crate::content::meta_description(&document),
+            canonical: crate::content::canonical_url(&document, None),
+            feeds: {
+                let feeds = crate::content::feed_links(&document, None);
+                (!feeds.is_empty()).then_some(feeds)
+            },
         };
     };
     // The served URL sets the crawl boundary; the declared `<base href>`
@@ -437,6 +458,12 @@ fn dissect(
             (!alternates.is_empty()).then_some(alternates)
         },
         language: crate::content::page_language(&document),
+        description: crate::content::meta_description(&document),
+        canonical: crate::content::canonical_url(&document, Some(&base)),
+        feeds: {
+            let feeds = crate::content::feed_links(&document, Some(&base));
+            (!feeds.is_empty()).then_some(feeds)
+        },
     }
 }
 
@@ -520,6 +547,9 @@ async fn fetch_page(
                         elapsed_ms: started.elapsed().as_millis() as u64,
                         alternates: None,
                         language: None,
+                        description: None,
+                        canonical: None,
+                        feeds: None,
                     },
                     followable: Vec::new(),
                 }
@@ -596,6 +626,9 @@ async fn fetch_page(
             elapsed_ms: started.elapsed().as_millis() as u64,
             alternates: parts.alternates,
             language: parts.language,
+            description: parts.description,
+            canonical: parts.canonical,
+            feeds: parts.feeds,
         },
         followable: parts.followable,
     }
@@ -1014,6 +1047,9 @@ mod tests {
                     elapsed_ms: 3,
                     alternates: None,
                     language: None,
+                    description: None,
+                    canonical: None,
+                    feeds: None,
                 },
                 CrawledPage {
                     url: "https://example.com/blocked".into(),
@@ -1041,6 +1077,9 @@ mod tests {
                     elapsed_ms: 1,
                     alternates: None,
                     language: None,
+                    description: None,
+                    canonical: None,
+                    feeds: None,
                 },
             ],
             truncated: true,
