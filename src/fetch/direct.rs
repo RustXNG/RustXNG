@@ -114,6 +114,10 @@ const MAX_REDIRECTS: usize = 5;
 const MAX_RETRY_AFTER: Duration = Duration::from_secs(6);
 /// How long a site's robots.txt is remembered.
 const ROBOTS_TTL: Duration = Duration::from_secs(3600);
+/// Robots policies are remembered per origin; the cache is capped so a
+/// public scrape endpoint walked across many hosts cannot grow it without
+/// limit. A full cache of fresh entries simply stops remembering.
+const MAX_ROBOTS_HOSTS: usize = 512;
 /// robots.txt bytes read at most (RFC 9309 asks parsers to accept 500 KiB).
 const ROBOTS_MAX_BYTES: usize = 500 * 1024;
 
@@ -1004,7 +1008,12 @@ impl PageReader {
             None => {
                 let fetched = Arc::new(self.fetch_robots(url).await);
                 if let Ok(mut robots) = self.robots.lock() {
-                    robots.insert(site, (Instant::now(), Arc::clone(&fetched)));
+                    if robots.len() >= MAX_ROBOTS_HOSTS {
+                        robots.retain(|_, (at, _)| at.elapsed() < ROBOTS_TTL);
+                    }
+                    if robots.len() < MAX_ROBOTS_HOSTS {
+                        robots.insert(site, (Instant::now(), Arc::clone(&fetched)));
+                    }
                 }
                 fetched
             }

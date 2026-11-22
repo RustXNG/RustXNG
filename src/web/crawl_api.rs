@@ -390,7 +390,10 @@ fn dissect(
     let followable = if forbidden {
         Vec::new()
     } else if let Some(target) = refresh {
-        vec![target]
+        // Normalise like the anchor candidates: `seen`/`frontier` dedupe on
+        // the raw string, and an unnormalised refresh target would slip
+        // past an identical anchor link and fetch the page twice.
+        crate::crawl::normalize_url(&target).into_iter().collect()
     } else {
         crate::crawl::crawlable_links_limited(&document, &base, crate::crawl::MAX_PAGE_LINKS)
     }
@@ -495,7 +498,7 @@ async fn fetch_page(
                         redirects: hops,
                         media_type: Some("pdf"),
                         markdown: Some(crate::content::truncate(&text, max_chars)),
-                        links: bounds.include_links.then(Vec::new),
+                        links: None,
                         fingerprint: Some(format!(
                             "{:016x}",
                             crate::crawl::content_fingerprint(&text)
@@ -634,11 +637,15 @@ async fn crawl_site(
             truncated = true;
         }
         let level_urls: Vec<String> = frontier.drain(..budget.min(frontier.len())).collect();
-        if level == 0 && bounds.include_sitemap {
+        if level == 0 && bounds.include_sitemap && bounds.depth > 0 {
             // Declared-only pages a link walk cannot reach: the site's own
             // sitemap joins the frontier as depth-1 candidates. Seed-page
-            // links are skipped — breadth-first discovery covers those.
-            match crate::extract::map_site(reader, seed, crate::extract::MAX_MAP_URLS).await {
+            // links are skipped — breadth-first discovery covers those, and
+            // skipping the seed-body read also avoids fetching the seed
+            // twice in one crawl. At depth 0 the walk ends after the seed,
+            // so no candidates are queued at all.
+            match crate::extract::map_site(reader, seed, crate::extract::MAX_MAP_URLS, false).await
+            {
                 Ok(report) => {
                     errors.extend(report.errors);
                     for mapped in report.urls {

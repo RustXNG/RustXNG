@@ -33,17 +33,21 @@ pub struct ExtractParams {
     pub accept_language: Option<String>,
 }
 
-/// A JSON error, matching the shape the rest of the API uses.
+/// A JSON error, matching the shape the rest of the API uses. Client
+/// errors are input problems (`validation`); upstream fetch failures are
+/// classified like the page endpoints do, so an agent can always branch
+/// on `error_kind` without parsing the message.
 pub(crate) fn error(status: StatusCode, message: &str) -> Response {
-    (status, Json(serde_json::json!({ "error": message }))).into_response()
-}
-
-/// The 400 both endpoints answer when `url` is missing or blank.
-fn missing_url() -> Response {
-    error(
-        StatusCode::BAD_REQUEST,
-        "url is required and must be an absolute http(s) URL",
+    let kind = if status.is_client_error() {
+        "validation"
+    } else {
+        crate::crawl::error_kind(message)
+    };
+    (
+        status,
+        Json(serde_json::json!({ "error": message, "error_kind": kind })),
     )
+        .into_response()
 }
 
 /// The URL argument, or `None` when it is missing or blank.
@@ -77,8 +81,9 @@ pub async fn map(
     peer: ClientAddr,
     headers: HeaderMap,
 ) -> Response {
-    let Some(url) = url_argument(&params.url) else {
-        return missing_url();
+    let url = match super::scrape_api::scrape_url(&params.url) {
+        Ok(url) => url,
+        Err(message) => return error(StatusCode::BAD_REQUEST, message),
     };
     if let Some(response) = super::handlers::limiter_response(
         &state,
@@ -88,7 +93,7 @@ pub async fn map(
         return response;
     }
     let limit = params.limit.unwrap_or(MAX_MAP_URLS).clamp(1, MAX_MAP_URLS);
-    match crate::extract::map_site(&state.searcher.page_reader, &url, limit).await {
+    match crate::extract::map_site(&state.searcher.page_reader, &url, limit, true).await {
         Ok(report) => Json(report).into_response(),
         Err(message) => error(StatusCode::BAD_GATEWAY, &message),
     }
@@ -101,8 +106,9 @@ pub async fn extract(
     peer: ClientAddr,
     headers: HeaderMap,
 ) -> Response {
-    let Some(url) = url_argument(&params.url) else {
-        return missing_url();
+    let url = match super::scrape_api::scrape_url(&params.url) {
+        Ok(url) => url,
+        Err(message) => return error(StatusCode::BAD_REQUEST, message),
     };
     if let Some(response) = super::handlers::limiter_response(
         &state,
@@ -133,7 +139,13 @@ mod tests {
     fn a_missing_url_is_a_bad_request() {
         for missing in [None, Some(String::new()), Some("   ".to_string())] {
             assert!(url_argument(&missing).is_none(), "{missing:?}");
-            assert_eq!(missing_url().status(), StatusCode::BAD_REQUEST);
+            assert!(crate::web::scrape_api::scrape_url(&missing).is_err());
+        }
+        for wrong_scheme in ["ftp://example.com/x", "garbage", "file:///etc/hosts"] {
+            assert!(
+                crate::web::scrape_api::scrape_url(&Some(wrong_scheme.to_string())).is_err(),
+                "{wrong_scheme}"
+            );
         }
     }
 

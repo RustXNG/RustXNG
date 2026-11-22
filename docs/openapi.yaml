@@ -5,7 +5,9 @@ info:
   description: |
     RustXNG の HTTP API のうち、機械可読な JSON を返す経路だけを記述する。
     成功時の `/search?format=json` は SearXNG 互換。エラー本文は要求フォーマットに従う
-    （json は `{"error": "..."}`、csv/rss/画像プロキシは text/plain、html はテンプレート）。
+    （json は `{"error": "...", "error_kind": "validation"}` — 4xx は常に validation、
+    5xx は robots/ssrf/timeout/upstream/redirect/body/fetch のページ分類を引き継ぐ。
+    csv/rss/画像プロキシは text/plain、html はテンプレート）。
     この仕様は実装の説明であり、提供元プロバイダーの利用条件を保証しない。
   license:
     name: AGPL-3.0-or-later
@@ -20,7 +22,12 @@ components:
       properties:
         error:
           type: string
-          description: 人が読む理由。機械判定には HTTP ステータスを使う。
+          description: 人が読む理由。
+        error_kind:
+          type: string
+          description: |
+            機械可読な分類。4xx は常に `validation`、5xx はページエラーと同じ
+            `robots`/`ssrf`/`timeout`/`upstream`/`redirect`/`body`/`fetch` の分類を引き継ぐ。
     SearchResult:
       type: object
       required: [url, title]
@@ -101,7 +108,9 @@ components:
       type: object
       required: [fields, source, path]
       properties:
-        id: { type: string }
+        id:
+          type: [string, "null"]
+          description: ページが名付けたときだけ入るレコードの識別子。
         fields:
           type: object
           additionalProperties: { type: string }
@@ -219,8 +228,9 @@ components:
           items: { type: string }
           description: include_links 指定時のみ（ページごと最大 2000 件）
         fingerprint:
-          type: string
+          type: [string, "null"]
           pattern: '^[0-9a-f]{16}$'
+          description: 可読本文の fingerprint。読めなかったページは null。
         truncated: { type: boolean, description: markdown が max_chars で切られた }
         elapsed_ms: { type: integer, description: このページの取得+解析にかかったミリ秒 }
         alternates:
@@ -335,7 +345,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
         '429': { description: limiter }
-        '502': { description: 取得失敗（robots.txt / sitemap / シードページ） }
+        '502': { description: 予期しない取得層の失敗（robots.txt・sitemap・シードの個別失敗は 200 の `errors[]` に入る） }
   /extract:
     get:
       summary: ページからの構造化抽出（上流にない拡張）

@@ -163,7 +163,10 @@ async fn format_extractor_errors(
     let wants_json =
         url::form_urlencoded::parse(request.uri().query().unwrap_or_default().as_bytes())
             .any(|(name, value)| name == "format" && value == "json")
-            || matches!(request.uri().path(), "/scrape" | "/crawl");
+            || matches!(
+                request.uri().path(),
+                "/scrape" | "/crawl" | "/map" | "/extract"
+            );
     let response = next.run(request).await;
     if !wants_json {
         return response;

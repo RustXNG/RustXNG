@@ -109,8 +109,15 @@ fn same_origin(seed: &reqwest::Url, candidate: &str) -> bool {
 /// Discovery order: sitemaps named by `robots.txt`, then sitemap indexes
 /// declared inside them, then (only when none of those produced a URL) the
 /// links on the seed page. Every URL is normalised, restricted to the seed's
-/// origin, and deduplicated.
-pub async fn map_site(reader: &PageReader, seed: &str, limit: usize) -> Result<MapReport, String> {
+/// origin, and deduplicated. `include_seed_links` turns the seed-page
+/// fallback on: `/map` wants it, while `/crawl` walks the seed itself and
+/// only needs the declared sitemap URLs.
+pub async fn map_site(
+    reader: &PageReader,
+    seed: &str,
+    limit: usize,
+    include_seed_links: bool,
+) -> Result<MapReport, String> {
     let limit = limit.clamp(1, MAX_MAP_URLS);
     let seed_url = reqwest::Url::parse(seed).map_err(|_| "not a valid URL".to_string())?;
     let origin = seed_url.origin().ascii_serialization();
@@ -181,9 +188,12 @@ pub async fn map_site(reader: &PageReader, seed: &str, limit: usize) -> Result<M
     // No sitemap produced anything: read the links the seed page offers. A
     // failure here used to vanish, so a caller saw an empty map with no
     // reason; the reason now lands in the same list as the sitemap errors.
-    let seed_body = if urls.is_empty() {
-        match body(reader, seed).await {
-            Ok(text) => Some(text),
+    // Redirects matter: the page's links belong to the address that served
+    // it, so they resolve against the final URL — while the map itself
+    // still only lists URLs on the requested seed's origin.
+    let seed_body = if include_seed_links && urls.is_empty() {
+        match body_resolved(reader, seed, &crate::fetch::AcceptLanguage::default()).await {
+            Ok(resolved) => Some(resolved),
             Err(error) => {
                 errors.push(format!("{seed}: {error}"));
                 None
@@ -192,14 +202,19 @@ pub async fn map_site(reader: &PageReader, seed: &str, limit: usize) -> Result<M
     } else {
         None
     };
-    if let Some(text) = seed_body {
+    if let Some((text, final_url)) = seed_body {
         let document = Html::parse_document(&text);
+        let base = reqwest::Url::parse(&final_url).unwrap_or_else(|_| seed_url.clone());
         // A `<meta http-equiv=refresh>` is a page-declared navigation like
         // any anchor — a redirect stub's target should appear in the map.
-        for link in crate::content::meta_refresh_target(&document, Some(&seed_url))
+        // Normalise every candidate like the sitemap entries: raw resolved
+        // URLs would dedupe badly against each other.
+        for link in crate::content::meta_refresh_target(&document, Some(&base))
             .into_iter()
-            .chain(page_links(&document, &seed_url))
+            .chain(page_links(&document, &base))
             .take(MAX_SEED_LINKS)
+            .filter_map(|link| crate::crawl::normalize_url(&link))
+            .filter(|link| same_origin(&seed_url, link))
         {
             if urls.len() >= limit {
                 break;
@@ -217,7 +232,7 @@ pub async fn map_site(reader: &PageReader, seed: &str, limit: usize) -> Result<M
 
     let truncated = urls.len() >= limit;
     Ok(MapReport {
-        seed: seed.to_string(),
+        seed: crate::crawl::normalize_url(seed).unwrap_or_else(|| seed.to_string()),
         origin,
         used_sitemap,
         truncated,
@@ -626,7 +641,7 @@ mod tests {
         let reader = crate::fetch::PageReader::new(&crate::settings::Outgoing::default(), &[])
             .unwrap()
             .with_test_client(client);
-        let report = map_site(&reader, "http://example.test/", 100)
+        let report = map_site(&reader, "http://example.test/", 100, true)
             .await
             .unwrap();
         server.abort();
@@ -682,7 +697,7 @@ mod tests {
         let reader = crate::fetch::PageReader::new(&crate::settings::Outgoing::default(), &[])
             .unwrap()
             .with_test_client(client);
-        let report = map_site(&reader, "http://example.test/", 100)
+        let report = map_site(&reader, "http://example.test/", 100, true)
             .await
             .unwrap();
         server.abort();

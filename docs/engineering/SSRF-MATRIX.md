@@ -38,7 +38,7 @@
 | 5 | ページレンダラーのリソース（`src/fetch/render.rs`） | レンダラーからの `{"type":"fetch"}` → `resource`（`:212`） | リソース URL を `is_fetchable`（`:220`）、GET / HEAD のみ。クライアントは `PageReader` と同一（`PublicResolver` ＋ リダイレクト検査）。リダイレクトされた応答は本文を捨てる（`:233`）。バイト上限 | なし（公開先へのリダイレクトは接続してから捨てる。私設へは到達しない） |
 | 6 | クローラー（`src/bin/rustxng-index.rs`＋`src/crawl.rs`） | `rustxng-index` のシード・sitemap・robots.txt → `request`（`src/bin/rustxng-index.rs:665`） | `public_blocking_client` は `redirect(Policy::none())` ＋ `PublicResolver`（`src/fetch/direct.rs:303`）。リダイレクトは 1 ホップずつ `is_fetchable` ＋ 同一サイト ＋ スコープで検査する。sitemap の URL も使う前に同じ検査を通す（`sitemap_urls`、`src/bin/rustxng-index.rs:722`） | なし |
 | 7 | 外部ページバックエンド（`PageSource` 実装、`src/fetch/`） | `[fetch]` で provider を選んだときの `PageReader` | 呼び出し前に `PageReader` が `is_fetchable`。エンドポイントは `api_client`（リダイレクトを追わない）。`is_supported_url`（`src/fetch/deepseek.rs:82`）が資格情報付き・長すぎる URL を拒否する | 免除: 実際の取得は事業者側で行われ、このプロセスの私設網には到達しない。事業者側の解決結果は制御できない。既定は無効でキーが必須 |
-| 8 | 更新ダウンローダー（`src/update.rs`） | `rustxng --update` / `--check-update` | 宛先は固定の https 定数。`https_only(true)`（`:92`）、アセット URL は期待する接頭辞と完全一致（`:43`）、取得物は SHA-256 で照合する | 欠落: リダイレクトは既定方針（最大 10 ホップ）で追い、飛び先を検査しない。入力は利用者ではなく、宛先は固定。修正案は「残作業」 |
+| 8 | 更新ダウンローダー（`src/update.rs`） | `rustxng --update` / `--check-update` | 宛先は固定の https 定数。`https_only(true)`（`:117`）、アセット URL は期待する接頭辞と完全一致、取得物は SHA-256 で照合する。リダイレクトは `redirect_policy`（`:102`）が 1 ホップずつ `is_fetchable` で検査し、ホップ数上限あり。`PublicResolver` も適用 | なし |
 
 ### 監査で追加確認した経路
 

@@ -337,8 +337,8 @@ pub(crate) async fn scrape_one(
                         markdown: formats
                             .contains(&Format::Markdown)
                             .then(|| crate::content::truncate(&text, max_chars)),
-                        links: formats.contains(&Format::Links).then(Vec::new),
-                        records: formats.contains(&Format::Records).then(Vec::new),
+                        links: None,
+                        records: None,
                         raw: None,
                         fingerprint: include_fingerprint
                             .then(|| format!("{:016x}", crate::crawl::content_fingerprint(&text))),
@@ -507,7 +507,7 @@ pub(crate) async fn scrape_one(
 /// The URL argument as an absolute http(s) URL, or the message behind the
 /// 400 both `/map` and `/extract` answer when `url` is missing, blank or of
 /// another scheme.
-fn scrape_url(url: &Option<String>) -> Result<String, &'static str> {
+pub(crate) fn scrape_url(url: &Option<String>) -> Result<String, &'static str> {
     let Some(url) = url_argument(url) else {
         return Err("url is required and must be an absolute http(s) URL");
     };
@@ -669,7 +669,10 @@ pub async fn scrape_batch(
     ) {
         return response;
     }
-    let formats = match formats(request.formats.iter().map(String::as_str)) {
+    // Elements may carry a comma-separated list too — the same spelling
+    // `GET ?formats=a,b` accepts — so a client need not care which wire
+    // shape it chose.
+    let formats = match formats(request.formats.iter().flat_map(|f| f.split(','))) {
         Ok(formats) => formats,
         Err(message) => return error(StatusCode::BAD_REQUEST, &message),
     };

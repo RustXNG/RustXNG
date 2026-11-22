@@ -183,7 +183,9 @@ curl --fail --get 'http://127.0.0.1:29483/crawl' \
 シード自体が読めないときだけ 502。
 `error` には機械可読な `error_kind` が付く（`robots`/`ssrf`/`timeout`/`upstream`/
 `redirect`/`body`/`fetch`）— メッセージを解析せずに再試行可否を判断できる。
-GET /scrape の 502 エンベロープにも `error_kind` が含まれる。
+HTTP エンベロープも同じ形: 400 バリデーション失敗は `error_kind: "validation"`、
+502 上流失敗はページエラーと同じ分類。MCP `scrape_page` のエラー文字列には
+`[kind]` として載る。
 PDF は `markdown` に抽出テキストを返すリーフで、リンクは展開しない
 （`/scrape` と同じく `pdftotext` が必要）。ページは `title` だけでなく
 `author`・`published`・`modified` も返し、サーバが送った `last_modified` と

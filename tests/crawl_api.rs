@@ -221,7 +221,8 @@ async fn a_pdf_leaf_returns_extracted_text_and_no_links() {
     assert_eq!(page["status"], "ok", "{json}");
     assert_eq!(page["media_type"], "pdf", "{json}");
     assert!(!page["markdown"].as_str().unwrap().is_empty(), "{json}");
-    assert_eq!(page["links"], serde_json::json!([]), "{json}");
+    // Markup-only fields stay absent on a PDF — not present-but-empty.
+    assert!(page.get("links").is_none(), "{json}");
     assert_eq!(page["fingerprint"].as_str().unwrap().len(), 16);
     assert_eq!(json["errors"], serde_json::json!([]), "{json}");
 }
@@ -323,6 +324,22 @@ async fn include_sitemap_queues_pages_no_link_leads_to() {
         page_urls(&json).iter().all(|url| !url.ends_with("/orphan")),
         "{json}"
     );
+}
+
+#[tokio::test]
+async fn depth_zero_skips_sitemap_seeding_entirely() {
+    let (app, base) = fixture().await;
+    // At depth 0 nothing is queued past the seed: sitemap candidates would
+    // sit in the frontier unfetched, so the seeding pass is skipped —
+    // including its extra seed-page read.
+    let (status, json) = get(
+        &app,
+        &crawl_uri(&format!("{base}/"), "&depth=0&include_sitemap=1"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(page_urls(&json), [format!("{base}/")], "{json}");
+    assert_eq!(json["truncated"], false, "{json}");
 }
 
 #[tokio::test]

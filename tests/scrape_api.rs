@@ -199,6 +199,40 @@ async fn start_fixture() -> (SocketAddr, Arc<AtomicUsize>) {
                 )
             }),
         )
+        // `/map` fixtures: a seed whose links carry tracking noise and an
+        // off-origin refresh that must never leave the seed's origin.
+        .route(
+            "/map-seed",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/html")],
+                    r#"<html><head>
+                        <meta http-equiv="refresh" content="0;url=http://other.example/escape">
+                    </head><body>
+                        <a href="/linked?utm_source=x#frag">one</a>
+                    </body></html>"#,
+                )
+            }),
+        )
+        .route(
+            "/linked",
+            get(|| async { ([(header::CONTENT_TYPE, "text/html")], "") }),
+        )
+        // A redirect to another directory: relative anchors belong to the
+        // address that served the page, not the one that was requested.
+        .route(
+            "/old/",
+            get(|| async move { (StatusCode::FOUND, [(header::LOCATION, "/new/")], "") }),
+        )
+        .route(
+            "/new/",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/html")],
+                    r#"<html><body><a href="page.html">rel</a></body></html>"#,
+                )
+            }),
+        )
         // Cross-origin redirect: the foreign handler answers 304 only when
         // the caller's validator actually leaked across origins.
         .route(
@@ -470,6 +504,8 @@ async fn a_missing_or_non_http_url_is_a_bad_request() {
         let (status, json) = get_uri(&app, uri).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}: {json}");
         assert!(json["error"].is_string(), "{uri}: {json}");
+        // Every envelope carries the machine class, not just the message.
+        assert_eq!(json["error_kind"], "validation", "{uri}: {json}");
     }
 }
 
@@ -554,7 +590,9 @@ async fn scrape_extracts_text_from_a_pdf() {
     assert_eq!(json["status"], "ok", "{json}");
     let markdown = json["markdown"].as_str().unwrap();
     assert!(!markdown.is_empty(), "{json}");
-    assert_eq!(json["links"], serde_json::json!([]), "{json}");
+    // Markup-only formats stay absent on a PDF — not present-but-empty.
+    assert!(json.get("links").is_none(), "{json}");
+    assert!(json.get("records").is_none(), "{json}");
     assert_eq!(json["fingerprint"].as_str().unwrap().len(), 16);
     assert!(json.get("title").is_none(), "{json}");
     assert_eq!(json["media_type"], "pdf", "{json}");
@@ -947,4 +985,112 @@ async fn an_oversized_validator_is_rejected() {
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn map_keeps_every_candidate_on_the_seed_origin() {
+    let (address, _) = start_fixture().await;
+    let app = scrape_app(address);
+    let (status, json) = get_uri(
+        &app,
+        &format!("/map?url={}", encoded(&page_url(address, "/map-seed"))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    let urls: Vec<&str> = json["urls"]
+        .as_array()
+        .expect("urls array")
+        .iter()
+        .filter_map(|entry| entry["url"].as_str())
+        .collect();
+    // The anchor survives but tracking params and the fragment are
+    // normalised away like every other discovered URL.
+    assert!(urls.iter().any(|url| url.ends_with("/linked")), "{urls:?}");
+    assert!(
+        !urls
+            .iter()
+            .any(|url| url.contains("utm_source") || url.contains('#')),
+        "{urls:?}"
+    );
+    // The off-origin meta-refresh target must never appear: the map is
+    // documented as restricted to the seed's origin.
+    assert!(
+        !urls.iter().any(|url| url.contains("other.example")),
+        "{urls:?}"
+    );
+}
+
+#[tokio::test]
+async fn map_resolves_seed_links_against_the_served_url() {
+    let (address, _) = start_fixture().await;
+    let app = scrape_app(address);
+    let (status, json) = get_uri(
+        &app,
+        &format!("/map?url={}", encoded(&page_url(address, "/old/"))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    let urls: Vec<&str> = json["urls"]
+        .as_array()
+        .expect("urls array")
+        .iter()
+        .filter_map(|entry| entry["url"].as_str())
+        .collect();
+    // `/old/` redirects to `/new/` — the relative anchor belongs to the
+    // served directory, so the map lists `/new/page.html`, never
+    // `/old/page.html`.
+    assert!(
+        urls.iter().any(|url| url.ends_with("/new/page.html")),
+        "{urls:?}"
+    );
+    assert!(
+        !urls.iter().any(|url| url.contains("/old/page.html")),
+        "{urls:?}"
+    );
+}
+
+#[tokio::test]
+async fn map_and_extract_reject_bad_urls_as_validation_errors() {
+    let (address, _) = start_fixture().await;
+    let app = scrape_app(address);
+    for endpoint in ["/map", "/extract"] {
+        for url in ["garbage", "ftp://example.com/x"] {
+            let (status, json) = get_uri(&app, &format!("{endpoint}?url={}", encoded(url))).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{endpoint} {url}");
+            assert_eq!(json["error_kind"].as_str(), Some("validation"), "{json}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn map_and_extract_rejections_answer_json() {
+    let (address, _) = start_fixture().await;
+    let app = scrape_app(address);
+    for endpoint in ["/map", "/extract"] {
+        // A failed query deserialisation used to leak axum's text/plain
+        // rejection on these JSON-only endpoints.
+        let (status, json) = get_uri(&app, &format!("{endpoint}?limit=x")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{endpoint}");
+        assert!(json["error"].as_str().is_some(), "{endpoint}: {json}");
+    }
+}
+
+#[tokio::test]
+async fn post_formats_accept_comma_separated_elements() {
+    let (address, _) = start_fixture().await;
+    let app = scrape_app(address);
+    let (status, json) = post_json(
+        &app,
+        "/scrape",
+        serde_json::json!({
+            "urls": [page_url(address, "/page")],
+            "formats": ["markdown,links"],
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    let page = &json["results"][0];
+    assert_eq!(page["status"].as_str(), Some("ok"), "{page}");
+    assert!(page["markdown"].as_str().is_some(), "{page}");
+    assert!(page["links"].as_array().is_some(), "{page}");
 }

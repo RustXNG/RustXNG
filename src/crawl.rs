@@ -146,7 +146,10 @@ pub fn error_kind(message: &str) -> &'static str {
         "timeout"
     } else if message.starts_with("the page answered") {
         "upstream"
-    } else if message.starts_with("redirect") {
+    } else if message.starts_with("redirect")
+        || message.contains("too many redirects")
+        || message.contains("the redirect left")
+    {
         "redirect"
     } else if message.contains("could not be read") || message.contains("body limit") {
         "body"
