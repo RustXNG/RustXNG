@@ -159,8 +159,10 @@ http = true
 allowed_hosts = ["search.example.org"]
 ```
 
-有効にすると HTTP リスナーに `/mcp` が生え、stdio 版と同じツール（`search` / `read_page`）を
-Streamable HTTP で提供する。
+有効にすると HTTP リスナーに `/mcp` が生え、stdio 版と同じツール（`search` /
+`read_page` / `scrape_page`）を Streamable HTTP で提供する。
+`scrape_page` は検索が返した URL を 1 回取得し、構造化 Markdown・メタデータ・
+リンク・fingerprint を返す（HTTP `/scrape` の MCP 版）。
 
 ```bash
 curl -s -X POST 'http://127.0.0.1:29483/mcp' \

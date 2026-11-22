@@ -34,6 +34,12 @@ Packing attempts to retain passages while shortening the text slice, then omits 
 `source_truncated` reports extraction limits and `truncated` also reports output omission.
 A budget too small for the required URL and metadata returns an explicit tool error.
 
+`scrape_page` fetches one session URL and derives `formats`: `markdown` keeps headings, links,
+lists, code fences, quotes and tables; `links`, `records` and `raw` add the page's same-origin
+URLs, structured records and served markup. `title`, `description`, `canonical` and `language`
+always come along, and `include_fingerprint` adds the full-text fingerprint.
+Its `max_chars` follows the same 1–20000 range and default as `read_page`.
+
 Only URLs actually delivered by `search` become readable in the same MCP session.
 Page retrieval uses public-address DNS and redirect validation, robots policy, bounded bodies and concurrency.
 Explicit page-language preferences are documented with the fetch settings.

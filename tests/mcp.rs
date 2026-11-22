@@ -197,7 +197,7 @@ async fn tools_are_listed_read_only_with_schemas() {
     let tools = client.list_all_tools().await.unwrap();
     let mut names: Vec<&str> = tools.iter().map(|tool| tool.name.as_ref()).collect();
     names.sort();
-    assert_eq!(names, ["read_page", "search"]);
+    assert_eq!(names, ["read_page", "scrape_page", "search"]);
     for tool in &tools {
         let annotations = tool.annotations.as_ref().expect("annotations");
         assert_eq!(annotations.read_only_hint, Some(true), "{}", tool.name);
@@ -685,7 +685,7 @@ fn the_binary_serves_mcp_on_stdio() {
     let listed = receive();
     assert_eq!(listed["id"], 2);
     let tools = listed["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 2);
+    assert_eq!(tools.len(), 3);
     drop(stdin);
     let status = child.wait().unwrap();
     let logs = logs.join().unwrap();

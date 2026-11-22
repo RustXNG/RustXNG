@@ -43,7 +43,7 @@ const BATCH_DEADLINE: Duration = Duration::from_secs(60);
 
 /// An output format `/scrape` derives from the fetched document.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Format {
+pub(crate) enum Format {
     /// The main content as Markdown (`content::main_markdown`).
     Markdown,
     /// Same-origin links (`crawl::page_links`).
@@ -69,7 +69,7 @@ impl Format {
 /// The requested formats, deduplicated, in the order the caller named them.
 /// `markdown` is the default: it is the one format every caller wants. An
 /// unknown name is an error naming the bad value, not a silent skip.
-fn formats<'a>(names: impl Iterator<Item = &'a str>) -> Result<Vec<Format>, String> {
+pub(crate) fn formats<'a>(names: impl Iterator<Item = &'a str>) -> Result<Vec<Format>, String> {
     let mut formats = Vec::new();
     for name in names {
         let name = name.trim();
@@ -155,7 +155,9 @@ impl ScrapeResult {
 
 /// Fetch `url` once and derive every requested format from the one parsed
 /// document. Errors land in the result so a bad URL cannot sink a batch.
-async fn scrape_one(
+/// Shared with the MCP `scrape_page` tool: it runs the same pipeline under
+/// that session's page reader and URL policy.
+pub(crate) async fn scrape_one(
     reader: &PageReader,
     url: &str,
     formats: &[Format],

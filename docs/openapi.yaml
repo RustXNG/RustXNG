@@ -129,8 +129,8 @@ components:
         elapsed_ms: { type: integer, minimum: 0 }
         truncated: { type: boolean, description: markdown/raw が max_chars で切られた }
         title: { type: string, description: "<title> または og:title" }
-        description: { type: string, description: meta[name=description] または og:description }
-        canonical: { type: string, description: 配信 URL で解決した link[rel=canonical] }
+        description: { type: string, description: "meta[name=description] または og:description" }
+        canonical: { type: string, description: "配信 URL で解決した link[rel=canonical]" }
         language: { type: string, description: "<html lang> の値" }
         markdown: { type: string, description: 構造を保持した Markdown（見出し・リンク・リスト・コードフェンス・引用・表） }
         links:
