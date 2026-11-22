@@ -178,6 +178,7 @@ mod tests {
         let extract = ExtractReport {
             url: "https://example.com/".into(),
             records: Vec::new(),
+            elapsed_ms: 7,
             truncated: false,
         };
         assert!(serde_json::to_value(&extract).unwrap()["records"].is_array());

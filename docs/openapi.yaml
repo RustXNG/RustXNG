@@ -124,13 +124,17 @@ components:
         path: { type: string }
     ExtractReport:
       type: object
-      required: [url, records, truncated]
+      required: [url, records, truncated, elapsed_ms]
       properties:
         url: { type: string, description: 最終的に配信された URL（リダイレクト後） }
         records:
           type: array
           items: { $ref: '#/components/schemas/Record' }
         truncated: { type: boolean }
+        elapsed_ms:
+          type: integer
+          minimum: 0
+          description: 取得と抽出を合わせた壁時計時間。
     ScrapeResult:
       type: object
       required: [url, status, elapsed_ms, truncated]

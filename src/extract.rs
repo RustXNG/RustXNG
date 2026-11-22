@@ -318,6 +318,8 @@ pub struct ExtractReport {
     pub records: Vec<Record>,
     /// Whether the list was cut at the limit.
     pub truncated: bool,
+    /// Wall time for the fetch plus extraction — parity with `ScrapeResult`.
+    pub elapsed_ms: u64,
 }
 
 /// Flatten a JSON value into `path -> scalar` pairs.
@@ -544,6 +546,7 @@ pub async fn extract(
     language: &crate::fetch::AcceptLanguage,
 ) -> Result<ExtractReport, String> {
     let limit = limit.clamp(1, MAX_RECORDS);
+    let started = std::time::Instant::now();
     let (text, final_url) = body_resolved(reader, url, language).await?;
     let document = Html::parse_document(&text);
     // One record past the caller's limit is the truncation probe: it tells
@@ -555,6 +558,7 @@ pub async fn extract(
         url: final_url,
         records,
         truncated,
+        elapsed_ms: started.elapsed().as_millis() as u64,
     })
 }
 
