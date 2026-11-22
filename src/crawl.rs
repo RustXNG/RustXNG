@@ -76,6 +76,26 @@ pub struct Directives {
 }
 
 impl Directives {
+    /// A compact `"noindex,nofollow"`-style label for API answers; `None`
+    /// when the page restricts nothing — the usual case stays absent.
+    pub fn label(self) -> Option<String> {
+        let mut tokens = Vec::with_capacity(2);
+        if self.noindex {
+            tokens.push("noindex");
+        }
+        if self.nofollow {
+            tokens.push("nofollow");
+        }
+        (!tokens.is_empty()).then(|| tokens.join(","))
+    }
+
+    /// Merge another source's rules: a page that says noindex in either
+    /// meta or the header restricts indexing.
+    pub fn merge(&mut self, other: Directives) {
+        self.noindex |= other.noindex;
+        self.nofollow |= other.nofollow;
+    }
+
     fn absorb(&mut self, text: &str) {
         let lowered = text.to_ascii_lowercase();
         for token in lowered.split([',', ' ']).map(str::trim) {

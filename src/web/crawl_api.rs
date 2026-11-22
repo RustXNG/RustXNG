@@ -110,6 +110,10 @@ pub struct CrawledPage {
     /// Declared modification time (`article:modified_time` and friends).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub modified: Option<String>,
+    /// Indexing restrictions the page asks for, merged from
+    /// `<meta name=robots>` and `X-Robots-Tag` (e.g. `"noindex,nofollow"`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub robots: Option<String>,
     /// `pdf` when the served body was a document rather than markup — like
     /// `/scrape`, so a caller can tell an empty `title`/`links` is the
     /// format's nature, not a failure.
@@ -183,6 +187,7 @@ impl PageOutcome {
                 author: None,
                 published: None,
                 modified: None,
+                robots: None,
                 media_type: None,
                 markdown: None,
                 links: None,
@@ -258,6 +263,7 @@ struct Dissected {
     author: Option<String>,
     published: Option<String>,
     modified: Option<String>,
+    robots: Option<String>,
     links: Vec<String>,
     followable: Vec<String>,
 }
@@ -282,6 +288,14 @@ fn dissect(
     let author = crate::content::page_author(&document);
     let published = crate::content::page_published(&document);
     let modified = crate::content::page_modified(&document);
+    let mut directives = crate::crawl::meta_directives(&document, crate::crawl::WEB_AGENT);
+    if let Some(value) = x_robots_tag {
+        directives.merge(crate::crawl::header_directives(
+            value,
+            crate::crawl::WEB_AGENT,
+        ));
+    }
+    let robots = directives.label();
     let Ok(base) = Url::parse(url) else {
         // Unreachable for pages that were actually served — `raw_resolved`
         // only returns for a parseable URL — but keep the cap honest.
@@ -295,6 +309,7 @@ fn dissect(
             author,
             published,
             modified,
+            robots,
             links: Vec::new(),
             followable: Vec::new(),
         };
@@ -312,11 +327,7 @@ fn dissect(
     // (the page itself is still returned), and a redirect that landed off
     // the seed's origin would otherwise smuggle the frontier onto another
     // site — its links resolve against *its* origin, not ours.
-    let forbidden = !crate::crawl::same_origin(boundary, &served)
-        || crate::crawl::meta_directives(&document, crate::crawl::WEB_AGENT).nofollow
-        || x_robots_tag
-            .map(|value| crate::crawl::header_directives(value, crate::crawl::WEB_AGENT).nofollow)
-            .unwrap_or(false);
+    let forbidden = !crate::crawl::same_origin(boundary, &served) || directives.nofollow;
     let followable = if forbidden {
         Vec::new()
     } else {
@@ -330,6 +341,7 @@ fn dissect(
         author,
         published,
         modified,
+        robots,
         links,
         followable,
     }
@@ -395,6 +407,7 @@ async fn fetch_page(
                         author: None,
                         published: None,
                         modified: None,
+                        robots: None,
                         media_type: Some("pdf"),
                         markdown: Some(crate::content::truncate(&text, max_chars)),
                         links: bounds.include_links.then(Vec::new),
@@ -454,6 +467,7 @@ async fn fetch_page(
             author: parts.author,
             published: parts.published,
             modified: parts.modified,
+            robots: parts.robots,
             media_type: None,
             markdown: Some(parts.markdown),
             links: bounds.include_links.then_some(parts.links),
@@ -796,6 +810,7 @@ mod tests {
                     author: None,
                     published: None,
                     modified: None,
+                    robots: None,
                     media_type: None,
                     markdown: Some("hello".into()),
                     links: None,
@@ -813,6 +828,7 @@ mod tests {
                     author: None,
                     published: None,
                     modified: None,
+                    robots: None,
                     media_type: None,
                     markdown: None,
                     links: None,

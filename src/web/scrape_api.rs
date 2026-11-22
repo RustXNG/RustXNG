@@ -140,6 +140,10 @@ pub struct ScrapeResult {
     /// RSS/Atom/JSON-Feed type), resolved against the served URL.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub feeds: Option<Vec<String>>,
+    /// Indexing restrictions the page asks for, merged from
+    /// `<meta name=robots>` and `X-Robots-Tag` (e.g. `"noindex,nofollow"`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub robots: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub markdown: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -175,6 +179,7 @@ impl ScrapeResult {
             published: None,
             modified: None,
             feeds: None,
+            robots: None,
             markdown: None,
             links: None,
             records: None,
@@ -229,6 +234,7 @@ pub(crate) async fn scrape_one(
             published: None,
             modified: None,
             feeds: None,
+            robots: None,
             markdown: None,
             links: None,
             records: None,
@@ -264,6 +270,7 @@ pub(crate) async fn scrape_one(
                     published: None,
                     modified: None,
                     feeds: None,
+                    robots: None,
                     markdown: formats
                         .contains(&Format::Markdown)
                         .then(|| crate::content::truncate(&text, max_chars)),
@@ -279,9 +286,9 @@ pub(crate) async fn scrape_one(
     }
     let crate::fetch::ServedBody::Markup {
         body,
+        x_robots_tag,
         last_modified,
         etag,
-        ..
     } = served
     else {
         unreachable!("non-PDF bodies are markup")
@@ -316,6 +323,17 @@ pub(crate) async fn scrape_one(
             feeds: {
                 let feeds = crate::content::feed_links(&document, base.as_ref());
                 (!feeds.is_empty()).then_some(feeds)
+            },
+            robots: {
+                let mut directives =
+                    crate::crawl::meta_directives(&document, crate::crawl::WEB_AGENT);
+                if let Some(value) = x_robots_tag.as_deref() {
+                    directives.merge(crate::crawl::header_directives(
+                        value,
+                        crate::crawl::WEB_AGENT,
+                    ));
+                }
+                directives.label()
             },
             markdown: None,
             links: None,
@@ -713,6 +731,7 @@ mod tests {
             published: None,
             modified: None,
             feeds: None,
+            robots: None,
             markdown: Some("readable text".into()),
             links: None,
             records: None,

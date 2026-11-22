@@ -24,6 +24,7 @@ const PAGE: &str = concat!(
     "<html><head><title>Fixture</title>",
     r#"<script type="application/ld+json">{"@type":"Article","name":"Fixture Article","author":{"name":"Ada"}}</script>"#,
     r#"<meta name="author" content="Ada Lovelace">"#,
+    r#"<meta name="robots" content="noindex">"#,
     r#"<meta property="article:published_time" content="2024-03-14T09:26:53Z">"#,
     r#"<meta name="dateModified" content="2024-06-01">"#,
     r#"<link rel="alternate" type="application/rss+xml" href="/feed.xml">"#,
@@ -285,6 +286,7 @@ async fn scrape_returns_markdown_links_records_and_a_fingerprint() {
     assert_eq!(json["author"], "Ada Lovelace", "{json}");
     assert_eq!(json["published"], "2024-03-14T09:26:53Z", "{json}");
     assert_eq!(json["modified"], "2024-06-01", "{json}");
+    assert_eq!(json["robots"], "noindex", "{json}");
     assert_eq!(
         json["feeds"],
         serde_json::json!([page_url(address, "/feed.xml")]),

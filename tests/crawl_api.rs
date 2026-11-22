@@ -38,6 +38,7 @@ const PAGES: &[(&str, &str, &str)] = &[
     (
         "/a",
         r#"<meta name="author" content="Ada">
+           <meta name="robots" content="noindex">
            <meta property="article:published_time" content="2024-03-14">
            <meta property="article:modified_time" content="2024-06-01">"#,
         r#"<p>Alpha page.</p>
@@ -378,6 +379,7 @@ async fn crawl_walks_breadth_first_deduplicates_and_reports_links() {
     assert_eq!(alpha["author"], "Ada", "{alpha}");
     assert_eq!(alpha["published"], "2024-03-14", "{alpha}");
     assert_eq!(alpha["modified"], "2024-06-01", "{alpha}");
+    assert_eq!(alpha["robots"], "noindex", "{alpha}");
     assert!(
         alpha["markdown"]
             .as_str()
@@ -418,6 +420,10 @@ async fn depth_bounds_how_far_the_walk_goes() {
     );
     assert!(!urls.iter().any(|url| url.ends_with("/hidden")), "{urls:?}");
     assert!(urls.iter().any(|url| url.ends_with("/deep")), "{urls:?}");
+
+    // A meta-nofollow page still reports the directive it asked for.
+    let door = page_at(&json, "/nofollow-door");
+    assert_eq!(door["robots"], "nofollow", "{door}");
 }
 
 #[tokio::test]
