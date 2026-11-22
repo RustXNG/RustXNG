@@ -22,6 +22,10 @@ use crate::robots::Robots;
 pub const MAX_MAP_URLS: usize = 5_000;
 /// Most sitemaps followed from one seed (index files expand to more).
 pub const MAX_SITEMAPS: usize = 32;
+/// Wall-clock bound for one `/map` call: each fetch is already capped by
+/// `FETCH_TIMEOUT`, but an index chain could otherwise multiply that by
+/// `MAX_SITEMAPS`.
+const MAP_DEADLINE: std::time::Duration = std::time::Duration::from_secs(60);
 /// Most links kept from the seed page when no sitemap exists.
 const MAX_SEED_LINKS: usize = 2_000;
 /// Most records one `/extract` call returns.
@@ -139,9 +143,14 @@ pub async fn map_site(
         Err(error) => errors.push(format!("robots.txt: {error}")),
     }
 
+    let deadline = std::time::Instant::now() + MAP_DEADLINE;
     let mut followed = 0usize;
     while let Some((sitemap, depth, source)) = queue.pop() {
         if followed >= MAX_SITEMAPS || urls.len() >= limit {
+            break;
+        }
+        if std::time::Instant::now() >= deadline {
+            errors.push("map deadline reached: further sitemaps were not read".into());
             break;
         }
         followed += 1;
@@ -191,7 +200,8 @@ pub async fn map_site(
     // Redirects matter: the page's links belong to the address that served
     // it, so they resolve against the final URL — while the map itself
     // still only lists URLs on the requested seed's origin.
-    let seed_body = if include_seed_links && urls.is_empty() {
+    let seed_body = if include_seed_links && urls.is_empty() && std::time::Instant::now() < deadline
+    {
         match body_resolved(reader, seed, &crate::fetch::AcceptLanguage::default()).await {
             Ok(resolved) => Some(resolved),
             Err(error) => {

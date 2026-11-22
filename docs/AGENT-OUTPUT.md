@@ -38,6 +38,12 @@ A budget too small for the required URL and metadata returns an explicit tool er
 lists, code fences, quotes and tables; `links`, `records` and `raw` add the page's same-origin
 URLs, structured records and served markup. `title`, `description`, `canonical` and `language`
 always come along, and `include_fingerprint` adds the full-text fingerprint.
+The result also carries `url` (final served address), `redirects`, `elapsed_ms`, `media_type`,
+`digest`, freshness validators (`last_modified`, `etag`), `author`/`published`/`modified`,
+`feeds`, `robots`, `alternates`, `next`/`prev` pagination and machine-readable `error_kind`.
+`if_modified_since`/`if_none_match` send those validators back for a conditional re-fetch
+(`status` `not_modified` when fresh; they apply only to the first origin). Fetch-level errors
+end the tool answer with `[kind]` for retry decisions.
 Its `max_chars` follows the same 1–20000 range and default as `read_page`.
 `links` and `records` are capped at 200 and 50 entries for the tool answer;
 `truncated` marks the trim.
