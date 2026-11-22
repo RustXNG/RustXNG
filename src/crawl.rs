@@ -151,6 +151,8 @@ pub fn error_kind(message: &str) -> &'static str {
         || message.contains("the redirect left")
     {
         "redirect"
+    } else if message.contains("url is required and must be an absolute") {
+        "validation"
     } else if message.contains("could not be read") || message.contains("body limit") {
         "body"
     } else {

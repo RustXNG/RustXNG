@@ -493,10 +493,12 @@ pub(crate) async fn scrape_one(
                 result.elapsed_ms = started.elapsed().as_millis() as u64;
                 return result;
             }
-            Err(join) => {
+            Err(_join) => {
                 return ScrapeResult::failed(
                     &final_url,
-                    format!("the page could not be processed: {join}"),
+                    // A join error can carry the panic payload — do not let
+                    // internal details leak into the client-visible error.
+                    "the page could not be processed".to_string(),
                     started,
                 );
             }
@@ -647,7 +649,6 @@ pub async fn scrape_batch(
     headers: HeaderMap,
     Json(request): Json<BatchRequest>,
 ) -> Response {
-    let started = Instant::now();
     if request.urls.is_empty() {
         return error(
             StatusCode::BAD_REQUEST,
@@ -715,6 +716,15 @@ pub async fn scrape_batch(
         let conditional = conditional.clone();
         let url = url.trim().to_string();
         pending.push(async move {
+            // The URL check the GET applies runs here too: an invalid entry
+            // is a caller error (`validation`), never a fetch — and so the
+            // semaphore is not spent on it either.
+            if let Err(message) = scrape_url(&Some(url.clone())) {
+                return (
+                    index,
+                    ScrapeResult::failed(&url, message.to_string(), Instant::now()),
+                );
+            }
             // The permit lives inside the held `Result` until the scrape is
             // done; a closed semaphore cannot happen and would only mean the
             // bound is not enforced, never a panic.
@@ -751,12 +761,14 @@ pub async fn scrape_batch(
         .map(|(index, url)| match slots[canonical[index]].clone() {
             Some(result) => result,
             None => ScrapeResult::failed(
-                url,
+                // Report the URL as it was fetched — trimmed — and no
+                // elapsed time: a slot the deadline dropped never ran.
+                url.trim(),
                 format!(
                     "the batch did not finish within {}s",
                     BATCH_DEADLINE.as_secs()
                 ),
-                started,
+                Instant::now(),
             ),
         })
         .collect();

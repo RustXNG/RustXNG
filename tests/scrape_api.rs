@@ -1094,3 +1094,32 @@ async fn post_formats_accept_comma_separated_elements() {
     assert!(page["markdown"].as_str().is_some(), "{page}");
     assert!(page["links"].as_array().is_some(), "{page}");
 }
+
+#[tokio::test]
+async fn batch_entries_validate_each_url_before_fetching() {
+    let (address, _) = start_fixture().await;
+    let app = scrape_app(address);
+    let padded = format!("  {}  ", page_url(address, "/page"));
+    let (status, json) = post_json(
+        &app,
+        "/scrape",
+        serde_json::json!({
+            "urls": ["ftp://example.com/x", padded],
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    // A scheme error is the caller's mistake — `validation`, not `ssrf` —
+    // and no fetch is spent on it.
+    let bad = &json["results"][0];
+    assert_eq!(bad["status"].as_str(), Some("error"), "{bad}");
+    assert_eq!(bad["error_kind"].as_str(), Some("validation"), "{bad}");
+    let good = &json["results"][1];
+    assert_eq!(good["status"].as_str(), Some("ok"), "{good}");
+    // The echoed URL is the trimmed one the fetch used.
+    assert_eq!(
+        good["url"].as_str(),
+        Some(page_url(address, "/page").as_str()),
+        "{good}"
+    );
+}

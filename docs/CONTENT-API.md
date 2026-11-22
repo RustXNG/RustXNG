@@ -182,7 +182,8 @@ curl --fail --get 'http://127.0.0.1:29483/crawl' \
 失敗したページは `status: "error"` として理由を持ち、クロール全体は止まらない。
 シード自体が読めないときだけ 502。
 `error` には機械可読な `error_kind` が付く（`robots`/`ssrf`/`timeout`/`upstream`/
-`redirect`/`body`/`fetch`）— メッセージを解析せずに再試行可否を判断できる。
+`redirect`/`body`/`fetch`、バッチ内の不正 URL は `validation`）—
+メッセージを解析せずに再試行可否を判断できる。
 HTTP エンベロープも同じ形: 400 バリデーション失敗は `error_kind: "validation"`、
 502 上流失敗はページエラーと同じ分類。MCP `scrape_page` のエラー文字列には
 `[kind]` として載る。
