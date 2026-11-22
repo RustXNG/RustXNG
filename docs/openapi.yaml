@@ -167,6 +167,10 @@ components:
           enum: [ok, error]
         error: { type: string }
         title: { type: string, description: "<title> または og:title" }
+        media_type:
+          type: string
+          enum: [pdf]
+          description: 配信ボディが文書（PDF）だったときのみ。title/links が空なのは形式由来。
         markdown: { type: string, description: 構造を保持した Markdown }
         links:
           type: array

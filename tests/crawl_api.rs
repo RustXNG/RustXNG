@@ -54,6 +54,14 @@ const PAGES: &[(&str, &str, &str)] = &[
         r#"<p>Door page.</p><a href="/hidden">hidden</a>"#,
     ),
     ("/hidden", "", "<p>Hidden page.</p>"),
+    (
+        "/files",
+        "",
+        r#"<p>Files page.</p>
+           <a href="/doc.pdf">doc</a>
+           <a href="/corrupt.pdf">corrupt</a>
+           <a href="/paper">paper redirect</a>"#,
+    ),
 ];
 
 /// The robots.txt every fixture site serves: `/private/` stays out.
@@ -84,6 +92,21 @@ async fn fixture() -> (Router, String) {
                 include_bytes!("fixtures/japanese.pdf").as_slice(),
             )
         }),
+    );
+    // A body that passes the %PDF- sniff but that pdftotext cannot read,
+    // and a same-origin redirect that lands on the readable document.
+    upstream = upstream.route(
+        "/corrupt.pdf",
+        axum_get(|| async {
+            (
+                [(header::CONTENT_TYPE, "application/pdf")],
+                "%PDF-1.4\n%%corrupt\n".as_bytes(),
+            )
+        }),
+    );
+    upstream = upstream.route(
+        "/paper",
+        axum_get(|| async { (StatusCode::FOUND, [(header::LOCATION, "/doc.pdf")]) }),
     );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address: SocketAddr = listener.local_addr().unwrap();
@@ -166,10 +189,79 @@ async fn a_pdf_leaf_returns_extracted_text_and_no_links() {
     assert_eq!(status, StatusCode::OK, "{json}");
     let page = page_at(&json, "/doc.pdf");
     assert_eq!(page["status"], "ok", "{json}");
+    assert_eq!(page["media_type"], "pdf", "{json}");
     assert!(!page["markdown"].as_str().unwrap().is_empty(), "{json}");
     assert_eq!(page["links"], serde_json::json!([]), "{json}");
     assert_eq!(page["fingerprint"].as_str().unwrap().len(), 16);
     assert_eq!(json["errors"], serde_json::json!([]), "{json}");
+}
+
+#[tokio::test]
+async fn a_corrupt_pdf_is_an_error_entry_and_the_crawl_continues() {
+    let (app, base) = fixture().await;
+    let (status, json) = get(&app, &crawl_uri(&format!("{base}/files"), "&depth=1")).await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    let corrupt = page_at(&json, "/corrupt.pdf");
+    assert_eq!(corrupt["status"], "error", "{json}");
+    assert!(!corrupt["error"].as_str().unwrap().is_empty(), "{json}");
+    // The good document on the same level is still read.
+    assert_eq!(page_at(&json, "/doc.pdf")["status"], "ok", "{json}");
+    assert!(
+        json["errors"].as_str().is_none() || json["errors"].as_array().unwrap().is_empty(),
+        "{json}"
+    );
+}
+
+#[tokio::test]
+async fn a_pdf_leaf_is_truncated_by_max_chars() {
+    let (app, base) = fixture().await;
+    let (status, json) = get(&app, &crawl_uri(&format!("{base}/doc.pdf"), "&max_chars=5")).await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    let page = page_at(&json, "/doc.pdf");
+    assert_eq!(page["truncated"], true, "{json}");
+    assert!(
+        page["markdown"].as_str().unwrap().chars().count() <= 8,
+        "{json}"
+    );
+    // The fingerprint still hashes the whole extracted text.
+    assert_eq!(page["fingerprint"].as_str().unwrap().len(), 16, "{json}");
+}
+
+#[tokio::test]
+async fn excluded_paths_keep_discovered_pdfs_out() {
+    let (app, base) = fixture().await;
+    let (status, json) = get(
+        &app,
+        &crawl_uri(
+            &format!("{base}/files"),
+            "&depth=1&exclude_paths=%5C.pdf%24",
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    // The direct .pdf links are never fetched; the /paper redirect still
+    // lands on an excluded path and is caught by the served-URL recheck.
+    let urls = page_urls(&json);
+    assert_eq!(urls.len(), 2, "{json}");
+    assert!(urls.iter().all(|url| !url.ends_with(".pdf")), "{json}");
+    let paper = page_at(&json, "/paper");
+    assert_eq!(paper["status"], "error", "{json}");
+    assert!(
+        paper["error"].as_str().unwrap().contains("permitted paths"),
+        "{json}"
+    );
+}
+
+#[tokio::test]
+async fn a_same_origin_redirect_to_a_pdf_keeps_the_final_url() {
+    let (app, base) = fixture().await;
+    let (status, json) = get(&app, &crawl_uri(&format!("{base}/paper"), "")).await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    let page = page_at(&json, "/doc.pdf");
+    assert_eq!(page["status"], "ok", "{json}");
+    assert_eq!(page["media_type"], "pdf", "{json}");
+    // The requested URL is replaced by the served one, never duplicated.
+    assert_eq!(page_urls(&json).len(), 1, "{json}");
 }
 
 #[tokio::test]

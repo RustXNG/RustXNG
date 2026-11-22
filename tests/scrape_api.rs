@@ -70,6 +70,15 @@ async fn start_fixture() -> (SocketAddr, Arc<AtomicUsize>) {
                     include_bytes!("fixtures/japanese.pdf").as_slice(),
                 )
             }),
+        )
+        .route(
+            "/corrupt.pdf",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "application/pdf")],
+                    "%PDF-1.4\n%%corrupt\n".as_bytes(),
+                )
+            }),
         );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -316,6 +325,28 @@ async fn scrape_extracts_text_from_a_pdf() {
     assert_eq!(json["links"], serde_json::json!([]), "{json}");
     assert_eq!(json["fingerprint"].as_str().unwrap().len(), 16);
     assert!(json.get("title").is_none(), "{json}");
+    assert_eq!(json["media_type"], "pdf", "{json}");
+}
+
+#[tokio::test]
+async fn a_corrupt_pdf_is_a_bad_gateway_alone_and_an_error_in_a_batch() {
+    let (address, _) = start_fixture().await;
+    let app = scrape_app(address);
+    let bad = page_url(address, "/corrupt.pdf");
+    let (status, json) = get_uri(&app, &format!("/scrape?url={}", encoded(&bad))).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "{json}");
+
+    let (status, json) = post_json(
+        &app,
+        "/scrape",
+        serde_json::json!({"urls": [&bad, page_url(address, "/page")]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    let results = json["results"].as_array().unwrap();
+    assert_eq!(results[0]["status"], "error", "{json}");
+    assert!(!results[0]["error"].as_str().unwrap().is_empty(), "{json}");
+    assert_eq!(results[1]["status"], "ok", "{json}");
 }
 
 #[tokio::test]

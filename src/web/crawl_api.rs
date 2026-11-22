@@ -90,6 +90,11 @@ pub struct CrawledPage {
     /// `<title>` or `og:title` of the served page.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// `pdf` when the served body was a document rather than markup — like
+    /// `/scrape`, so a caller can tell an empty `title`/`links` is the
+    /// format's nature, not a failure.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub media_type: Option<&'static str>,
     /// The readable text, capped at `max_chars`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub markdown: Option<String>,
@@ -149,6 +154,7 @@ impl PageOutcome {
                 status: "error",
                 error: Some(reason.to_string()),
                 title: None,
+                media_type: None,
                 markdown: None,
                 links: None,
                 fingerprint: None,
@@ -330,6 +336,7 @@ async fn fetch_page(
                         status: "ok",
                         error: None,
                         title: None,
+                        media_type: Some("pdf"),
                         markdown: Some(crate::content::truncate(&text, max_chars)),
                         links: bounds.include_links.then(Vec::new),
                         fingerprint: Some(format!(
@@ -375,6 +382,7 @@ async fn fetch_page(
             status: "ok",
             error: None,
             title: parts.title,
+            media_type: None,
             markdown: Some(parts.markdown),
             links: bounds.include_links.then_some(parts.links),
             fingerprint: Some(parts.fingerprint),
@@ -666,6 +674,7 @@ mod tests {
                     status: "ok",
                     error: None,
                     title: Some("Root".into()),
+                    media_type: None,
                     markdown: Some("hello".into()),
                     links: None,
                     fingerprint: Some("000000000000002a".into()),
@@ -677,6 +686,7 @@ mod tests {
                     status: "error",
                     error: Some("robots".into()),
                     title: None,
+                    media_type: None,
                     markdown: None,
                     links: None,
                     fingerprint: None,
