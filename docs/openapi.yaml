@@ -136,6 +136,7 @@ components:
           type: string
           enum: [pdf]
           description: "pdf のときのみ返る。markup 由来のフィールドが空なのは失敗ではなく性質上のもの"
+        last_modified: { type: string, description: "最終レスポンスの Last-Modified（サーバが送ったときのみ）" }
         markdown: { type: string, description: 構造を保持した Markdown（見出し・リンク・リスト・コードフェンス・引用・表）。PDF では抽出テキスト }
         links:
           type: array
@@ -171,6 +172,7 @@ components:
           type: string
           enum: [pdf]
           description: 配信ボディが文書（PDF）だったときのみ。title/links が空なのは形式由来。
+        last_modified: { type: string, description: "最終レスポンスの Last-Modified（サーバが送ったときのみ）" }
         markdown: { type: string, description: 構造を保持した Markdown }
         links:
           type: array

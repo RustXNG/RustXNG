@@ -120,6 +120,9 @@ pub struct ScrapeResult {
     /// metadata/links fields are then empty by nature, not by failure.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub media_type: Option<&'static str>,
+    /// `Last-Modified` of the final response, when the server sent one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_modified: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub markdown: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -149,6 +152,7 @@ impl ScrapeResult {
             canonical: None,
             language: None,
             media_type: None,
+            last_modified: None,
             markdown: None,
             links: None,
             records: None,
@@ -179,7 +183,11 @@ pub(crate) async fn scrape_one(
         Ok(served) => served,
         Err(message) => return ScrapeResult::failed(url, message, started),
     };
-    if let crate::fetch::ServedBody::Pdf { bytes } = served {
+    if let crate::fetch::ServedBody::Pdf {
+        bytes,
+        last_modified,
+    } = served
+    {
         // A PDF has no markup to parse: the `markdown` field carries the
         // extracted text, and formats that need markup stay absent.
         return match crate::fetch::pdf::extract(bytes, usize::MAX).await {
@@ -196,6 +204,7 @@ pub(crate) async fn scrape_one(
                     canonical: None,
                     language: None,
                     media_type: Some("pdf"),
+                    last_modified,
                     markdown: formats
                         .contains(&Format::Markdown)
                         .then(|| crate::content::truncate(&text, max_chars)),
@@ -209,7 +218,12 @@ pub(crate) async fn scrape_one(
             Err(message) => ScrapeResult::failed(&final_url, message, started),
         };
     }
-    let crate::fetch::ServedBody::Markup { body, .. } = served else {
+    let crate::fetch::ServedBody::Markup {
+        body,
+        last_modified,
+        ..
+    } = served
+    else {
         unreachable!("non-PDF bodies are markup")
     };
     let owned_url = final_url;
@@ -234,6 +248,7 @@ pub(crate) async fn scrape_one(
             canonical: crate::content::canonical_url(&document, base.as_ref()),
             language: crate::content::page_language(&document),
             media_type: None,
+            last_modified,
             markdown: None,
             links: None,
             records: None,
@@ -597,6 +612,7 @@ mod tests {
             canonical: None,
             language: None,
             media_type: None,
+            last_modified: None,
             markdown: Some("readable text".into()),
             links: None,
             records: None,

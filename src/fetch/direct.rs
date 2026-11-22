@@ -405,10 +405,13 @@ enum PageBody {
         /// `X-Robots-Tag` response header values, joined; a crawler must see
         /// them to honour a `nofollow` the markup never mentions.
         x_robots_tag: Option<String>,
+        /// `Last-Modified` of the final response, for freshness callers.
+        last_modified: Option<String>,
     },
     Pdf {
         bytes: Vec<u8>,
         url: reqwest::Url,
+        last_modified: Option<String>,
     },
 }
 
@@ -418,9 +421,11 @@ pub enum ServedBody {
     Markup {
         body: String,
         x_robots_tag: Option<String>,
+        last_modified: Option<String>,
     },
     Pdf {
         bytes: Vec<u8>,
+        last_modified: Option<String>,
     },
 }
 
@@ -730,6 +735,7 @@ impl PageReader {
                     content,
                     url: final_url,
                     x_robots_tag,
+                    last_modified,
                     ..
                 },
                 _,
@@ -737,10 +743,24 @@ impl PageReader {
                 ServedBody::Markup {
                     body: content,
                     x_robots_tag,
+                    last_modified,
                 },
                 final_url.to_string(),
             )),
-            (PageBody::Pdf { bytes, url }, _) => Ok((ServedBody::Pdf { bytes }, url.to_string())),
+            (
+                PageBody::Pdf {
+                    bytes,
+                    url,
+                    last_modified,
+                },
+                _,
+            ) => Ok((
+                ServedBody::Pdf {
+                    bytes,
+                    last_modified,
+                },
+                url.to_string(),
+            )),
         }
     }
 
@@ -964,6 +984,10 @@ impl PageReader {
                 .collect();
             (!values.is_empty()).then(|| values.join(", "))
         };
+        let last_modified = response
+            .headers()
+            .get(reqwest::header::LAST_MODIFIED)
+            .and_then(|value| value.to_str().ok().map(str::to_string));
         // Read at most the configured decoded bytes, whatever Content-Length says.
         let max_bytes = self.max_body_bytes;
         let mut body = Vec::new();
@@ -985,6 +1009,7 @@ impl PageReader {
             Ok(PageBody::Pdf {
                 bytes: body,
                 url: response.url().clone(),
+                last_modified,
             })
         } else if is_pdf {
             Err("the response is not a PDF document".into())
@@ -994,6 +1019,7 @@ impl PageReader {
                 content: decode_text(&body, &content_type),
                 html_media_type,
                 x_robots_tag,
+                last_modified,
             })
         } else {
             Err(format!("not a text page ({content_type})"))

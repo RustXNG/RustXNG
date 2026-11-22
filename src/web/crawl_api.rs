@@ -95,6 +95,9 @@ pub struct CrawledPage {
     /// `<title>` or `og:title` of the served page.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// `Last-Modified` of the final response, when the server sent one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_modified: Option<String>,
     /// `pdf` when the served body was a document rather than markup — like
     /// `/scrape`, so a caller can tell an empty `title`/`links` is the
     /// format's nature, not a failure.
@@ -163,6 +166,7 @@ impl PageOutcome {
                 status: "error",
                 error: Some(reason.to_string()),
                 title: None,
+                last_modified: None,
                 media_type: None,
                 markdown: None,
                 links: None,
@@ -335,7 +339,11 @@ async fn fetch_page(
     let boundary = boundary.clone();
     let page_url = final_url.clone();
     let max_chars = bounds.max_chars;
-    if let crate::fetch::ServedBody::Pdf { bytes } = served_body {
+    if let crate::fetch::ServedBody::Pdf {
+        bytes,
+        last_modified,
+    } = served_body
+    {
         // A PDF is a leaf: its text fills `markdown` and it has no links to
         // expand, so it never widens the frontier.
         return match crate::fetch::pdf::extract(bytes, usize::MAX).await {
@@ -348,6 +356,7 @@ async fn fetch_page(
                         status: "ok",
                         error: None,
                         title: None,
+                        last_modified,
                         media_type: Some("pdf"),
                         markdown: Some(crate::content::truncate(&text, max_chars)),
                         links: bounds.include_links.then(Vec::new),
@@ -364,7 +373,9 @@ async fn fetch_page(
         };
     }
     let crate::fetch::ServedBody::Markup {
-        body, x_robots_tag, ..
+        body,
+        x_robots_tag,
+        last_modified,
     } = served_body
     else {
         unreachable!("non-PDF bodies are markup")
@@ -394,6 +405,7 @@ async fn fetch_page(
             status: "ok",
             error: None,
             title: parts.title,
+            last_modified,
             media_type: None,
             markdown: Some(parts.markdown),
             links: bounds.include_links.then_some(parts.links),
@@ -731,6 +743,7 @@ mod tests {
                     status: "ok",
                     error: None,
                     title: Some("Root".into()),
+                    last_modified: None,
                     media_type: None,
                     markdown: Some("hello".into()),
                     links: None,
@@ -743,6 +756,7 @@ mod tests {
                     status: "error",
                     error: Some("robots".into()),
                     title: None,
+                    last_modified: None,
                     media_type: None,
                     markdown: None,
                     links: None,

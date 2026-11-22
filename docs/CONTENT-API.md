@@ -97,7 +97,8 @@ records・raw は空）。抽出には `pdftotext`（Poppler）が必要。
 
 メタデータは常に返す: `title`（`<title>` または `og:title`）、`description`
 （`meta[name=description]` または `og:description`）、`canonical`（`rel=canonical`
-を配信 URL で解決）、`language`（`<html lang>`）。
+を配信 URL で解決）、`language`（`<html lang>`）。サーバが `Last-Modified` を
+送っていた場合は `last_modified` にその値が入る（鮮度判断用）。
 
 `max_chars` は `read_page` と同じ範囲（既定 4000、上限 20000）。`markdown`/`raw` が
 それで切られたとき `truncated: true`。`url` は最終配信 URL（リダイレクト後）で、
