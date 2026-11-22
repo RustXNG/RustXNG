@@ -68,6 +68,14 @@ const PAGES: &[(&str, &str, &str)] = &[
     // Declared in the sitemap but linked from nowhere — a pure link walk
     // cannot reach it.
     ("/orphan", "", "<p>Orphan page.</p>"),
+    // A thin redirector: nothing links here either, its frontier is the
+    // refresh target alone.
+    (
+        "/refresher",
+        r#"<meta http-equiv="refresh" content="0;url=/refreshed">"#,
+        "<p>stub</p>",
+    ),
+    ("/refreshed", "", "<p>Landed page.</p>"),
 ];
 
 /// Serve the fixture site and return the `/crawl` app plus the base URL the
@@ -424,6 +432,20 @@ async fn depth_bounds_how_far_the_walk_goes() {
     // A meta-nofollow page still reports the directive it asked for.
     let door = page_at(&json, "/nofollow-door");
     assert_eq!(door["robots"], "nofollow", "{door}");
+}
+
+#[tokio::test]
+async fn a_meta_refresh_page_extends_the_frontier_to_its_target() {
+    let (app, base) = fixture().await;
+    // Seeded at the stub, the walk must still reach /refreshed — a refresh
+    // page is not a dead end.
+    let (status, json) = get(&app, &crawl_uri(&format!("{base}/refresher"), "&depth=1")).await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    let urls = page_urls(&json);
+    assert!(
+        urls.iter().any(|url| url.ends_with("/refreshed")),
+        "{urls:?}"
+    );
 }
 
 #[tokio::test]

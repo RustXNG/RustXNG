@@ -357,8 +357,14 @@ fn dissect(
     // the seed's origin would otherwise smuggle the frontier onto another
     // site — its links resolve against *its* origin, not ours.
     let forbidden = !crate::crawl::same_origin(boundary, &served) || directives.nofollow;
+    // A `<meta http-equiv=refresh>` page is a thin redirector: its only
+    // meaningful frontier is the target, which the walk re-checks for
+    // origin and paths at admission like any discovered link.
+    let refresh = crate::content::meta_refresh_target(&document, Some(&base));
     let followable = if forbidden {
         Vec::new()
+    } else if let Some(target) = refresh {
+        vec![target]
     } else {
         crate::crawl::crawlable_links_limited(&document, &base, crate::crawl::MAX_PAGE_LINKS)
     };

@@ -159,6 +159,8 @@ curl --fail --get 'http://127.0.0.1:29483/crawl' \
 
 全体 90 秒の期限があり、達したときは集めた分を `truncated: true` で返す。
 `meta[nofollow]`・`X-Robots-Tag: nofollow` のページはリンクを展開しない（ページ自体は返す）。
+`<meta http-equiv=refresh>` のページは薄いリダイレクタとして扱い、追従先だけが
+フロンティアに載る（origin・path フィルタは発見リンクと同じく admission で検査）。
 `rel="nofollow|ugc|sponsored"` のリンクは辿らない。robots.txt の `Crawl-delay` を指定した
 サイトには逐次・宣言間隔で取得する。`429`/`503` が `Retry-After` を返したときは
 1 回だけ待って再取得する（上限あり。全取得経路で共通）。
