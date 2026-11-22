@@ -195,7 +195,16 @@ async fn format_extractor_errors(
         .map(|bytes| String::from_utf8_lossy(&bytes).trim().to_string())
         .filter(|text| !text.is_empty())
         .unwrap_or_else(|| format!("request rejected with {status}"));
-    (status, axum::Json(serde_json::json!({ "error": message }))).into_response()
+    // These rejections are always the caller's malformed input — the same
+    // envelope shape the handler-level errors answer.
+    (
+        status,
+        axum::Json(serde_json::json!({
+            "error": message,
+            "error_kind": "validation",
+        })),
+    )
+        .into_response()
 }
 
 /// Render a template, turning errors into a 500 response.

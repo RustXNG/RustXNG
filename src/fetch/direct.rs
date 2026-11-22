@@ -1180,7 +1180,10 @@ impl PageReader {
                 || media_type == "application/octet-stream");
         let is_pdf = media_type == "application/pdf";
         if !(is_text || is_markup || is_pdf || media_type == "application/octet-stream") {
-            return Err(format!("not a text page ({content_type})"));
+            // The header is upstream-controlled: keep the diagnostic but
+            // bound it like the other echoed strings.
+            let shown: String = content_type.trim().chars().take(80).collect();
+            return Err(format!("not a text page ({shown})"));
         }
         let html_media_type = match media_type {
             "text/html" => Some("text/html"),
@@ -1256,7 +1259,8 @@ impl PageReader {
                 redirects,
             ))
         } else {
-            Err(format!("not a text page ({content_type})"))
+            let shown: String = content_type.trim().chars().take(80).collect();
+            Err(format!("not a text page ({shown})"))
         }
     }
 
