@@ -15,6 +15,11 @@ use super::AppState;
 use super::limiter::ClientAddr;
 use crate::extract::{MAX_MAP_URLS, MAX_RECORDS};
 
+/// `/map` and `/extract` requests in flight: heavier than a search — a
+/// map can issue dozens of sitemap fetches — so they carry their own
+/// budget on top of the shared per-fetch permits, like `/crawl`'s.
+static EXTRACT_REQUESTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+
 /// Query parameters of `/map`.
 #[derive(Debug, Deserialize)]
 pub struct MapParams {
@@ -93,6 +98,9 @@ pub async fn map(
         return response;
     }
     let limit = params.limit.unwrap_or(MAX_MAP_URLS).clamp(1, MAX_MAP_URLS);
+    let Ok(_permit) = EXTRACT_REQUESTS.acquire().await else {
+        return error(StatusCode::SERVICE_UNAVAILABLE, "the server is too busy");
+    };
     match crate::extract::map_site(&state.searcher.page_reader, &url, limit, true).await {
         Ok(report) => Json(report).into_response(),
         Err(message) => error(StatusCode::BAD_GATEWAY, &message),
@@ -123,6 +131,9 @@ pub async fn extract(
     ) {
         Ok(language) => language,
         Err(message) => return error(StatusCode::BAD_REQUEST, &message),
+    };
+    let Ok(_permit) = EXTRACT_REQUESTS.acquire().await else {
+        return error(StatusCode::SERVICE_UNAVAILABLE, "the server is too busy");
     };
     match crate::extract::extract(&state.searcher.page_reader, &url, limit, &language).await {
         Ok(report) => Json(report).into_response(),
