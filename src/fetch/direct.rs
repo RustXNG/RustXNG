@@ -655,40 +655,33 @@ impl PageReader {
     /// bodies and external page providers are refused: neither carries the
     /// markup these callers parse.
     pub async fn raw(&self, url: &str) -> Result<String, String> {
-        self.raw_resolved(url).await.map(|(body, _final_url)| body)
+        self.raw_resolved(url, &AcceptLanguage::default())
+            .await
+            .map(|(body, _final_url)| body)
     }
 
     /// Like [`raw`](Self::raw), but also reports the address the page was
     /// finally served from. Redirects are followed hop by hop, so markup
     /// fetched through one resolves `<a href>` relative to the *final* URL —
     /// callers that read links or label the answer must use it rather than
-    /// the requested URL.
-    pub async fn raw_resolved(&self, url: &str) -> Result<(String, String), String> {
-        self.raw_resolved_with_origin(url, None)
-            .await
-            .map(|(body, final_url, _)| (body, final_url))
-    }
-
-    /// A raw read whose redirects must stay within `origin`. Used by /crawl:
-    /// validating only the final URL would already have fetched a foreign page.
-    ///
-    /// Returns the body, the URL it was served from and any `X-Robots-Tag`
-    /// directives — a `nofollow` there must stop link expansion even though
-    /// the page itself is still returned.
-    pub async fn raw_resolved_same_origin(
+    /// the requested URL. `language` sets the Accept-Language preference.
+    pub async fn raw_resolved(
         &self,
         url: &str,
-        origin: &reqwest::Url,
-    ) -> Result<(String, String, Option<String>), String> {
-        self.raw_resolved_with_origin(url, Some(origin)).await
+        language: &AcceptLanguage,
+    ) -> Result<(String, String), String> {
+        self.raw_resolved_with_origin(url, None, language)
+            .await
+            .map(|(body, final_url, _)| (body, final_url))
     }
 
     async fn raw_resolved_with_origin(
         &self,
         url: &str,
         origin: Option<&reqwest::Url>,
+        language: &AcceptLanguage,
     ) -> Result<(String, String, Option<String>), String> {
-        match self.fetch_served(url, origin).await? {
+        match self.fetch_served(url, origin, language).await? {
             (
                 PageBody::Text {
                     content,
@@ -705,8 +698,12 @@ impl PageReader {
     /// The served body of a page for `/scrape`: markup to parse, or PDF
     /// bytes to extract — with the address it was finally served from.
     /// The same reachability checks as [`Self::raw`] apply.
-    pub async fn served_resolved(&self, url: &str) -> Result<(ServedBody, String), String> {
-        self.served_resolved_with_origin(url, None).await
+    pub async fn served_resolved(
+        &self,
+        url: &str,
+        language: &AcceptLanguage,
+    ) -> Result<(ServedBody, String), String> {
+        self.served_resolved_with_origin(url, None, language).await
     }
 
     /// Like [`served_resolved`](Self::served_resolved) but every redirect
@@ -715,16 +712,19 @@ impl PageReader {
         &self,
         url: &str,
         origin: &reqwest::Url,
+        language: &AcceptLanguage,
     ) -> Result<(ServedBody, String), String> {
-        self.served_resolved_with_origin(url, Some(origin)).await
+        self.served_resolved_with_origin(url, Some(origin), language)
+            .await
     }
 
     async fn served_resolved_with_origin(
         &self,
         url: &str,
         origin: Option<&reqwest::Url>,
+        language: &AcceptLanguage,
     ) -> Result<(ServedBody, String), String> {
-        match self.fetch_served(url, origin).await? {
+        match self.fetch_served(url, origin, language).await? {
             (
                 PageBody::Text {
                     content,
@@ -748,6 +748,7 @@ impl PageReader {
         &self,
         url: &str,
         origin: Option<&reqwest::Url>,
+        language: &AcceptLanguage,
     ) -> Result<(PageBody, String), String> {
         if self.source.is_some() {
             return Err("raw reads require the direct page fetch provider".into());
@@ -764,12 +765,9 @@ impl PageReader {
             .acquire()
             .await
             .map_err(|error| error.to_string())?;
-        let body = tokio::time::timeout(
-            FETCH_TIMEOUT,
-            self.fetch(parsed, &AcceptLanguage::default(), true, origin),
-        )
-        .await
-        .map_err(|_| "the page took too long to load".to_string())??;
+        let body = tokio::time::timeout(FETCH_TIMEOUT, self.fetch(parsed, language, true, origin))
+            .await
+            .map_err(|_| "the page took too long to load".to_string())??;
         let final_url = match &body {
             PageBody::Text { url, .. } | PageBody::Pdf { url, .. } => url.to_string(),
         };

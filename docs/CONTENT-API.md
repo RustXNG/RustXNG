@@ -99,7 +99,8 @@ records・raw は空）。抽出には `pdftotext`（Poppler）が必要。
 それで切られたとき `truncated: true`。`url` は最終配信 URL（リダイレクト後）で、
 `links` もそれを基準に解決される。`fingerprint` は可読本文全体のハッシュなので
 `max_chars` とは無関係に安定し、`/crawl` の同名フィールドと比較できる。
-未知の形式名・`url` の欠落や不正は 400、取得失敗は 502。
+`accept_language` で上流取得の言語優先順位を指定できる（`read_page` と同じ構文）。
+未知の形式名・`url` の欠落や不正・`accept_language` の不正は 400、取得失敗は 502。
 
 `POST /scrape` は JSON ボディで最大 16 URL を一括取得する:
 
@@ -131,6 +132,7 @@ curl --fail --get 'http://127.0.0.1:29483/crawl' \
   （各 8 件まで。exclude が優先。リダイレクトでフィルタ外の path に着いた場合はそのページが
   error になる。カンマを含む量指定子 `{m,n}` は書けない）
 - `max_chars`: ページごとの文字数上限（既定 4000、最大 20000。切ったページは `truncated: true`）
+- `accept_language`: 全ページ取得の言語優先順位（`read_page` と同じ構文）
 
 全体 90 秒の期限があり、達したときは集めた分を `truncated: true` で返す。
 `meta[nofollow]`・`X-Robots-Tag: nofollow` のページはリンクを展開しない（ページ自体は返す）。

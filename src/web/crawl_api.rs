@@ -75,6 +75,8 @@ pub struct CrawlParams {
     /// Comma-separated regexes barring a candidate's path; they win over
     /// `include_paths`.
     pub exclude_paths: Option<String>,
+    /// Explicit Accept-Language preference for every page fetch.
+    pub accept_language: Option<String>,
 }
 
 /// One visited page of a `/crawl` answer.
@@ -134,6 +136,7 @@ struct CrawlBounds {
     include_links: bool,
     include: Vec<regex::Regex>,
     exclude: Vec<regex::Regex>,
+    language: crate::fetch::AcceptLanguage,
 }
 
 /// One page's outcome: the serialisable entry plus the links the page
@@ -308,7 +311,10 @@ async fn fetch_page(
     let Ok(_permit) = CRAWL_FETCHES.acquire().await else {
         return PageOutcome::error(url, depth, "the crawl scheduler is shut down");
     };
-    let (served_body, final_url) = match reader.served_resolved_same_origin(url, boundary).await {
+    let (served_body, final_url) = match reader
+        .served_resolved_same_origin(url, boundary, &bounds.language)
+        .await
+    {
         Ok(parts) => parts,
         Err(reason) => return PageOutcome::error(url, depth, &reason),
     };
@@ -592,6 +598,12 @@ pub async fn crawl(
         Ok(patterns) => patterns,
         Err(message) => return error(StatusCode::BAD_REQUEST, &message),
     };
+    let language = match crate::fetch::AcceptLanguage::parse(
+        params.accept_language.as_deref().unwrap_or_default(),
+    ) {
+        Ok(language) => language,
+        Err(message) => return error(StatusCode::BAD_REQUEST, &message),
+    };
     let bounds = CrawlBounds {
         limit: params
             .limit
@@ -605,6 +617,7 @@ pub async fn crawl(
         include_links: flag_enabled(&params.include_links),
         include,
         exclude,
+        language,
     };
     match crawl_site(&state.searcher.page_reader, &seed, &bounds).await {
         Ok(report) => Json(report).into_response(),
@@ -655,6 +668,7 @@ mod tests {
             include_links: false,
             include: path_patterns(Some("^/docs"), "include_paths").unwrap(),
             exclude: path_patterns(Some("private"), "exclude_paths").unwrap(),
+            language: crate::fetch::AcceptLanguage::default(),
         };
         assert!(admitted("https://example.com/docs/a", &bounds));
         assert!(admitted("https://example.com/docs/a?page=2", &bounds));
@@ -667,6 +681,7 @@ mod tests {
             include_links: false,
             include: Vec::new(),
             exclude: Vec::new(),
+            language: crate::fetch::AcceptLanguage::default(),
         };
         assert!(admitted("https://example.com/anything", &open));
     }

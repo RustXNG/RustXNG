@@ -168,13 +168,14 @@ pub(crate) async fn scrape_one(
     formats: &[Format],
     max_chars: usize,
     include_fingerprint: bool,
+    language: &crate::fetch::AcceptLanguage,
 ) -> ScrapeResult {
     let started = Instant::now();
     // The answer is labelled with the URL the page was finally served from
     // and its links resolve against it — redirects would otherwise
     // misattribute content to the requested address and mis-resolve every
     // relative href.
-    let (served, final_url) = match reader.served_resolved(url).await {
+    let (served, final_url) = match reader.served_resolved(url, language).await {
         Ok(served) => served,
         Err(message) => return ScrapeResult::failed(url, message, started),
     };
@@ -324,6 +325,8 @@ pub struct ScrapeParams {
     pub max_chars: Option<usize>,
     /// Flag: present and not an explicit off value enables `fingerprint`.
     pub include_fingerprint: Option<String>,
+    /// Explicit Accept-Language preference for the upstream fetch.
+    pub accept_language: Option<String>,
 }
 
 /// `GET /scrape`: one page as agent-ready output.
@@ -348,6 +351,12 @@ pub async fn scrape(
         Ok(formats) => formats,
         Err(message) => return error(StatusCode::BAD_REQUEST, &message),
     };
+    let language = match crate::fetch::AcceptLanguage::parse(
+        params.accept_language.as_deref().unwrap_or_default(),
+    ) {
+        Ok(language) => language,
+        Err(message) => return error(StatusCode::BAD_REQUEST, &message),
+    };
     let max_chars = params
         .max_chars
         .unwrap_or(DEFAULT_CHARS)
@@ -358,6 +367,7 @@ pub async fn scrape(
         &formats,
         max_chars,
         flag_enabled(&params.include_fingerprint),
+        &language,
     )
     .await;
     if result.status == "ok" {
@@ -389,6 +399,9 @@ pub struct BatchRequest {
     /// Include the content fingerprint of each page.
     #[serde(default)]
     pub include_fingerprint: bool,
+    /// Explicit Accept-Language preference for every fetch in the batch.
+    #[serde(default)]
+    pub accept_language: String,
 }
 
 /// The `POST /scrape` answer: one entry per requested URL, in request order.
@@ -441,6 +454,10 @@ pub async fn scrape_batch(
         .unwrap_or(DEFAULT_CHARS)
         .clamp(1, MAX_CHARS);
     let include_fingerprint = request.include_fingerprint;
+    let language = match crate::fetch::AcceptLanguage::parse(&request.accept_language) {
+        Ok(language) => language,
+        Err(message) => return error(StatusCode::BAD_REQUEST, &message),
+    };
     // One fetch per distinct URL: `canonical` maps each slot to the index
     // of the URL's first occurrence, so a repeated entry shares the fetch.
     let mut first_of: std::collections::HashMap<String, usize> =
@@ -460,13 +477,22 @@ pub async fn scrape_batch(
         let reader = state.searcher.page_reader.clone();
         let semaphore = semaphore.clone();
         let formats = formats.clone();
+        let language = language.clone();
         let url = url.trim().to_string();
         pending.push(async move {
             // The permit lives inside the held `Result` until the scrape is
             // done; a closed semaphore cannot happen and would only mean the
             // bound is not enforced, never a panic.
             let permit = semaphore.acquire_owned().await;
-            let result = scrape_one(&reader, &url, &formats, max_chars, include_fingerprint).await;
+            let result = scrape_one(
+                &reader,
+                &url,
+                &formats,
+                max_chars,
+                include_fingerprint,
+                &language,
+            )
+            .await;
             drop(permit);
             (index, result)
         });

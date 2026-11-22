@@ -85,8 +85,9 @@ pub(crate) async fn body(reader: &PageReader, url: &str) -> Result<String, Strin
 pub(crate) async fn body_resolved(
     reader: &PageReader,
     url: &str,
+    language: &crate::fetch::AcceptLanguage,
 ) -> Result<(String, String), String> {
-    reader.raw_resolved(url).await
+    reader.raw_resolved(url, language).await
 }
 
 /// Whether `candidate` belongs to `seed`'s origin (scheme, host and port).
@@ -508,9 +509,10 @@ pub async fn extract(
     reader: &PageReader,
     url: &str,
     limit: usize,
+    language: &crate::fetch::AcceptLanguage,
 ) -> Result<ExtractReport, String> {
     let limit = limit.clamp(1, MAX_RECORDS);
-    let (text, final_url) = body_resolved(reader, url).await?;
+    let (text, final_url) = body_resolved(reader, url, language).await?;
     let document = Html::parse_document(&text);
     // One record past the caller's limit is the truncation probe: it tells
     // the report whether the page held more than was asked for.
@@ -672,9 +674,14 @@ mod tests {
         let reader = crate::fetch::PageReader::new(&crate::settings::Outgoing::default(), &[])
             .unwrap()
             .with_test_client(client);
-        let report = extract(&reader, "http://example.test/page", 10)
-            .await
-            .unwrap();
+        let report = extract(
+            &reader,
+            "http://example.test/page",
+            10,
+            &crate::fetch::AcceptLanguage::default(),
+        )
+        .await
+        .unwrap();
         server.abort();
         assert_eq!(report.records.len(), 1, "{:?}", report.records);
         assert_eq!(report.records[0].source, "jsonld");

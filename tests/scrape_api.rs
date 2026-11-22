@@ -79,6 +79,24 @@ async fn start_fixture() -> (SocketAddr, Arc<AtomicUsize>) {
                     "%PDF-1.4\n%%corrupt\n".as_bytes(),
                 )
             }),
+        )
+        // Answers in the language the request negotiated, so a test can
+        // prove accept_language reaches the upstream fetch.
+        .route(
+            "/lang",
+            get(|headers: axum::http::HeaderMap| async move {
+                let negotiated = headers
+                    .get(header::ACCEPT_LANGUAGE)
+                    .and_then(|value| value.to_str().ok())
+                    .unwrap_or_default()
+                    .starts_with("ja");
+                let body = if negotiated {
+                    "<html><body><p>日本語の本文</p></body></html>"
+                } else {
+                    "<html><body><p>english body</p></body></html>"
+                };
+                ([(header::CONTENT_TYPE, "text/html")], body)
+            }),
         );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -347,6 +365,37 @@ async fn a_corrupt_pdf_is_a_bad_gateway_alone_and_an_error_in_a_batch() {
     assert_eq!(results[0]["status"], "error", "{json}");
     assert!(!results[0]["error"].as_str().unwrap().is_empty(), "{json}");
     assert_eq!(results[1]["status"], "ok", "{json}");
+}
+
+#[tokio::test]
+async fn accept_language_is_negotiated_with_the_upstream() {
+    let (address, _) = start_fixture().await;
+    let app = scrape_app(address);
+    let page = page_url(address, "/lang");
+    let (status, json) = get_uri(
+        &app,
+        &format!("/scrape?url={}&accept_language=ja", encoded(&page)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert!(
+        json["markdown"].as_str().unwrap().contains("日本語"),
+        "{json}"
+    );
+
+    let (status, json) = get_uri(&app, &format!("/scrape?url={}", encoded(&page))).await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert!(
+        json["markdown"].as_str().unwrap().contains("english"),
+        "{json}"
+    );
+
+    let (status, _) = get_uri(
+        &app,
+        &format!("/scrape?url={}&accept_language=en;q=bad", encoded(&page)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test]

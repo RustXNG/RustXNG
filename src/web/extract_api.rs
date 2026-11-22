@@ -29,6 +29,8 @@ pub struct ExtractParams {
     pub url: Option<String>,
     /// Most records to return; clamped to [`MAX_RECORDS`].
     pub limit: Option<usize>,
+    /// Explicit Accept-Language preference for the page fetch.
+    pub accept_language: Option<String>,
 }
 
 /// A JSON error, matching the shape the rest of the API uses.
@@ -110,7 +112,13 @@ pub async fn extract(
         return response;
     }
     let limit = params.limit.unwrap_or(MAX_RECORDS).clamp(1, MAX_RECORDS);
-    match crate::extract::extract(&state.searcher.page_reader, &url, limit).await {
+    let language = match crate::fetch::AcceptLanguage::parse(
+        params.accept_language.as_deref().unwrap_or_default(),
+    ) {
+        Ok(language) => language,
+        Err(message) => return error(StatusCode::BAD_REQUEST, &message),
+    };
+    match crate::extract::extract(&state.searcher.page_reader, &url, limit, &language).await {
         Ok(report) => Json(report).into_response(),
         Err(message) => error(StatusCode::BAD_GATEWAY, &message),
     }
