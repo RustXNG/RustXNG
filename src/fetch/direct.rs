@@ -662,7 +662,7 @@ impl PageReader {
         }
         // The direct fetch checks robots.txt on the initial URL and every
         // redirect before sending a page request.
-        let body = tokio::time::timeout(
+        let (body, _) = tokio::time::timeout(
             FETCH_TIMEOUT,
             self.fetch(parsed, language, false, None, &ConditionalHeaders::NONE),
         )
@@ -782,21 +782,25 @@ impl PageReader {
                     ..
                 },
                 _,
+                _,
             ) => Ok((content, final_url.to_string(), x_robots_tag)),
-            (PageBody::Pdf { .. }, _) => Err("the page is a PDF, not markup".into()),
-            (PageBody::NotModified { .. }, _) => Err("the page answered 304 Not Modified".into()),
+            (PageBody::Pdf { .. }, _, _) => Err("the page is a PDF, not markup".into()),
+            (PageBody::NotModified { .. }, _, _) => {
+                Err("the page answered 304 Not Modified".into())
+            }
         }
     }
 
     /// The served body of a page for `/scrape`: markup to parse, or PDF
-    /// bytes to extract — with the address it was finally served from.
+    /// bytes to extract — with the address it was finally served from and
+    /// how many redirects led there.
     /// The same reachability checks as [`Self::raw`] apply.
     pub async fn served_resolved(
         &self,
         url: &str,
         language: &AcceptLanguage,
         conditional: &ConditionalHeaders,
-    ) -> Result<(ServedBody, String), String> {
+    ) -> Result<(ServedBody, String, u16), String> {
         self.served_resolved_with_origin(url, None, language, conditional)
             .await
     }
@@ -809,7 +813,7 @@ impl PageReader {
         origin: &reqwest::Url,
         language: &AcceptLanguage,
         conditional: &ConditionalHeaders,
-    ) -> Result<(ServedBody, String), String> {
+    ) -> Result<(ServedBody, String, u16), String> {
         self.served_resolved_with_origin(url, Some(origin), language, conditional)
             .await
     }
@@ -820,7 +824,7 @@ impl PageReader {
         origin: Option<&reqwest::Url>,
         language: &AcceptLanguage,
         conditional: &ConditionalHeaders,
-    ) -> Result<(ServedBody, String), String> {
+    ) -> Result<(ServedBody, String, u16), String> {
         match self
             .fetch_served(url, origin, language, conditional)
             .await?
@@ -836,6 +840,7 @@ impl PageReader {
                     ..
                 },
                 _,
+                hops,
             ) => Ok((
                 ServedBody::Markup {
                     body: content,
@@ -845,6 +850,7 @@ impl PageReader {
                     link_header,
                 },
                 final_url.to_string(),
+                hops,
             )),
             (
                 PageBody::Pdf {
@@ -854,6 +860,7 @@ impl PageReader {
                     etag,
                 },
                 _,
+                hops,
             ) => Ok((
                 ServedBody::Pdf {
                     bytes,
@@ -861,6 +868,7 @@ impl PageReader {
                     etag,
                 },
                 url.to_string(),
+                hops,
             )),
             (
                 PageBody::NotModified {
@@ -869,12 +877,14 @@ impl PageReader {
                     etag,
                 },
                 _,
+                hops,
             ) => Ok((
                 ServedBody::NotModified {
                     last_modified,
                     etag,
                 },
                 url.to_string(),
+                hops,
             )),
         }
     }
@@ -885,7 +895,7 @@ impl PageReader {
         origin: Option<&reqwest::Url>,
         language: &AcceptLanguage,
         conditional: &ConditionalHeaders,
-    ) -> Result<(PageBody, String), String> {
+    ) -> Result<(PageBody, String, u16), String> {
         if self.source.is_some() {
             return Err("raw reads require the direct page fetch provider".into());
         }
@@ -901,7 +911,7 @@ impl PageReader {
             .acquire()
             .await
             .map_err(|error| error.to_string())?;
-        let mut body = tokio::time::timeout(
+        let (mut body, hops) = tokio::time::timeout(
             FETCH_TIMEOUT,
             self.fetch(parsed, language, true, origin, conditional),
         )
@@ -947,7 +957,7 @@ impl PageReader {
             | PageBody::Pdf { url, .. }
             | PageBody::NotModified { url, .. } => url.to_string(),
         };
-        Ok((body, final_url))
+        Ok((body, final_url, hops))
     }
 
     /// The pause the site's robots.txt asks for between two requests, when
@@ -1030,8 +1040,8 @@ impl PageReader {
         markup: bool,
         origin: Option<&reqwest::Url>,
         conditional: &ConditionalHeaders,
-    ) -> Result<PageBody, String> {
-        let mut redirects = 0;
+    ) -> Result<(PageBody, u16), String> {
+        let mut redirects: u16 = 0;
         // One politeness retry when a site asks for it: a 429/503 carrying a
         // Retry-After gets one bounded wait, never an open-ended loop.
         let mut rate_retried = false;
@@ -1063,7 +1073,7 @@ impl PageReader {
             if received.status().is_redirection()
                 && received.status() != reqwest::StatusCode::NOT_MODIFIED
             {
-                if redirects >= MAX_REDIRECTS {
+                if usize::from(redirects) >= MAX_REDIRECTS {
                     return Err("too many redirects".into());
                 }
                 let location = received
@@ -1098,11 +1108,14 @@ impl PageReader {
                     .get(name)
                     .and_then(|value| value.to_str().ok().map(str::to_string))
             };
-            return Ok(PageBody::NotModified {
-                url: response.url().clone(),
-                last_modified: take(reqwest::header::LAST_MODIFIED),
-                etag: take(reqwest::header::ETAG),
-            });
+            return Ok((
+                PageBody::NotModified {
+                    url: response.url().clone(),
+                    last_modified: take(reqwest::header::LAST_MODIFIED),
+                    etag: take(reqwest::header::ETAG),
+                },
+                redirects,
+            ));
         }
         if !response.status().is_success() {
             return Err(format!("the page answered {}", response.status()));
@@ -1172,24 +1185,30 @@ impl PageReader {
             body.extend_from_slice(&chunk);
         }
         if body.starts_with(b"%PDF-") {
-            Ok(PageBody::Pdf {
-                bytes: body,
-                url: response.url().clone(),
-                last_modified,
-                etag,
-            })
+            Ok((
+                PageBody::Pdf {
+                    bytes: body,
+                    url: response.url().clone(),
+                    last_modified,
+                    etag,
+                },
+                redirects,
+            ))
         } else if is_pdf {
             Err("the response is not a PDF document".into())
         } else if is_text || is_markup {
-            Ok(PageBody::Text {
-                url: response.url().clone(),
-                content: decode_text(&body, &content_type),
-                html_media_type,
-                x_robots_tag,
-                last_modified,
-                etag,
-                link_header,
-            })
+            Ok((
+                PageBody::Text {
+                    url: response.url().clone(),
+                    content: decode_text(&body, &content_type),
+                    html_media_type,
+                    x_robots_tag,
+                    last_modified,
+                    etag,
+                    link_header,
+                },
+                redirects,
+            ))
         } else {
             Err(format!("not a text page ({content_type})"))
         }

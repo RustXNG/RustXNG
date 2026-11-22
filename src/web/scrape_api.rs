@@ -151,6 +151,10 @@ pub struct ScrapeResult {
     pub next: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prev: Option<String>,
+    /// Redirect hops followed to reach `url`; absent when the request was
+    /// served directly. Part of the answer's provenance.
+    #[serde(skip_serializing_if = "no_redirects")]
+    pub redirects: u16,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub markdown: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -163,6 +167,11 @@ pub struct ScrapeResult {
     /// digits: stable across serialisation and `max_chars`, easy to store.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fingerprint: Option<String>,
+}
+
+/// `redirects` stays out of the answer when the page was served directly.
+fn no_redirects(hops: &u16) -> bool {
+    *hops == 0
 }
 
 impl ScrapeResult {
@@ -189,6 +198,7 @@ impl ScrapeResult {
             robots: None,
             next: None,
             prev: None,
+            redirects: 0,
             markdown: None,
             links: None,
             records: None,
@@ -216,7 +226,7 @@ pub(crate) async fn scrape_one(
     // and its links resolve against it — redirects would otherwise
     // misattribute content to the requested address and mis-resolve every
     // relative href.
-    let (served, final_url) = match reader.served_resolved(url, language, conditional).await {
+    let (served, final_url, hops) = match reader.served_resolved(url, language, conditional).await {
         Ok(served) => served,
         Err(message) => return ScrapeResult::failed(url, message, started),
     };
@@ -246,6 +256,7 @@ pub(crate) async fn scrape_one(
             robots: None,
             next: None,
             prev: None,
+            redirects: hops,
             markdown: None,
             links: None,
             records: None,
@@ -284,6 +295,7 @@ pub(crate) async fn scrape_one(
                     robots: None,
                     next: None,
                     prev: None,
+                    redirects: hops,
                     markdown: formats
                         .contains(&Format::Markdown)
                         .then(|| crate::content::truncate(&text, max_chars)),
@@ -358,6 +370,7 @@ pub(crate) async fn scrape_one(
             },
             next,
             prev,
+            redirects: hops,
             markdown: None,
             links: None,
             records: None,
@@ -757,6 +770,7 @@ mod tests {
             robots: None,
             next: None,
             prev: None,
+            redirects: 0,
             markdown: Some("readable text".into()),
             links: None,
             records: None,

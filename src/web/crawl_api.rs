@@ -120,6 +120,10 @@ pub struct CrawledPage {
     pub next: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prev: Option<String>,
+    /// Redirect hops followed to reach `url`; absent when the page was
+    /// served directly. Part of the answer's provenance.
+    #[serde(skip_serializing_if = "no_redirects")]
+    pub redirects: u16,
     /// `pdf` when the served body was a document rather than markup — like
     /// `/scrape`, so a caller can tell an empty `title`/`links` is the
     /// format's nature, not a failure.
@@ -178,6 +182,11 @@ struct PageOutcome {
     followable: Vec<String>,
 }
 
+/// `redirects` stays out of the answer when the page was served directly.
+fn no_redirects(hops: &u16) -> bool {
+    *hops == 0
+}
+
 impl PageOutcome {
     /// A page that could not be read: an error entry, and nothing to follow.
     fn error(url: &str, depth: usize, reason: &str) -> Self {
@@ -196,6 +205,7 @@ impl PageOutcome {
                 robots: None,
                 next: None,
                 prev: None,
+                redirects: 0,
                 media_type: None,
                 markdown: None,
                 links: None,
@@ -382,7 +392,7 @@ async fn fetch_page(
     let Ok(_permit) = CRAWL_FETCHES.acquire().await else {
         return PageOutcome::error(url, depth, "the crawl scheduler is shut down");
     };
-    let (served_body, final_url) = match reader
+    let (served_body, final_url, hops) = match reader
         .served_resolved_same_origin(
             url,
             boundary,
@@ -431,6 +441,7 @@ async fn fetch_page(
                         robots: None,
                         next: None,
                         prev: None,
+                        redirects: hops,
                         media_type: Some("pdf"),
                         markdown: Some(crate::content::truncate(&text, max_chars)),
                         links: bounds.include_links.then(Vec::new),
@@ -495,6 +506,7 @@ async fn fetch_page(
             robots: parts.robots,
             next: parts.next,
             prev: parts.prev,
+            redirects: hops,
             media_type: None,
             markdown: Some(parts.markdown),
             links: bounds.include_links.then_some(parts.links),
@@ -840,6 +852,7 @@ mod tests {
                     robots: None,
                     next: None,
                     prev: None,
+                    redirects: 0,
                     media_type: None,
                     markdown: Some("hello".into()),
                     links: None,
@@ -860,6 +873,7 @@ mod tests {
                     robots: None,
                     next: None,
                     prev: None,
+                    redirects: 0,
                     media_type: None,
                     markdown: None,
                     links: None,

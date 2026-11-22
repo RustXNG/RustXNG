@@ -722,6 +722,7 @@ async fn conditional_headers_ride_every_redirect_hop() {
     assert_eq!(json["status"], "not_modified", "{json}");
     // The reported URL is the final address, like every other answer.
     assert_eq!(json["url"], page_url(address, "/cond"), "{json}");
+    assert_eq!(json["redirects"], 1, "{json}");
 }
 
 #[tokio::test]
