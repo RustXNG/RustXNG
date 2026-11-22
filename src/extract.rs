@@ -72,6 +72,8 @@ pub struct MapReport {
     pub urls: Vec<MappedUrl>,
     /// Sitemaps that could not be read, with a short reason.
     pub errors: Vec<String>,
+    /// Wall time for the whole mapping — parity with `CrawlReport`.
+    pub elapsed_ms: u64,
 }
 
 /// Read one body with the shared page reader.
@@ -143,7 +145,8 @@ pub async fn map_site(
         Err(error) => errors.push(format!("robots.txt: {error}")),
     }
 
-    let deadline = std::time::Instant::now() + MAP_DEADLINE;
+    let started = std::time::Instant::now();
+    let deadline = started + MAP_DEADLINE;
     let mut followed = 0usize;
     while let Some((sitemap, depth, source)) = queue.pop() {
         if followed >= MAX_SITEMAPS || urls.len() >= limit {
@@ -248,6 +251,7 @@ pub async fn map_site(
         truncated,
         urls,
         errors,
+        elapsed_ms: started.elapsed().as_millis() as u64,
     })
 }
 

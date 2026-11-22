@@ -171,6 +171,7 @@ mod tests {
                 lastmod: None,
             }],
             errors: Vec::new(),
+            elapsed_ms: 42,
         };
         let value = serde_json::to_value(&report).unwrap();
         assert_eq!(value["urls"][0]["source"], "robots_sitemap");

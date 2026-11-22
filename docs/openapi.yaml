@@ -92,7 +92,7 @@ components:
         lastmod: { type: string, description: "sitemap が同じ <url> ブロックで宣言した <lastmod>" }
     MapReport:
       type: object
-      required: [seed, origin, used_sitemap, truncated, urls, errors]
+      required: [seed, origin, used_sitemap, truncated, urls, errors, elapsed_ms]
       properties:
         seed: { type: string }
         origin: { type: string }
@@ -104,6 +104,10 @@ components:
         errors:
           type: array
           items: { type: string }
+        elapsed_ms:
+          type: integer
+          minimum: 0
+          description: マッピング全体の壁時計時間。
     Record:
       type: object
       required: [fields, source, path]
