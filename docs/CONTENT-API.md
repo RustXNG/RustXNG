@@ -87,6 +87,10 @@ curl --fail --get 'http://127.0.0.1:29483/scrape' \
 PDF ページは `markdown` に抽出テキストを返す（markup 由来の title・links・
 records・raw は空）。抽出には `pdftotext`（Poppler）が必要。
 
+`page_renderer_command` を設定している場合、text/html 系のページは配信後に
+レンダリングされる（`/scrape`・`/crawl`・`/extract` の全取得経路で `read_page` と同じ
+挙動）。レンダリング失敗時は `page_renderer_fallback` の設定に従う。
+
 本文はブラウザ同様に Content-Type の `charset=` → 先頭 1KiB の `<meta charset>` の
 順でデコードするので、Shift_JIS・EUC-JP などのレガシー文字コードのページも文字化け
 しない。どちらも無い場合は UTF-8 として読む。

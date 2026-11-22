@@ -80,6 +80,19 @@ async fn start_fixture() -> (SocketAddr, Arc<AtomicUsize>) {
                 )
             }),
         )
+        // A JavaScript-built page: only a configured page renderer turns
+        // "Loading" into the real content.
+        .route(
+            "/spa",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/html")],
+                    "<html><body><main>Loading</main><script>\
+                     document.querySelector('main').textContent = 'rendered content'\
+                     </script></body></html>",
+                )
+            }),
+        )
         // Answers in the language the request negotiated, so a test can
         // prove accept_language reaches the upstream fetch.
         .route(
@@ -396,6 +409,40 @@ async fn accept_language_is_negotiated_with_the_upstream() {
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+#[ignore = "requires Node.js and tools/page-renderer's Firefox installation"]
+async fn a_configured_renderer_renders_spa_pages() {
+    let (address, _) = start_fixture().await;
+    let mut searcher = Searcher::new(settings_for(&format!("http://{address}"))).expect("searcher");
+    searcher.page_reader = PageReader::new(
+        &searcher.settings.outgoing,
+        &[("example.com".into(), address)],
+    )
+    .expect("page reader")
+    .with_renderer(
+        vec![
+            "node".into(),
+            format!(
+                "{}/tools/page-renderer/render.cjs",
+                env!("CARGO_MANIFEST_DIR")
+            ),
+        ],
+        rustxng::settings::PageRendererFallback::Static,
+    );
+    let app = router(AppState::new(searcher));
+
+    let page = page_url(address, "/spa");
+    let (status, json) = get_uri(&app, &format!("/scrape?url={}", encoded(&page))).await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert!(
+        json["markdown"]
+            .as_str()
+            .unwrap()
+            .contains("rendered content"),
+        "{json}"
+    );
 }
 
 #[tokio::test]

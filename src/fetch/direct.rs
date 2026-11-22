@@ -765,9 +765,45 @@ impl PageReader {
             .acquire()
             .await
             .map_err(|error| error.to_string())?;
-        let body = tokio::time::timeout(FETCH_TIMEOUT, self.fetch(parsed, language, true, origin))
+        let mut body =
+            tokio::time::timeout(FETCH_TIMEOUT, self.fetch(parsed, language, true, origin))
+                .await
+                .map_err(|_| "the page took too long to load".to_string())??;
+        // The configured page renderer applies to markup served to
+        // /scrape and /crawl the same way it does to read_page: a
+        // JavaScript-built page is only readable after rendering. The
+        // configured fallback decides whether a failed render keeps the
+        // static markup or fails the page.
+        if let PageBody::Text {
+            url,
+            content,
+            html_media_type: Some(media_type),
+            ..
+        } = &mut body
+            && !self.renderer_command.is_empty()
+        {
+            match super::render::render(
+                &self.client,
+                &self.renderer_command,
+                url.clone(),
+                media_type,
+                content.clone(),
+                language,
+                self.max_body_bytes,
+            )
             .await
-            .map_err(|_| "the page took too long to load".to_string())??;
+            {
+                Ok(rendered) => *content = rendered,
+                Err(error)
+                    if self.renderer_fallback == crate::settings::PageRendererFallback::Static =>
+                {
+                    tracing::warn!(
+                        "page rendering failed; serving the static markup instead: {error}"
+                    );
+                }
+                Err(error) => return Err(error),
+            }
+        }
         let final_url = match &body {
             PageBody::Text { url, .. } | PageBody::Pdf { url, .. } => url.to_string(),
         };
