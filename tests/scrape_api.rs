@@ -23,6 +23,11 @@ use rustxng::web::{AppState, router};
 const PAGE: &str = concat!(
     "<html><head><title>Fixture</title>",
     r#"<script type="application/ld+json">{"@type":"Article","name":"Fixture Article","author":{"name":"Ada"}}</script>"#,
+    r#"<meta name="author" content="Ada Lovelace">"#,
+    r#"<meta property="article:published_time" content="2024-03-14T09:26:53Z">"#,
+    r#"<meta name="dateModified" content="2024-06-01">"#,
+    r#"<link rel="alternate" type="application/rss+xml" href="/feed.xml">"#,
+    r#"<link rel="alternate" type="text/css" href="/print.css">"#,
     "</head><body>",
     r#"<nav><a href="/nav">Nav</a></nav>"#,
     "<main><p>The readable paragraph an agent wants.</p></main>",
@@ -220,6 +225,15 @@ async fn scrape_returns_markdown_links_records_and_a_fingerprint() {
     let records = json["records"].as_array().unwrap();
     assert_eq!(records[0]["source"], "jsonld", "{records:?}");
     assert_eq!(records[0]["fields"]["name"], "Fixture Article");
+
+    assert_eq!(json["author"], "Ada Lovelace", "{json}");
+    assert_eq!(json["published"], "2024-03-14T09:26:53Z", "{json}");
+    assert_eq!(json["modified"], "2024-06-01", "{json}");
+    assert_eq!(
+        json["feeds"],
+        serde_json::json!([page_url(address, "/feed.xml")]),
+        "only feed-typed alternates, resolved against the served URL: {json}"
+    );
 
     let fingerprint = json["fingerprint"].as_str().unwrap();
     assert_eq!(fingerprint.len(), 16, "{fingerprint}");

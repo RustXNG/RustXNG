@@ -1031,6 +1031,60 @@ fn meta_property(html: &Html, name: &str) -> Option<String> {
     })
 }
 
+/// The declared author: `meta[name=author]` first (per HTML), then the
+/// article and social variants sites actually emit.
+pub(crate) fn page_author(html: &Html) -> Option<String> {
+    meta_property(html, "author")
+        .or_else(|| meta_property(html, "article:author"))
+        .or_else(|| meta_property(html, "twitter:creator"))
+}
+
+/// The declared publication time: `article:published_time` (OpenGraph) with
+/// the schema.org and Dublin Core spellings as fallbacks.
+pub(crate) fn page_published(html: &Html) -> Option<String> {
+    meta_property(html, "article:published_time")
+        .or_else(|| meta_property(html, "datePublished"))
+        .or_else(|| meta_property(html, "DC.date"))
+        .or_else(|| meta_property(html, "og:published_time"))
+}
+
+/// The declared modification time: `article:modified_time`, then the
+/// schema.org and OpenGraph update fields.
+pub(crate) fn page_modified(html: &Html) -> Option<String> {
+    meta_property(html, "article:modified_time")
+        .or_else(|| meta_property(html, "dateModified"))
+        .or_else(|| meta_property(html, "og:updated_time"))
+}
+
+/// Syndication feeds the page advertises through
+/// `<link rel=alternate type="application/rss+xml|atom+xml|feed+json">`,
+/// resolved like links, deduplicated, at most 8.
+pub(crate) fn feed_links(html: &Html, base: Option<&url::Url>) -> Vec<String> {
+    let Ok(selector) = scraper::Selector::parse("link[rel]") else {
+        return Vec::new();
+    };
+    let mut seen = std::collections::BTreeSet::new();
+    html.select(&selector)
+        .filter(|element| {
+            element.value().attr("rel").is_some_and(|rel| {
+                rel.split_whitespace()
+                    .any(|token| token.eq_ignore_ascii_case("alternate"))
+            })
+        })
+        .filter(|element| {
+            element.value().attr("type").is_some_and(|kind| {
+                let kind = kind.trim();
+                kind.eq_ignore_ascii_case("application/rss+xml")
+                    || kind.eq_ignore_ascii_case("application/atom+xml")
+                    || kind.eq_ignore_ascii_case("application/feed+json")
+            })
+        })
+        .filter_map(|element| resolve_link(base, element.value().attr("href")?))
+        .filter(|url| seen.insert(url.clone()))
+        .take(8)
+        .collect()
+}
+
 /// The declared canonical URL of the page, resolved like a link. `rel` is a
 /// token list compared case-insensitively: `rel="Canonical alternate"` counts.
 pub(crate) fn canonical_url(html: &Html, base: Option<&url::Url>) -> Option<String> {

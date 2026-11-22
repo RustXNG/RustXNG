@@ -138,6 +138,13 @@ components:
           enum: [pdf]
           description: "pdf のときのみ返る。markup 由来のフィールドが空なのは失敗ではなく性質上のもの"
         last_modified: { type: string, description: "最終レスポンスの Last-Modified（サーバが送ったときのみ）" }
+        author: { type: string, description: "meta[name=author] 等で宣言された著者" }
+        published: { type: string, description: "article:published_time 等で宣言された公開日時" }
+        modified: { type: string, description: "article:modified_time 等で宣言された更新日時" }
+        feeds:
+          type: array
+          items: { type: string }
+          description: "link[rel=alternate] で広告された RSS/Atom/JSON Feed（配信 URL で解決、最大 8 件）"
         markdown: { type: string, description: 構造を保持した Markdown（見出し・リンク・リスト・コードフェンス・引用・表）。PDF では抽出テキスト }
         links:
           type: array

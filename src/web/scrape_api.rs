@@ -123,6 +123,19 @@ pub struct ScrapeResult {
     /// `Last-Modified` of the final response, when the server sent one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_modified: Option<String>,
+    /// Declared author (`meta[name=author]` and friends).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+    /// Declared publication time (`article:published_time` and friends).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub published: Option<String>,
+    /// Declared modification time (`article:modified_time` and friends).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub modified: Option<String>,
+    /// Syndication feeds the page advertises (`link[rel=alternate]` with an
+    /// RSS/Atom/JSON-Feed type), resolved against the served URL.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub feeds: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub markdown: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -153,6 +166,10 @@ impl ScrapeResult {
             language: None,
             media_type: None,
             last_modified: None,
+            author: None,
+            published: None,
+            modified: None,
+            feeds: None,
             markdown: None,
             links: None,
             records: None,
@@ -205,6 +222,10 @@ pub(crate) async fn scrape_one(
                     language: None,
                     media_type: Some("pdf"),
                     last_modified,
+                    author: None,
+                    published: None,
+                    modified: None,
+                    feeds: None,
                     markdown: formats
                         .contains(&Format::Markdown)
                         .then(|| crate::content::truncate(&text, max_chars)),
@@ -249,6 +270,13 @@ pub(crate) async fn scrape_one(
             language: crate::content::page_language(&document),
             media_type: None,
             last_modified,
+            author: crate::content::page_author(&document),
+            published: crate::content::page_published(&document),
+            modified: crate::content::page_modified(&document),
+            feeds: {
+                let feeds = crate::content::feed_links(&document, base.as_ref());
+                (!feeds.is_empty()).then_some(feeds)
+            },
             markdown: None,
             links: None,
             records: None,
@@ -613,6 +641,10 @@ mod tests {
             language: None,
             media_type: None,
             last_modified: None,
+            author: None,
+            published: None,
+            modified: None,
+            feeds: None,
             markdown: Some("readable text".into()),
             links: None,
             records: None,
