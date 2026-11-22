@@ -204,8 +204,17 @@ async fn a_corrupt_pdf_is_an_error_entry_and_the_crawl_continues() {
     let corrupt = page_at(&json, "/corrupt.pdf");
     assert_eq!(corrupt["status"], "error", "{json}");
     assert!(!corrupt["error"].as_str().unwrap().is_empty(), "{json}");
-    // The good document on the same level is still read.
+    // The good document on the same level is still read, and the
+    // /paper redirect converging on it is listed only once.
     assert_eq!(page_at(&json, "/doc.pdf")["status"], "ok", "{json}");
+    assert_eq!(
+        page_urls(&json)
+            .iter()
+            .filter(|url| url.ends_with("/doc.pdf"))
+            .count(),
+        1,
+        "{json}"
+    );
     assert!(
         json["errors"].as_str().is_none() || json["errors"].as_array().unwrap().is_empty(),
         "{json}"

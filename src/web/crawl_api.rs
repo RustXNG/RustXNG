@@ -412,6 +412,10 @@ async fn crawl_site(
     let mut pages: Vec<CrawledPage> = Vec::new();
     let mut seen: BTreeSet<String> = BTreeSet::from([seed.to_string()]);
     let mut frontier: Vec<String> = vec![seed.to_string()];
+    // Served URLs of pages already in the report: two candidates in one
+    // level can converge on the same final URL through redirects, and the
+    // answer must not list the same page twice.
+    let mut served_urls: BTreeSet<String> = BTreeSet::new();
     // The crawl boundary is the seed's origin: a redirect that lands
     // elsewhere must not smuggle the frontier onto another site.
     let boundary = Url::parse(seed).map_err(|_| "not a valid URL".to_string())?;
@@ -488,11 +492,15 @@ async fn crawl_site(
         outcomes.sort_by_key(|(order, _)| *order);
         for (_, outcome) in outcomes {
             // A redirect can serve the page from another URL than was
-            // requested; a later link to that URL must not refetch it.
+            // requested; a later link to that URL must not refetch it, and
+            // a converged page already reported is not listed twice.
             if outcome.page.status == "ok"
                 && let Some(served) = crate::crawl::normalize_url(&outcome.page.url)
             {
-                seen.insert(served);
+                seen.insert(served.clone());
+                if !served_urls.insert(served) {
+                    continue;
+                }
             }
             // Links are only queued when another level may run; at the
             // deepest allowed level they would never be fetched.
