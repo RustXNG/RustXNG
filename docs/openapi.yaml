@@ -383,7 +383,8 @@ paths:
     get:
       summary: ページからの構造化抽出（上流にない拡張）
       description: |
-        JSON-LD → 定義リスト → 表の順に試し、最初に得られた方式だけを返す（同じデータを重複して返さない）。
+        JSON-LD・定義リスト・表のすべてからレコードを集めて返す（各レコードの `source` で形式を判別できる）。
+        どれも無ければ `document` レコードにフォールバックする。
         各レコードは由来（source と path）を持つ。値はページにあるものだけで、推測はしない。
       parameters:
         - { name: url, in: query, required: true, schema: { type: string }, description: 対象 URL（絶対 http(s)） }

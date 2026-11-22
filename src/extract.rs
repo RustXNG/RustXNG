@@ -521,16 +521,15 @@ fn table_records(document: &Html, limit: usize) -> Vec<Record> {
 /// `/scrape` shares this: it fetches and parses a page once, then derives
 /// every requested format — records included — from that single document.
 pub fn records_from_document(url: &str, document: &Html, limit: usize) -> Vec<Record> {
+    // Every format the page carries is kept, not just the first that
+    // answers: a page may publish JSON-LD *and* a spec table, and each
+    // record already carries its `source` for a caller to filter on.
     let mut records = jsonld_records(document);
-    if records.is_empty() {
-        records = definition_records(document);
-    }
-    if records.is_empty() {
-        // The collector gets the same bound the caller passed, so the +1
-        // truncation probe works for tables too — a hard `MAX_RECORDS` cap
-        // here would report `truncated: false` at exactly `limit` rows.
-        records = table_records(document, limit);
-    }
+    records.extend(definition_records(document));
+    // The collector gets the same bound the caller passed, so the +1
+    // truncation probe works for tables too — a hard `MAX_RECORDS` cap
+    // here would report `truncated: false` at exactly `limit` rows.
+    records.extend(table_records(document, limit));
     if records.is_empty() {
         records = document_record(url, document);
     }
