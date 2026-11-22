@@ -154,6 +154,10 @@ pub struct ScrapeResult {
     /// `<meta name=robots>` and `X-Robots-Tag` (e.g. `"noindex,nofollow"`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub robots: Option<String>,
+    /// `link[rel=alternate][hreflang]` language variants, resolved against
+    /// the served URL — the page's declared translations.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub alternates: Option<std::collections::BTreeMap<String, String>>,
     /// `rel=next`/`rel=prev` from the `Link:` response header, resolved
     /// against the served URL — docs series and paginated APIs advertise
     /// their neighbours there.
@@ -209,6 +213,7 @@ impl ScrapeResult {
             modified: None,
             feeds: None,
             robots: None,
+            alternates: None,
             next: None,
             prev: None,
             redirects: 0,
@@ -282,6 +287,7 @@ pub(crate) async fn scrape_one(
                 modified: None,
                 feeds: None,
                 robots: None,
+                alternates: None,
                 next: None,
                 prev: None,
                 redirects: total_hops,
@@ -324,6 +330,7 @@ pub(crate) async fn scrape_one(
                         modified: None,
                         feeds: None,
                         robots: None,
+                        alternates: None,
                         next: None,
                         prev: None,
                         redirects: total_hops,
@@ -404,6 +411,10 @@ pub(crate) async fn scrape_one(
                         ));
                     }
                     directives.label()
+                },
+                alternates: {
+                    let alternates = crate::content::language_alternates(&document, base.as_ref());
+                    (!alternates.is_empty()).then_some(alternates)
                 },
                 next,
                 prev,
@@ -828,6 +839,7 @@ mod tests {
             modified: None,
             feeds: None,
             robots: None,
+            alternates: None,
             next: None,
             prev: None,
             redirects: 0,

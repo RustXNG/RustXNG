@@ -29,6 +29,8 @@ const PAGE: &str = concat!(
     r#"<meta name="dateModified" content="2024-06-01">"#,
     r#"<link rel="alternate" type="application/rss+xml" href="/feed.xml">"#,
     r#"<link rel="alternate" type="text/css" href="/print.css">"#,
+    r#"<link rel="alternate" hreflang="fr" href="/fr/page">"#,
+    r#"<link rel="alternate" hreflang="x-default" href="/page">"#,
     "</head><body>",
     r#"<nav><a href="/nav">Nav</a></nav>"#,
     "<main><p>The readable paragraph an agent wants.</p></main>",
@@ -401,6 +403,14 @@ async fn scrape_returns_markdown_links_records_and_a_fingerprint() {
         json["feeds"],
         serde_json::json!([page_url(address, "/feed.xml")]),
         "only feed-typed alternates, resolved against the served URL: {json}"
+    );
+    assert_eq!(
+        json["alternates"],
+        serde_json::json!({
+            "fr": page_url(address, "/fr/page"),
+            "x-default": page_url(address, "/page"),
+        }),
+        "hreflang variants, resolved against the served URL: {json}"
     );
 
     let fingerprint = json["fingerprint"].as_str().unwrap();
@@ -911,6 +921,14 @@ async fn a_malformed_retry_after_never_waits() {
         json["error"]
             .as_str()
             .is_some_and(|error| error.contains("429")),
+        "{json}"
+    );
+    // The site's own Retry-After value travels with the error so an agent
+    // can schedule its retry even though we never waited on it.
+    assert!(
+        json["error"]
+            .as_str()
+            .is_some_and(|error| error.contains("retry after")),
         "{json}"
     );
 }

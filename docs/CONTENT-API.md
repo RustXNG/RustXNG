@@ -120,6 +120,10 @@ SSRF・robots チェックが再実行され、条件付き validator は最初�
 `digest` はパイプラインが消費した body（デコード済み markup / PDF raw bytes）の
 `sha256:<64hex>` — fingerprint と違い、ヘッダや装飾を含め配信コンテンツ全体の
 変更を検知できるので、監視・差分取得・重複排除に使える。
+`alternates` は `link[rel=alternate][hreflang]` の言語バリアントを
+`{"fr": "…", "x-default": "…"}` 形で返す（最大 16 件・配信 URL で解決）。
+429/503 等で失敗したとき `Retry-After` ヘッダがあれば値を error に添える
+（自前のリトライ計画に使える）。
 `accept_language` で上流取得の言語優先順位を指定できる（`read_page` と同じ構文）。
 `if_modified_since`/`if_none_match` で前回の `last_modified`/`etag` を送れば
 条件付き再取得になる: サーバが `304` を返したとき `status: "not_modified"`

@@ -1085,6 +1085,44 @@ pub(crate) fn feed_links(html: &Html, base: Option<&url::Url>) -> Vec<String> {
         .collect()
 }
 
+/// `link[rel=alternate][hreflang]` language variants, keyed by the declared
+/// tag (`"fr"` → URL) — multilingual pages advertise their translations
+/// this way, and `x-default` marks the language-agnostic choice. Resolved
+/// like any link; first declaration per language wins, capped at 16.
+pub(crate) fn language_alternates(
+    html: &Html,
+    base: Option<&url::Url>,
+) -> std::collections::BTreeMap<String, String> {
+    let Ok(selector) = scraper::Selector::parse("link[rel][hreflang]") else {
+        return std::collections::BTreeMap::new();
+    };
+    html.select(&selector)
+        .filter(|element| {
+            element.value().attr("rel").is_some_and(|rel| {
+                rel.split_whitespace()
+                    .any(|token| token.eq_ignore_ascii_case("alternate"))
+            })
+        })
+        .filter_map(|element| {
+            let lang = element
+                .value()
+                .attr("hreflang")?
+                .trim()
+                .to_ascii_lowercase();
+            let url = resolve_link(base, element.value().attr("href")?)?;
+            (!lang.is_empty()).then_some((lang, url))
+        })
+        .fold(
+            std::collections::BTreeMap::new(),
+            |mut alternates, (lang, url)| {
+                if alternates.len() < 16 {
+                    alternates.entry(lang).or_insert(url);
+                }
+                alternates
+            },
+        )
+}
+
 /// Split an HTTP field value on a delimiter that sits outside `<...>` URI
 /// brackets and double-quoted strings, honouring `\` escapes inside those
 /// quotes — separators RFC 9110 leaves legal inside either span.

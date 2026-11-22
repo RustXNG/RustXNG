@@ -151,6 +151,13 @@ pub struct CrawledPage {
     pub fingerprint: Option<String>,
     /// Whether the markdown was cut at `max_chars`.
     pub truncated: bool,
+    /// Wall time this page's fetch+analysis took — scrape parity, for
+    /// spotting the slow pages of a crawl.
+    pub elapsed_ms: u64,
+    /// `link[rel=alternate][hreflang]` language variants, resolved against
+    /// the served URL — the page's own translations.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub alternates: Option<std::collections::BTreeMap<String, String>>,
 }
 
 /// The result of a `/crawl` call.
@@ -199,7 +206,7 @@ fn no_redirects(hops: &u16) -> bool {
 
 impl PageOutcome {
     /// A page that could not be read: an error entry, and nothing to follow.
-    fn error(url: &str, depth: usize, reason: &str) -> Self {
+    fn error(url: &str, depth: usize, reason: &str, started: Instant) -> Self {
         Self {
             page: CrawledPage {
                 url: url.to_string(),
@@ -223,6 +230,8 @@ impl PageOutcome {
                 links: None,
                 fingerprint: None,
                 truncated: false,
+                elapsed_ms: started.elapsed().as_millis() as u64,
+                alternates: None,
             },
             followable: Vec::new(),
         }
@@ -298,6 +307,7 @@ struct Dissected {
     prev: Option<String>,
     links: Vec<String>,
     followable: Vec<String>,
+    alternates: Option<std::collections::BTreeMap<String, String>>,
 }
 
 /// The parse-time facts of one fetched body. Runs on the blocking pool like
@@ -353,6 +363,10 @@ fn dissect(
             prev,
             links: Vec::new(),
             followable: Vec::new(),
+            alternates: {
+                let alternates = crate::content::language_alternates(&document, None);
+                (!alternates.is_empty()).then_some(alternates)
+            },
         };
     };
     // The served URL sets the crawl boundary; the declared `<base href>`
@@ -404,6 +418,10 @@ fn dissect(
         prev,
         links,
         followable,
+        alternates: {
+            let alternates = crate::content::language_alternates(&document, Some(&base));
+            (!alternates.is_empty()).then_some(alternates)
+        },
     }
 }
 
@@ -416,10 +434,11 @@ async fn fetch_page(
     depth: usize,
     bounds: &CrawlBounds,
 ) -> PageOutcome {
+    let started = Instant::now();
     // The process-wide budget: overlapping /crawl requests share it, so no
     // caller can queue more than four fetches at a time.
     let Ok(_permit) = CRAWL_FETCHES.acquire().await else {
-        return PageOutcome::error(url, depth, "the crawl scheduler is shut down");
+        return PageOutcome::error(url, depth, "the crawl scheduler is shut down", started);
     };
     let (served_body, final_url, hops) = match reader
         .served_resolved_same_origin(
@@ -431,7 +450,7 @@ async fn fetch_page(
         .await
     {
         Ok(parts) => parts,
-        Err(reason) => return PageOutcome::error(url, depth, &reason),
+        Err(reason) => return PageOutcome::error(url, depth, &reason, started),
     };
     // Candidates were admitted on their *requested* path; a redirect can
     // still land on a filtered path, so the served URL must pass again.
@@ -439,7 +458,7 @@ async fn fetch_page(
     // that path filters gate discovered pages, never the seed.
     let served = crate::crawl::normalize_url(&final_url).unwrap_or_else(|| final_url.clone());
     if depth > 0 && !admitted(&served, bounds) {
-        return PageOutcome::error(url, depth, "the redirect left the permitted paths");
+        return PageOutcome::error(url, depth, "the redirect left the permitted paths", started);
     }
     let boundary = boundary.clone();
     let page_url = final_url.clone();
@@ -482,17 +501,19 @@ async fn fetch_page(
                             crate::crawl::content_fingerprint(&text)
                         )),
                         truncated,
+                        elapsed_ms: started.elapsed().as_millis() as u64,
+                        alternates: None,
                     },
                     followable: Vec::new(),
                 }
             }
-            Err(reason) => PageOutcome::error(url, depth, &reason),
+            Err(reason) => PageOutcome::error(url, depth, &reason, started),
         };
     }
     // The crawl sends no validators, so a 304 can only be the server
     // misbehaving — record it like any other failed page.
     if let crate::fetch::ServedBody::NotModified { .. } = served_body {
-        return PageOutcome::error(url, depth, "the page answered 304 Not Modified");
+        return PageOutcome::error(url, depth, "the page answered 304 Not Modified", started);
     }
     let crate::fetch::ServedBody::Markup {
         body,
@@ -504,7 +525,7 @@ async fn fetch_page(
     else {
         // Unreachable while Pdf and NotModified are handled above — keep
         // a page error rather than a panic if that ever changes.
-        return PageOutcome::error(url, depth, "the page served an unexpected kind");
+        return PageOutcome::error(url, depth, "the page served an unexpected kind", started);
     };
     let digest = crate::crawl::body_digest(body.as_bytes());
     let parts = match tokio::task::spawn_blocking(move || {
@@ -521,7 +542,12 @@ async fn fetch_page(
     {
         Ok(parts) => parts,
         Err(join) => {
-            return PageOutcome::error(url, depth, &format!("page analysis failed: {join}"));
+            return PageOutcome::error(
+                url,
+                depth,
+                &format!("page analysis failed: {join}"),
+                started,
+            );
         }
     };
     PageOutcome {
@@ -549,6 +575,8 @@ async fn fetch_page(
             links: bounds.include_links.then_some(parts.links),
             fingerprint: Some(parts.fingerprint),
             truncated: parts.truncated,
+            elapsed_ms: started.elapsed().as_millis() as u64,
+            alternates: parts.alternates,
         },
         followable: parts.followable,
     }
@@ -897,6 +925,8 @@ mod tests {
                     links: None,
                     fingerprint: Some("000000000000002a".into()),
                     truncated: false,
+                    elapsed_ms: 3,
+                    alternates: None,
                 },
                 CrawledPage {
                     url: "https://example.com/blocked".into(),
@@ -920,6 +950,8 @@ mod tests {
                     links: None,
                     fingerprint: None,
                     truncated: false,
+                    elapsed_ms: 1,
+                    alternates: None,
                 },
             ],
             truncated: true,

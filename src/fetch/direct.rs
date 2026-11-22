@@ -1141,7 +1141,21 @@ impl PageReader {
             ));
         }
         if !response.status().is_success() {
-            return Err(format!("the page answered {}", response.status()));
+            // Surface a Retry-After hint with the failure so an agent can
+            // schedule its own retry when the wait exceeded our cap.
+            let retry_hint = response
+                .headers()
+                .get(reqwest::header::RETRY_AFTER)
+                .and_then(|value| value.to_str().ok())
+                .map(|value| {
+                    let hint: String = value.trim().chars().take(30).collect();
+                    format!("; the site asks to retry after {hint}")
+                })
+                .unwrap_or_default();
+            return Err(format!(
+                "the page answered {}{retry_hint}",
+                response.status()
+            ));
         }
         let content_type = response
             .headers()
