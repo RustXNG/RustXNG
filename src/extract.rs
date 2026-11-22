@@ -194,13 +194,11 @@ pub async fn map_site(reader: &PageReader, seed: &str, limit: usize) -> Result<M
     };
     if let Some(text) = seed_body {
         let document = Html::parse_document(&text);
-        // `page_links` resolves, normalises, deduplicates and keeps the
-        // seed's origin — the same rules the loop it replaced applied. It
-        // scans every anchor rather than stopping after MAX_SEED_LINKS
-        // elements, so the cap now bounds the links taken from its result;
-        // only a page with more anchors than that can tell the difference.
-        for link in page_links(&document, &seed_url)
+        // A `<meta http-equiv=refresh>` is a page-declared navigation like
+        // any anchor — a redirect stub's target should appear in the map.
+        for link in crate::content::meta_refresh_target(&document, Some(&seed_url))
             .into_iter()
+            .chain(page_links(&document, &seed_url))
             .take(MAX_SEED_LINKS)
         {
             if urls.len() >= limit {
@@ -650,6 +648,52 @@ mod tests {
             report.urls[0].lastmod.as_deref(),
             Some("2024-05-01"),
             "the declared lastmod must reach the mapped URL"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_meta_refresh_target_appears_in_the_seed_map() {
+        use axum::{Router, routing::get};
+        let app = Router::new()
+            .route("/robots.txt", get(|| async { "User-agent: *\nAllow: /\n" }))
+            .route(
+                "/",
+                get(|| async {
+                    (
+                        [(axum::http::header::CONTENT_TYPE, "text/html")],
+                        concat!(
+                            "<html><head>",
+                            r#"<meta http-equiv="refresh" content="0;url=/moved-here">"#,
+                            "</head><body>",
+                            r#"<a href="/also">also</a>"#,
+                            "</body></html>"
+                        ),
+                    )
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let (client, _) = crate::fetch::public_client(
+            &crate::settings::Outgoing::default(),
+            &[("example.test".into(), address)],
+        )
+        .unwrap();
+        let reader = crate::fetch::PageReader::new(&crate::settings::Outgoing::default(), &[])
+            .unwrap()
+            .with_test_client(client);
+        let report = map_site(&reader, "http://example.test/", 100)
+            .await
+            .unwrap();
+        server.abort();
+        let urls: Vec<&str> = report.urls.iter().map(|u| u.url.as_str()).collect();
+        assert!(
+            urls.contains(&"http://example.test/moved-here"),
+            "refresh target must be mapped: {urls:?}"
+        );
+        assert!(
+            urls.contains(&"http://example.test/also"),
+            "anchor links still map: {urls:?}"
         );
     }
 
