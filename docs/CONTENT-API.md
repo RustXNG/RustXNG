@@ -107,7 +107,11 @@ records・raw は空）。抽出には `pdftotext`（Poppler）が必要。
 応答の `Link:` ヘッダ（RFC 8288）に `rel=next`/`rel=prev` があれば `next`/`prev`
 に配信 URL で解決して返す — ドキュメント連載やページネーション API の
 連続取得に使える。`redirects` は最終 URL に辿り着くまでのリダイレクト回数
-（直接配信では省略、`url` と併せて出所監査に使える）。
+（直接配信では省略、`url` と併せて出所監査に使える）。HTTP リダイレクトに
+加えて `<meta http-equiv=refresh>` のソフトリダイレクトも 1 ホップだけ
+追従する（移転スタブページから実コンテンツを取得）。追従先では
+SSRF・robots チェックが再実行され、条件付き validator は最初の文書
+だけに適用される。
 
 `max_chars` は `read_page` と同じ範囲（既定 4000、上限 20000）。`markdown`/`raw` が
 それで切られたとき `truncated: true`。`url` は最終配信 URL（リダイレクト後）で、

@@ -197,6 +197,44 @@ async fn start_fixture() -> (SocketAddr, Arc<AtomicUsize>) {
                 )
             }),
         )
+        // A soft redirect: the page's own meta refresh says the content
+        // lives elsewhere — like a moved site still serving the stub.
+        .route(
+            "/moved",
+            get(|| async move {
+                (
+                    [(header::CONTENT_TYPE, "text/html")],
+                    concat!(
+                        "<html><head>",
+                        r#"<meta http-equiv="refresh" content="0;url=/real">"#,
+                        "</head><body><main><p>the stub</p></main></body></html>"
+                    ),
+                )
+            }),
+        )
+        .route(
+            "/real",
+            get(|| async move {
+                (
+                    [(header::CONTENT_TYPE, "text/html")],
+                    "<html><body><main><p>the real content</p></main></body></html>",
+                )
+            }),
+        )
+        // A delay-only refresh loops back to itself — never followed.
+        .route(
+            "/self-refresh",
+            get(|| async move {
+                (
+                    [(header::CONTENT_TYPE, "text/html")],
+                    concat!(
+                        "<html><head>",
+                        r#"<meta http-equiv="refresh" content="5">"#,
+                        "</head><body><main><p>self</p></main></body></html>"
+                    ),
+                )
+            }),
+        )
         // RFC 8288 pagination: the neighbours live in a Link header.
         .route(
             "/paged",
@@ -535,6 +573,48 @@ async fn pagination_links_surface_from_the_link_header() {
     assert_eq!(status, StatusCode::OK, "{json}");
     assert_eq!(json["next"], page_url(address, "/paged/2"), "{json}");
     assert_eq!(json["prev"], page_url(address, "/paged/0"), "{json}");
+}
+
+#[tokio::test]
+async fn a_meta_refresh_redirect_is_followed_once() {
+    let (address, _) = start_fixture().await;
+    let app = scrape_app(address);
+    let (status, json) = get_uri(
+        &app,
+        &format!(
+            "/scrape?url={}&formats=markdown",
+            encoded(&page_url(address, "/moved"))
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    // The answer is the target's content, labelled with its address and
+    // the full hop count (one meta hop, no HTTP redirects).
+    assert_eq!(json["url"], page_url(address, "/real"), "{json}");
+    assert_eq!(json["redirects"], 1, "{json}");
+    assert!(
+        json["markdown"]
+            .as_str()
+            .is_some_and(|text| text.contains("real content")),
+        "{json}"
+    );
+}
+
+#[tokio::test]
+async fn a_delay_only_refresh_is_never_followed() {
+    let (address, _) = start_fixture().await;
+    let app = scrape_app(address);
+    let (status, json) = get_uri(
+        &app,
+        &format!(
+            "/scrape?url={}&formats=markdown",
+            encoded(&page_url(address, "/self-refresh"))
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(json["status"], "ok", "{json}");
+    assert!(json.get("redirects").is_none(), "{json}");
 }
 
 #[tokio::test]

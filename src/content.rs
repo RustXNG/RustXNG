@@ -1145,6 +1145,33 @@ pub(crate) fn pagination_links(header: &str, base: &url::Url) -> (Option<String>
     (next, prev)
 }
 
+/// The target of a `<meta http-equiv=refresh>` soft redirect —
+/// `content="0;url=/next"`. A delay-only refresh (no `url=` part) has no
+/// target: following it would loop on the same page. Resolved like a link,
+/// so `javascript:` targets never reach the fetcher.
+pub(crate) fn meta_refresh_target(html: &Html, base: Option<&url::Url>) -> Option<String> {
+    let selector = scraper::Selector::parse("meta[http-equiv]").ok()?;
+    html.select(&selector)
+        .filter(|element| {
+            element
+                .value()
+                .attr("http-equiv")
+                .is_some_and(|value| value.trim().eq_ignore_ascii_case("refresh"))
+        })
+        .find_map(|element| {
+            let content = element.value().attr("content")?;
+            let target = content.split(';').map(str::trim).find_map(|part| {
+                let (key, value) = part.split_once('=')?;
+                if !key.trim().eq_ignore_ascii_case("url") {
+                    return None;
+                }
+                let value = value.trim().trim_matches(['\'', '"']);
+                (!value.is_empty()).then_some(value)
+            })?;
+            resolve_link(base, target)
+        })
+}
+
 /// The declared canonical URL of the page, resolved like a link. `rel` is a
 /// token list compared case-insensitively: `rel="Canonical alternate"` counts.
 pub(crate) fn canonical_url(html: &Html, base: Option<&url::Url>) -> Option<String> {

@@ -152,7 +152,7 @@ components:
           description: "meta[name=robots] と X-Robots-Tag をマージしたインデックス制限（例: \"noindex,nofollow\"）。制限なしでは省略"
         next: { type: string, description: "Link ヘッダの rel=next を配信 URL で解決（RFC 8288 ページネーション）" }
         prev: { type: string, description: "Link ヘッダの rel=prev を配信 URL で解決" }
-        redirects: { type: integer, description: "最終 URL へ辿ったリダイレクト回数（直接配信では省略）" }
+        redirects: { type: integer, description: "最終 URL へ辿ったリダイレクト回数（HTTP + meta refresh 1ホップ、直接配信では省略）" }
         markdown: { type: string, description: 構造を保持した Markdown（見出し・リンク・リスト・コードフェンス・引用・表）。PDF では抽出テキスト }
         links:
           type: array
