@@ -123,6 +123,10 @@ pub struct ScrapeResult {
     /// `Last-Modified` of the final response, when the server sent one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_modified: Option<String>,
+    /// `ETag` of the final response — feed it back for conditional
+    /// re-fetching later.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub etag: Option<String>,
     /// Declared author (`meta[name=author]` and friends).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub author: Option<String>,
@@ -166,6 +170,7 @@ impl ScrapeResult {
             language: None,
             media_type: None,
             last_modified: None,
+            etag: None,
             author: None,
             published: None,
             modified: None,
@@ -203,6 +208,7 @@ pub(crate) async fn scrape_one(
     if let crate::fetch::ServedBody::Pdf {
         bytes,
         last_modified,
+        etag,
     } = served
     {
         // A PDF has no markup to parse: the `markdown` field carries the
@@ -222,6 +228,7 @@ pub(crate) async fn scrape_one(
                     language: None,
                     media_type: Some("pdf"),
                     last_modified,
+                    etag,
                     author: None,
                     published: None,
                     modified: None,
@@ -242,6 +249,7 @@ pub(crate) async fn scrape_one(
     let crate::fetch::ServedBody::Markup {
         body,
         last_modified,
+        etag,
         ..
     } = served
     else {
@@ -270,6 +278,7 @@ pub(crate) async fn scrape_one(
             language: crate::content::page_language(&document),
             media_type: None,
             last_modified,
+            etag,
             author: crate::content::page_author(&document),
             published: crate::content::page_published(&document),
             modified: crate::content::page_modified(&document),
@@ -641,6 +650,7 @@ mod tests {
             language: None,
             media_type: None,
             last_modified: None,
+            etag: None,
             author: None,
             published: None,
             modified: None,

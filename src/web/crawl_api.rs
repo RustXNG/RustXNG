@@ -98,6 +98,18 @@ pub struct CrawledPage {
     /// `Last-Modified` of the final response, when the server sent one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_modified: Option<String>,
+    /// `ETag` of the final response, when the server sent one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub etag: Option<String>,
+    /// Declared author (`meta[name=author]` and friends).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+    /// Declared publication time (`article:published_time` and friends).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub published: Option<String>,
+    /// Declared modification time (`article:modified_time` and friends).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub modified: Option<String>,
     /// `pdf` when the served body was a document rather than markup — like
     /// `/scrape`, so a caller can tell an empty `title`/`links` is the
     /// format's nature, not a failure.
@@ -167,6 +179,10 @@ impl PageOutcome {
                 error: Some(reason.to_string()),
                 title: None,
                 last_modified: None,
+                etag: None,
+                author: None,
+                published: None,
+                modified: None,
                 media_type: None,
                 markdown: None,
                 links: None,
@@ -239,6 +255,9 @@ struct Dissected {
     truncated: bool,
     fingerprint: String,
     title: Option<String>,
+    author: Option<String>,
+    published: Option<String>,
+    modified: Option<String>,
     links: Vec<String>,
     followable: Vec<String>,
 }
@@ -260,6 +279,9 @@ fn dissect(
     let full_text = crate::content::main_text_limited(&document, usize::MAX);
     let fingerprint = format!("{:016x}", crate::crawl::content_fingerprint(&full_text));
     let title = crate::content::page_title(&document);
+    let author = crate::content::page_author(&document);
+    let published = crate::content::page_published(&document);
+    let modified = crate::content::page_modified(&document);
     let Ok(base) = Url::parse(url) else {
         // Unreachable for pages that were actually served — `raw_resolved`
         // only returns for a parseable URL — but keep the cap honest.
@@ -270,6 +292,9 @@ fn dissect(
             truncated,
             fingerprint,
             title,
+            author,
+            published,
+            modified,
             links: Vec::new(),
             followable: Vec::new(),
         };
@@ -302,6 +327,9 @@ fn dissect(
         truncated,
         fingerprint,
         title,
+        author,
+        published,
+        modified,
         links,
         followable,
     }
@@ -342,6 +370,7 @@ async fn fetch_page(
     if let crate::fetch::ServedBody::Pdf {
         bytes,
         last_modified,
+        etag,
     } = served_body
     {
         // A PDF is a leaf: its text fills `markdown` and it has no links to
@@ -357,6 +386,10 @@ async fn fetch_page(
                         error: None,
                         title: None,
                         last_modified,
+                        etag,
+                        author: None,
+                        published: None,
+                        modified: None,
                         media_type: Some("pdf"),
                         markdown: Some(crate::content::truncate(&text, max_chars)),
                         links: bounds.include_links.then(Vec::new),
@@ -376,6 +409,7 @@ async fn fetch_page(
         body,
         x_robots_tag,
         last_modified,
+        etag,
     } = served_body
     else {
         unreachable!("non-PDF bodies are markup")
@@ -406,6 +440,10 @@ async fn fetch_page(
             error: None,
             title: parts.title,
             last_modified,
+            etag,
+            author: parts.author,
+            published: parts.published,
+            modified: parts.modified,
             media_type: None,
             markdown: Some(parts.markdown),
             links: bounds.include_links.then_some(parts.links),
@@ -744,6 +782,10 @@ mod tests {
                     error: None,
                     title: Some("Root".into()),
                     last_modified: None,
+                    etag: None,
+                    author: None,
+                    published: None,
+                    modified: None,
                     media_type: None,
                     markdown: Some("hello".into()),
                     links: None,
@@ -757,6 +799,10 @@ mod tests {
                     error: Some("robots".into()),
                     title: None,
                     last_modified: None,
+                    etag: None,
+                    author: None,
+                    published: None,
+                    modified: None,
                     media_type: None,
                     markdown: None,
                     links: None,

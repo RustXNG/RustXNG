@@ -138,6 +138,7 @@ components:
           enum: [pdf]
           description: "pdf のときのみ返る。markup 由来のフィールドが空なのは失敗ではなく性質上のもの"
         last_modified: { type: string, description: "最終レスポンスの Last-Modified（サーバが送ったときのみ）" }
+        etag: { type: string, description: "最終レスポンスの ETag（サーバが送ったときのみ。条件付き再取得の入力）" }
         author: { type: string, description: "meta[name=author] 等で宣言された著者" }
         published: { type: string, description: "article:published_time 等で宣言された公開日時" }
         modified: { type: string, description: "article:modified_time 等で宣言された更新日時" }
@@ -181,6 +182,10 @@ components:
           enum: [pdf]
           description: 配信ボディが文書（PDF）だったときのみ。title/links が空なのは形式由来。
         last_modified: { type: string, description: "最終レスポンスの Last-Modified（サーバが送ったときのみ）" }
+        etag: { type: string, description: "最終レスポンスの ETag（サーバが送ったときのみ）" }
+        author: { type: string, description: "meta[name=author] 等で宣言された著者" }
+        published: { type: string, description: "article:published_time 等で宣言された公開日時" }
+        modified: { type: string, description: "article:modified_time 等で宣言された更新日時" }
         markdown: { type: string, description: 構造を保持した Markdown }
         links:
           type: array

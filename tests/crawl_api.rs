@@ -37,7 +37,9 @@ const PAGES: &[(&str, &str, &str)] = &[
     ),
     (
         "/a",
-        "",
+        r#"<meta name="author" content="Ada">
+           <meta property="article:published_time" content="2024-03-14">
+           <meta property="article:modified_time" content="2024-06-01">"#,
         r#"<p>Alpha page.</p>
            <a href="/deep">deep</a>
            <a href="/b">b again</a>
@@ -370,9 +372,12 @@ async fn crawl_walks_breadth_first_deduplicates_and_reports_links() {
     assert!(private["fingerprint"].is_null());
     assert!(private.get("markdown").is_none());
 
-    // Fetched pages carry text and a fingerprint.
+    // Fetched pages carry text, a fingerprint and declared metadata.
     let alpha = page_at(&json, "/a");
     assert_eq!(alpha["status"], "ok");
+    assert_eq!(alpha["author"], "Ada", "{alpha}");
+    assert_eq!(alpha["published"], "2024-03-14", "{alpha}");
+    assert_eq!(alpha["modified"], "2024-06-01", "{alpha}");
     assert!(
         alpha["markdown"]
             .as_str()
