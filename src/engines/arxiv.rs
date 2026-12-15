@@ -177,7 +177,7 @@ enum Field {
 /// an error; a valid feed without entries yields an empty list.
 fn parse_atom(body: &str) -> Result<Vec<AtomEntry>, EngineError> {
     let mut reader = Reader::from_str(body);
-    reader.config_mut().trim_text(true);
+    reader.config_mut().trim_text(false);
     let mut buffer = Vec::new();
     let mut entries = Vec::new();
     let mut entry: Option<AtomEntry> = None;
@@ -221,6 +221,9 @@ fn parse_atom(body: &str) -> Result<Vec<AtomEntry>, EngineError> {
                     }
                 }
             }
+            Event::GeneralRef(reference) if field.is_some() => {
+                captured.push_str(&crate::engine::util::resolve_reference(&reference));
+            }
             Event::Text(text) => {
                 if field.is_some() {
                     {
@@ -235,7 +238,7 @@ fn parse_atom(body: &str) -> Result<Vec<AtomEntry>, EngineError> {
                         entries.push(entry);
                     }
                 } else if let (Some(entry), Some(field)) = (entry.as_mut(), field) {
-                    let value = std::mem::take(&mut captured);
+                    let value = captured.trim().to_owned();
                     match field {
                         Field::Title => entry.title = value,
                         Field::Id => entry.id = value,
@@ -336,6 +339,12 @@ mod tests {
 
     fn engine() -> Arc<Arxiv> {
         Arxiv::from_config(&EngineConfig::new("arxiv", "arxiv", "arx", &["science"])).unwrap()
+    }
+
+    #[test]
+    fn atom_preserves_spacing_and_decodes_references_once() {
+        let xml = "<feed><entry><title>  A &amp; B &#945; &amp;lt;  </title></entry></feed>";
+        assert_eq!(parse_atom(xml).unwrap()[0].title, "A & B α &lt;");
     }
 
     #[test]
