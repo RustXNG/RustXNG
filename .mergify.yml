@@ -1,0 +1,52 @@
+merge_queue:
+  mode: serial
+  max_parallel_checks: 1
+  reset_on_external_merge: always
+  queue_controls_comment: false
+  status_comments: outcomes
+
+queue_rules:
+  - name: main
+    batch_size: 1
+    max_checks_retries: 0
+    branch_protection_injection_mode: queue
+    merge_method: squash
+    update_method: merge
+    queue_conditions:
+      - base = main
+      - -draft
+      - -conflict
+      - -closed
+      - -label = merge:hold
+      - -label = needs-design
+      - -label = needs-ci
+      - "#changes-requested-reviews-by = 0"
+      - "#review-threads-unresolved = 0"
+      - or:
+          - author = sahenjp
+          - approved-reviews-by = sahenjp
+
+priority_rules:
+  - name: fast
+    conditions:
+      - label = merge:fast
+    priority: high
+    allow_checks_interruption: false
+
+pull_request_rules:
+  - name: Queue eligible changes
+    conditions: []
+    actions:
+      queue: {}
+
+  - name: Track conflicts with main
+    conditions:
+      - base = main
+      - conflict
+    actions:
+      label:
+        toggle:
+          - conflict
+      comment:
+        message: |
+          @{{ author }} Please resolve the conflict with main. The conflict label will clear automatically.
