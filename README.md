@@ -42,7 +42,7 @@ Verify the SHA-256 sidecar next to any downloaded asset before running it.
 
 The [official image](https://github.com/orgs/RustXNG/packages/container/package/rustxng) supports Linux on AMD64 and ARM64.
 <!-- x-release-please-start-version -->
-Use `latest` to follow stable releases, or pin a versioned tag such as `ghcr.io/rustxng/rustxng:0.70.1`:
+Use `latest` to follow stable releases, or pin a versioned tag such as `ghcr.io/rustxng/rustxng:0.71.0`:
 <!-- x-release-please-end -->
 
 ```bash

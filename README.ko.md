@@ -42,7 +42,7 @@ cargo install rustxng --locked
 
 [공식 이미지](https://github.com/orgs/RustXNG/packages/container/package/rustxng)는 Linux AMD64와 ARM64를 지원합니다.
 <!-- x-release-please-start-version -->
-최신 안정 버전을 쓰려면 `latest`를, 버전을 고정하려면 `ghcr.io/rustxng/rustxng:0.70.1`을 지정하세요.
+최신 안정 버전을 쓰려면 `latest`를, 버전을 고정하려면 `ghcr.io/rustxng/rustxng:0.71.0`을 지정하세요.
 <!-- x-release-please-end -->
 
 ```bash

@@ -3,6 +3,20 @@
 
 このファイルの形式は [Keep a Changelog](https://keepachangelog.com/ja/1.1.0/) に従います。バージョニング方針は本文末尾の「セマンティックバージョニング」を参照してください。
 
+## [0.71.0](https://github.com/RustXNG/RustXNG/compare/v0.70.1...v0.71.0) (2026-12-18)
+
+
+### Features
+
+* **site:** add bilingual Astro product site for xng.sahen.site ([e638211](https://github.com/RustXNG/RustXNG/commit/e638211d0cfc124b65a193705c85791f4b7d9b96))
+* **site:** add IP-based language routing on Cloudflare Pages ([0fe672a](https://github.com/RustXNG/RustXNG/commit/0fe672a84010beaec0ae2f9f209c0b2fffe30a93))
+
+
+### Bug Fixes
+
+* **index:** retry commits while a Windows reader holds the metadata ([#171](https://github.com/RustXNG/RustXNG/issues/171)) ([36efbe4](https://github.com/RustXNG/RustXNG/commit/36efbe4ff67c30e7b26480ee70ceed554f161208))
+* **release:** isolate version markers from IPs, sync SDKs, and patch site deps ([#176](https://github.com/RustXNG/RustXNG/issues/176)) ([667ba56](https://github.com/RustXNG/RustXNG/commit/667ba56992e5a33b12e214b63df09c97ac67246f))
+
 ## [0.70.1](https://github.com/RustXNG/RustXNG/compare/v0.70.0...v0.70.1) (2026-12-18)
 
 ### Bug Fixes
