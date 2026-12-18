@@ -45,6 +45,10 @@
       {
         "context": "mysql-integration",
         "app_id": 15368
+      },
+      {
+        "context": "sdk",
+        "app_id": 15368
       }
     ]
   },

@@ -13,7 +13,7 @@ is retained (`enforce_admins=false`); this is not an unrestricted bypass for ord
 Before the first write invitation, follow [MAINTAINERS.md](../../MAINTAINERS.md) and require one approval.
 
 Required checks cover Linux/macOS/Windows, no-default-features, msrv, docker, linux-arm64,
-workflow-lint, security / audit, docker-arm64 and mysql-integration. PR branches must update to this CI base.
+workflow-lint, security / audit, docker-arm64, mysql-integration and sdk. PR branches must update to this CI base.
 
 [CodeQL quality](../workflows/code-quality.yml) checks Rust, Python and JavaScript/TypeScript
 on pull requests, pushes to main and a weekly schedule. It runs the code quality suites only
