@@ -47,10 +47,6 @@ jobs:
           $pdf = Get-ChildItem "$env:ChocolateyInstall\lib\poppler\tools" -Filter pdftotext.exe -Recurse | Select-Object -First 1
           if (-not $pdf) { throw 'pdftotext.exe was not installed' }
           $pdf.DirectoryName | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-      - name: Warm up Poppler before timed PDF tests
-        if: runner.os == 'Windows'
-        timeout-minutes: 2
-        run: pdftotext tests/fixtures/empty.pdf -
       - name: Format
         run: cargo fmt --all --check
       - name: Clippy

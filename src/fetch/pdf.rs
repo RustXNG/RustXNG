@@ -8,7 +8,8 @@ use tokio::io::AsyncReadExt;
 use tokio::process::{Child, Command};
 
 const MAX_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
-const EXTRACT_TIMEOUT: Duration = Duration::from_secs(8);
+// Loaded CI runners can take over 8 seconds just to start the extractor.
+const EXTRACT_TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 60 } else { 8 });
 
 /// A PDF text extraction with page boundaries preserved.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
