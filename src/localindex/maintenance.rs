@@ -22,7 +22,7 @@ use super::files::{LimitedString, limited_string, open_checked, open_regular, re
 use super::schedule::SCHEDULE_FILE;
 use super::schema::{Fields, INDEX_META_FILE, IndexMeta, SCHEMA_VERSION};
 use super::vector::{VECTORS_FILE, VectorStore};
-use super::{LocalIndex, Page, indexed_now, new_writer, tokenizer};
+use super::{LocalIndex, Page, commit_writer, indexed_now, new_writer, tokenizer};
 
 /// Lists the files of a backup with their checksums.
 pub const BACKUP_MANIFEST_FILE: &str = "backup-manifest.json";
@@ -153,7 +153,7 @@ impl LocalIndex {
         validate_managed_index(&self.index)?;
         let bytes_before = directory_bytes(&self.path)?;
         let mut current = slot.take().ok_or("index writer is closed")?;
-        let committed = current.commit().map_err(|error| format!("commit: {error}"));
+        let committed = commit_writer(&mut current);
         // Background merges hold segments, so they must end first.
         let finished = current
             .wait_merging_threads()
@@ -194,9 +194,7 @@ impl LocalIndex {
                 .map_err(|error| format!("merge segments: {error}"))?;
         }
         let count = segments.len();
-        writer
-            .commit()
-            .map_err(|error| format!("commit: {error}"))?;
+        commit_writer(writer)?;
         // Files stay alive while this handle or its reader refers to them.
         drop(segments);
         self.reload()?;
