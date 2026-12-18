@@ -154,10 +154,11 @@ sum(rate(searxng_search_duration_seconds_sum[5m]))
 
 ## GitHub Actions による運用監視
 
-`maintenance` は毎日 06:17 JST に実行予定です。月曜と手動実行時には
+`maintenance` は毎日 06:17 JST と main への push 時に実行します。月曜と手動実行時には
 Actions の Summary に未解決の Issue と PR を最大 100 件掲載します。
 夜間評価とセキュリティ監査は直近の定期実行が 2 回連続で失敗すると
 Issue を作成し、次の成功を確認すると自動で閉じます。
+定期実行そのものが 3 日以上ない場合も、別の Issue で知らせます。
 手動実行でも同じ判定と Issue 更新を行います。
 
 インスタンス監視を使う場合は、Actions のリポジトリシークレット

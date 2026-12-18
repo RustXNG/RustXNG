@@ -3,13 +3,20 @@ import json
 import os
 import re
 import subprocess
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from urllib.request import urlopen
 
 
 def api(path, *args):
     repo = os.environ["GITHUB_REPOSITORY"]
     return json.loads(subprocess.check_output(["gh", "api", f"repos/{repo}/{path}", *args]))
+
+
+STALE_AFTER = timedelta(days=3)
+
+
+def is_stale(runs, now):
+    return not runs or now - datetime.fromisoformat(runs[0]["created_at"]) > STALE_AFTER
 
 
 def scheduled_state(runs):
@@ -57,6 +64,10 @@ def main():
             link = runs[0]["html_url"]
             reconcile(issues, workflow, state, f"Two consecutive scheduled failures. [Latest run]({link})")
             report.append(f"- [{workflow}]({link}) — {runs[0]['conclusion']}")
+        stale = is_stale(runs, datetime.now(timezone.utc))
+        reconcile(issues, f"{workflow} schedule", stale, "No completed scheduled run in the last 3 days. Check that the workflow and its schedule are enabled.")
+        if stale:
+            report.append(f"- {workflow} の定期実行が 3 日以上ありません")
     url = os.getenv("METRICS_URL")
     if url:
         try:

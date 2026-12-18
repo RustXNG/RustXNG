@@ -1,4 +1,5 @@
 import unittest
+from datetime import datetime, timezone
 from unittest.mock import patch
 
 import maintenance as m
@@ -12,6 +13,12 @@ class MaintenanceTests(unittest.TestCase):
             (["success", "failure"], False),
         ]:
             self.assertIs(m.scheduled_state([{"conclusion": v} for v in values]), expected)
+
+    def test_schedule_staleness(self):
+        now = datetime(2026, 12, 18, tzinfo=timezone.utc)
+        self.assertTrue(m.is_stale([], now))
+        self.assertTrue(m.is_stale([{"created_at": "2026-11-21T22:41:06Z"}], now))
+        self.assertFalse(m.is_stale([{"created_at": "2026-12-16T22:41:06Z"}], now))
 
     def test_engine_thresholds(self):
         def sample(errors, suspended, count, total):

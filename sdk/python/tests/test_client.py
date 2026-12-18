@@ -8,6 +8,7 @@ parameter encodings, error statuses and the SSE stream.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import sys
 import threading
@@ -26,7 +27,6 @@ from rustxng import (  # noqa: E402
     RustXNGTimeoutError,
 )
 from rustxng.client import (  # noqa: E402
-    SSE_MAX_EVENT_CHARS,
     SSE_MAX_LINE_CHARS,
     _iter_sse_lines,
 )
@@ -281,10 +281,8 @@ class LeakHandler(BaseHTTPRequestHandler):
         self._write(encoded)
 
     def _write(self, payload: bytes) -> None:
-        try:
+        with contextlib.suppress(BrokenPipeError, ConnectionResetError):
             self.wfile.write(payload)
-        except (BrokenPipeError, ConnectionResetError):
-            pass
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -464,13 +462,11 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("content-type", "text/event-stream")
         self.send_header("cache-control", "no-cache")
         self.end_headers()
-        try:
+        with contextlib.suppress(BrokenPipeError, ConnectionResetError):
             for chunk in chunks:
                 self.wfile.write(chunk)
                 self.wfile.flush()
             self.wfile.flush()
-        except (BrokenPipeError, ConnectionResetError):
-            pass
 
 
 class ClientTestCase(unittest.TestCase):
