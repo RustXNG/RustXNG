@@ -1,0 +1,28 @@
+name: maintenance
+on:
+  schedule:
+    - cron: '17 21 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+  issues: write
+  pull-requests: read
+
+concurrency: maintenance-main
+
+jobs:
+  inspect:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check scheduled runs and engine health
+        env:
+          GH_TOKEN: ${{ github.token }}
+          METRICS_URL: ${{ secrets.RUSTXNG_METRICS_URL }}
+        run: python3 tools/maintenance.py
