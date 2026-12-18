@@ -11,7 +11,6 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import {
-  MAX_SSE_EVENT_CHARS,
   MAX_SSE_LINE_CHARS,
   RustXNGClient,
   RustXNGError,

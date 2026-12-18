@@ -20,10 +20,9 @@ Participation is open; repository access is granted explicitly, not by popularit
 | Owner | Access management, repository policy, releases and sensitive escalation | Owner/admin; not granted through the application form |
 
 These project roles are not a promise of equivalent GitHub permission names.
-This is currently a **personal-account repository**: collaborators have write access; organization-style
-Triage/Maintain roles and teams are not available in the same way.
-See [GitHub's personal repository permissions](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/repository-access-and-collaboration/permission-levels-for-a-personal-account-repository).
-A future organization transfer requires a separate owner decision; none is planned or performed automatically.
+The repository belongs to the RustXNG organization, so Triage, Write and Maintain roles are available.
+Grant the narrowest role that fits the agreed work.
+See [GitHub's organization repository roles](https://docs.github.com/en/organizations/managing-user-access-to-your-organizations-repositories/managing-repository-roles/repository-roles-for-an-organization).
 
 ## Apply to maintain an area
 
@@ -53,10 +52,10 @@ A write invitation is sent only after the owner has explicitly selected the acco
 
 ## Releases and access
 
-Version tags matching `v*` are protected: only the owner can create, update, or delete them under the active ruleset.
-Use a new release tag rather than replacing published binaries. Release authority is a project policy, not a claim that a personal repository can technically scope all write permissions.
+Version tags matching `v*` cannot be updated or deleted under the active ruleset. Accounts with write access and release automation can create them.
+Use a new release tag rather than replacing published binaries. Release authority is a project policy, not a claim that repository roles can scope every write permission.
 A write collaborator may also affect Actions and release assets; tag rules do not protect every existing asset.
-Do not grant write access to someone trusted only to triage Issues or review one narrow area.
+Use the Triage role, not write access, for someone trusted only to triage Issues or review one narrow area.
 Access is reviewed when responsibilities change; invitations can be cancelled and access revoked by the owner.
 Inactive maintainers can step back without losing attribution for past work.
 

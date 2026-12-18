@@ -25,6 +25,7 @@ flowchart LR
 - Linux・macOS・WindowsのRustテスト、fmt、Clippy、導入のオフラインスモークテスト。
 - Rust 1.89の最低対応版、既定・slimビルド、ネイティブLinux ARM64。
 - amd64・arm64のコンテナ起動、バージョン、ヘルス確認。
+- PythonとTypeScriptのSDKのテスト。
 - 使い捨てMariaDBでのMySQL・MariaDBエンジンの実接続、パラメーターの束縛、ページング。
 - Pythonの評価器・リリース・監査ポリシーの回帰テスト、プロバイダー台帳、Markdown、actionlint。
 - RustSecの脆弱性と新しい勧告。既知のunsoundness・保守終了は期限付きの一覧に残し、隠して除外しない。
@@ -65,7 +66,7 @@ Actionsの`release`は手動でも起動できます。既定は`dry_run = true`
 
 ## 定期チェック
 
-`security-audit`は毎日、最新の勧告を取得します。`nightly-offline`は保存観測の再集計、台帳、回帰テストを実行します。
+`security-audit`は毎日、最新の勧告を取得します。`nightly-offline`は保存観測の再集計、台帳、回帰テスト、fuzzハーネスのビルドと短時間の実行を行います。
 外部検索先に自動で負荷をかける定期ベンチは停止しました。新しいライブ評価は[プロバイダー確認](PROVIDERS.md)を踏まえ、構成と条件を決めて実行します。
 
 標準トークンで作成したタグは後続のpushワークフローを発火させず、PRのワークフローは実行承認待ちになります。

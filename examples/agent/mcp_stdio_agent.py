@@ -15,6 +15,7 @@ Standard library only. Usage:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import math
 import os
@@ -104,10 +105,8 @@ class StdioClient:
         self._send({"jsonrpc": "2.0", "method": method})
 
     def close(self) -> None:
-        try:
+        with contextlib.suppress(OSError):
             self.process.stdin.close()
-        except OSError:
-            pass
         try:
             self.process.wait(timeout=10)
         except subprocess.TimeoutExpired:

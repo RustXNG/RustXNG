@@ -22,16 +22,15 @@ or contribute without access through a fork and PR. See [GOVERNANCE.md](GOVERNAN
    Enable code-owner review only after the mapping can support review of the owner's own PRs.
 5. Confirm version-tag protection, private vulnerability reporting, and read-only workflow tokens remain enabled.
 6. Confirm the candidate is trusted with repository-wide write, including its implications for Actions and release assets.
-   Personal-repository write cannot be restricted to one directory; version-tag rules do not make every asset immutable.
-   If that trust is not appropriate, keep the role as a public reviewer or consider organization roles separately.
+   Write access cannot be restricted to one directory; version-tag rules do not make every asset immutable.
+   If that trust is not appropriate, keep the role as a public reviewer or grant Triage.
 7. Only then send a collaborator invitation. Do not grant admin access as the default next step.
 8. After acceptance, verify the actual permission, agree escalation and review availability, and record the decision.
 
 ## Owner commands
 
 These are operator examples, **not automatic onboarding**. Replace `GITHUB_LOGIN` only after explicit approval.
-The repository is personal-owned; use the collaborator write permission (`push` in the REST API), not an invented
-personal-repository `maintain` or `triage` tier.
+The repository is organization-owned; choose `triage`, `push` or `maintain` in the REST API to match the agreed work.
 
 ```bash
 # Verify the account and current permission first.

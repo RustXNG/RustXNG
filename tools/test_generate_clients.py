@@ -292,11 +292,11 @@ class PythonClientTests(unittest.TestCase):
             self.assertIn(name, classes)
         self.assertIn("RustxngClient", classes)
         methods = {
-            node.name
+            member.name
             for node in ast.walk(tree)
             if isinstance(node, ast.ClassDef) and node.name == "RustxngClient"
-            for node in node.body
-            if isinstance(node, ast.FunctionDef)
+            for member in node.body
+            if isinstance(member, ast.FunctionDef)
         }
         for item in generate_clients.operations(SPEC):
             self.assertIn(item["name"], methods)
