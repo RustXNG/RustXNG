@@ -15,6 +15,7 @@ use std::fs::File;
 use std::ops::Bound;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::Duration;
 
 use tantivy::collector::{DocSetCollector, TopDocs};
 use tantivy::directory::MmapDirectory;
@@ -26,7 +27,7 @@ use tantivy::query::{
 use tantivy::schema::{Field, IndexRecordOption, Value};
 use tantivy::{
     DocId, Index, IndexReader, IndexWriter, ReloadPolicy, Score, SegmentReader, TantivyDocument,
-    Term, doc,
+    TantivyError, Term, doc,
 };
 
 pub use maintenance::{BackupManifest, CompactReport, MigrateReport, RestoreReport, VerifyReport};
@@ -121,6 +122,28 @@ fn new_writer(index: &Index) -> Result<IndexWriter, String> {
     index
         .writer(WRITER_MEMORY_BYTES)
         .map_err(|error| format!("writer: {error}"))
+}
+
+/// Commits, waiting out readers that briefly hold `meta.json` open.
+fn commit_writer(writer: &mut IndexWriter) -> Result<(), String> {
+    const ATTEMPTS: u32 = 10;
+    let mut attempt = 1;
+    loop {
+        match writer.commit() {
+            Ok(_) => return Ok(()),
+            // Windows cannot replace an open file, and every reader polls this one.
+            // A failed commit keeps its segments, so committing again is safe.
+            Err(TantivyError::IoError(error))
+                if cfg!(windows)
+                    && error.kind() == std::io::ErrorKind::PermissionDenied
+                    && attempt < ATTEMPTS =>
+            {
+                std::thread::sleep(Duration::from_millis(20) * attempt);
+                attempt += 1;
+            }
+            Err(error) => return Err(format!("commit: {error}")),
+        }
+    }
 }
 
 impl LocalIndex {
@@ -354,7 +377,7 @@ impl LocalIndex {
     /// Flush everything added so far and make it searchable.
     pub fn commit(&self) -> Result<(), String> {
         if self.writer.is_some() {
-            self.with_writer(|writer| writer.commit().map_err(|error| format!("commit: {error}")))?;
+            self.with_writer(commit_writer)?;
         }
         self.reload()
     }
@@ -826,6 +849,40 @@ mod tests {
         let index = LocalIndex::open_for_write(&missing).unwrap();
         index.commit().unwrap();
         assert!(missing.exists());
+    }
+
+    #[test]
+    fn commits_survive_a_reader_that_keeps_opening_the_metadata() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let (dir, index) = temp_index();
+        index.commit().unwrap();
+        let metadata = dir.path().join("meta.json");
+        let done = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !done.load(Ordering::Relaxed) {
+                    let open = File::open(&metadata);
+                    std::thread::sleep(Duration::from_millis(5));
+                    drop(open);
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            });
+            let results: Vec<_> = (0..20)
+                .map(|number| {
+                    index.upsert_page(&Page {
+                        url: &format!("https://example.com/{number}"),
+                        title: "Needle",
+                        body: "needle",
+                        lang: "en",
+                        snippet: "",
+                    })
+                })
+                .collect();
+            done.store(true, Ordering::Relaxed);
+            assert!(results.iter().all(Result::is_ok), "{results:?}");
+        });
+        assert_eq!(index.urls().unwrap().len(), 20);
     }
 
     #[test]
