@@ -11,7 +11,33 @@
       "extra-files": [
         "README.md",
         "README.ja.md",
-        "README.ko.md"
+        "README.ko.md",
+        {
+          "type": "yaml",
+          "path": "docs/openapi.yaml",
+          "jsonpath": "$.info.version"
+        },
+        {
+          "type": "toml",
+          "path": "sdk/python/pyproject.toml",
+          "jsonpath": "$.project.version"
+        },
+        "sdk/python/rustxng/__init__.py",
+        {
+          "type": "json",
+          "path": "sdk/typescript/package.json",
+          "jsonpath": "$.version"
+        },
+        {
+          "type": "json",
+          "path": "sdk/typescript/package-lock.json",
+          "jsonpath": "$.version"
+        },
+        {
+          "type": "json",
+          "path": "sdk/typescript/package-lock.json",
+          "jsonpath": "$.packages[''].version"
+        }
       ]
     }
   }

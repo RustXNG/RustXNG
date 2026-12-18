@@ -12,6 +12,8 @@ import unittest
 from collections import Counter
 from pathlib import Path
 
+import yaml
+
 ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -105,6 +107,42 @@ class DocumentationConsistencyTests(unittest.TestCase):
             self.assertIn("static/logo-wordmark.png", readme, filename)
             self.assertIn("static/logo-wordmark-light.png", readme, filename)
             self.assertIn('alt="RustXNG"', readme, filename)
+
+    def test_release_please_blocks_exclude_ip_addresses_and_versions_agree(self) -> None:
+        # Generic x-release-please blocks rewrite any X.Y.Z substring inside them,
+        # which previously corrupted 127.0.0.1 and 0.0.0.0 in Docker examples.
+        block_re = re.compile(
+            r"<!--\s*x-release-please-start-version\s*-->(.*?)<!--\s*x-release-please-end\s*-->",
+            re.S,
+        )
+        ipv4_re = re.compile(r"\b\d+\.\d+\.\d+\.\d+\b")
+        expected = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
+        for filename in ("README.md", "README.ja.md", "README.ko.md"):
+            text = (ROOT / filename).read_text(encoding="utf-8")
+            blocks = block_re.findall(text)
+            self.assertTrue(blocks, f"missing release-please version block in {filename}")
+            for block in blocks:
+                self.assertIn(expected, block, filename)
+                self.assertIsNone(ipv4_re.search(block), f"IPv4 address inside release-please block in {filename}")
+
+        manifest = json.loads((ROOT / ".release-please-manifest.json").read_text(encoding="utf-8"))["."]
+        openapi = yaml.safe_load((ROOT / "docs/openapi.yaml").read_text(encoding="utf-8"))["info"]["version"]
+        pyproject = tomllib.loads((ROOT / "sdk/python/pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+        py_init = re.search(
+            r'^__version__\s*=\s*"([^"]+)"',
+            (ROOT / "sdk/python/rustxng/__init__.py").read_text(encoding="utf-8"),
+            re.M,
+        )
+        ts_pkg = json.loads((ROOT / "sdk/typescript/package.json").read_text(encoding="utf-8"))["version"]
+        ts_lock = json.loads((ROOT / "sdk/typescript/package-lock.json").read_text(encoding="utf-8"))
+        self.assertIsNotNone(py_init)
+        self.assertEqual(manifest, expected)
+        self.assertEqual(openapi, expected)
+        self.assertEqual(pyproject, expected)
+        self.assertEqual(py_init.group(1), expected)
+        self.assertEqual(ts_pkg, expected)
+        self.assertEqual(ts_lock["version"], expected)
+        self.assertEqual(ts_lock["packages"][""]["version"], expected)
 
 
 if __name__ == "__main__":

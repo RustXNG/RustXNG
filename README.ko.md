@@ -1,6 +1,6 @@
 # RustXNG
 
-[English](README.md) · [日本語](README.ja.md)
+[English](README.md) · [日本語](README.ja.md) · [웹사이트](https://xng.sahen.site/)
 
 [![技術者倫理 遵守済み](https://img.shields.io/badge/%E6%8A%80%E8%A1%93%E8%80%85%E5%80%AB%E7%90%86-%E9%81%B5%E5%AE%88%E6%B8%88%E3%81%BF-0a0a0a?style=for-the-badge&labelColor=ffffff)](https://技術者倫理.com)
 
@@ -40,15 +40,16 @@ cargo install rustxng --locked
 
 **2. 컨테이너로 실행하는 경우.**
 
-[공식 이미지](https://github.com/orgs/RustXNG/packages/container/package/rustxng)는 Linux AMD64와 ARM64를 지원합니다. 최신 안정 버전을 사용하려면 `latest` 태그를 지정하세요.
-
+[공식 이미지](https://github.com/orgs/RustXNG/packages/container/package/rustxng)는 Linux AMD64와 ARM64를 지원합니다.
 <!-- x-release-please-start-version -->
+최신 안정 버전을 쓰려면 `latest`를, 버전을 고정하려면 `ghcr.io/rustxng/rustxng:0.70.1`을 지정하세요.
+<!-- x-release-please-end -->
+
 ```bash
 docker run --rm -p 127.0.0.1:29483:29483 \
-  -e SEARXNG_PORT=29483 ghcr.io/rustxng/rustxng:0.70.1 \
+  -e SEARXNG_PORT=29483 ghcr.io/rustxng/rustxng:latest \
   --bind 0.0.0.0 --port 29483
 ```
-<!-- x-release-please-end -->
 
 **3. 시작하고 확인하기.**
 

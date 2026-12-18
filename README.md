@@ -1,6 +1,6 @@
 # RustXNG
 
-[日本語](README.ja.md) · [한국어](README.ko.md)
+[日本語](README.ja.md) · [한국어](README.ko.md) · [Website](https://xng.sahen.site/)
 
 [![技術者倫理 遵守済み](https://img.shields.io/badge/%E6%8A%80%E8%A1%93%E8%80%85%E5%80%AB%E7%90%86-%E9%81%B5%E5%AE%88%E6%B8%88%E3%81%BF-0a0a0a?style=for-the-badge&labelColor=ffffff)](https://技術者倫理.com)
 
@@ -40,15 +40,16 @@ Verify the SHA-256 sidecar next to any downloaded asset before running it.
 
 **2. Or run the container.**
 
-The [official image](https://github.com/orgs/RustXNG/packages/container/package/rustxng) supports Linux on AMD64 and ARM64. Use `latest` to follow stable releases.
-
+The [official image](https://github.com/orgs/RustXNG/packages/container/package/rustxng) supports Linux on AMD64 and ARM64.
 <!-- x-release-please-start-version -->
+Use `latest` to follow stable releases, or pin a versioned tag such as `ghcr.io/rustxng/rustxng:0.70.1`:
+<!-- x-release-please-end -->
+
 ```bash
 docker run --rm -p 127.0.0.1:29483:29483 \
-  -e SEARXNG_PORT=29483 ghcr.io/rustxng/rustxng:0.70.1 \
+  -e SEARXNG_PORT=29483 ghcr.io/rustxng/rustxng:latest \
   --bind 0.0.0.0 --port 29483
 ```
-<!-- x-release-please-end -->
 
 **3. Start and verify.**
 
