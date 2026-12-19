@@ -162,7 +162,11 @@ jobs:
             "$SYFT" scan "registry:$IMAGE@$DIGEST" --platform "linux/$arch" \
               --output "cyclonedx-json@1.5=$RUNNER_TEMP/image-$arch.cdx.json"
           done
-          jq -s --arg image "$IMAGE" --arg digest "$DIGEST" '
+          # attest-sbom recognises CycloneDX only when serialNumber is present, so
+          # derive a stable URN from the image digest instead of dropping it.
+          hex="${DIGEST#sha256:}"
+          serial="urn:uuid:${hex:0:8}-${hex:8:4}-${hex:12:4}-${hex:16:4}-${hex:20:12}"
+          jq -s --arg image "$IMAGE" --arg digest "$DIGEST" --arg serial "$serial" '
             def namespace($arch):
               walk(
                 if type == "object" then
@@ -175,12 +179,11 @@ jobs:
               );
             [.[0] | namespace("linux/amd64")] + [.[1] | namespace("linux/arm64")] |
             . as $platforms |
-            $platforms[0] | del(.serialNumber) |
+            $platforms[0] | .serialNumber = $serial |
             .metadata.component = {
-              type: "container", name: $image, version: $digest, "bom-ref": $digest,
-              components: ($platforms | map(.metadata.component + {components: (.components // [])}))
+              type: "container", name: $image, version: $digest, "bom-ref": $digest
             } |
-            del(.components) |
+            .components = ($platforms | map(.metadata.component + {components: (.components // [])})) |
             .dependencies = (
               [{ref: $digest, dependsOn: ($platforms | map(.metadata.component."bom-ref"))}] +
               ($platforms | map(.dependencies // []) | add)

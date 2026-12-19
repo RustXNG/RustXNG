@@ -200,7 +200,7 @@ auth_token = "change-me"
 - **Docker**（Linux AMD64 / ARM64、[GHCR](https://github.com/orgs/RustXNG/packages/container/package/rustxng)）:
 
   <!-- x-release-please-start-version -->
-  安定版は `latest`、版固定は `ghcr.io/rustxng/rustxng:1.0.0-rc.2` のように指定します。
+  安定版は `latest`、版固定は `ghcr.io/rustxng/rustxng:1.0.0-rc.4` のように指定します。
   <!-- x-release-please-end -->
 
   ```bash

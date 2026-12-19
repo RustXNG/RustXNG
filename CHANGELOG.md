@@ -3,6 +3,25 @@
 
 このファイルの形式は [Keep a Changelog](https://keepachangelog.com/ja/1.1.0/) に従います。バージョニング方針は本文末尾の「セマンティックバージョニング」を参照してください。
 
+## [1.0.0-rc.4] - 2026-12-19
+
+### Release Pipeline
+
+* **Container SBOM attestation:** Keep a `serialNumber` (a URN derived from the image digest) on the merged multi-platform CycloneDX document in `.github/workflows/docker.yml`. `actions/attest-sbom` recognizes CycloneDX only when `bomFormat`, `serialNumber` and `specVersion` are all present, so dropping it made the manifest job fail with `Unsupported SBOM format` in the previous candidates.
+
+### Bug Fixes
+
+* **PostgreSQL engine:** Run connect and query under one hard deadline on `tokio-postgres`, so a peer that accepts the connection and stays silent can no longer strand worker threads or exhaust the query permits; whole-second TCP keepalive timers fix connection failures with sub-second engine timeouts.
+* **MySQL engine:** Merge the injected `MAX_EXECUTION_TIME` bound into an existing optimizer hint block.
+* **Web:** Answer a stalled request body with a JSON error when the caller asked for JSON.
+* **Crawler index:** Retry the writer lock briefly so a descriptor inherited by a concurrent fork is not reported as a second writer.
+
+## [1.0.0-rc.3] - 2026-12-19
+
+### Release Pipeline
+
+* **Container SBOM attestation:** Keep top-level CycloneDX `components` when merging amd64 and arm64 Syft SBOMs in `.github/workflows/docker.yml` so `actions/attest-sbom` recognizes and attests the multi-arch image SBOM.
+
 ## [1.0.0-rc.2] - 2026-12-19
 
 ### Release Pipeline

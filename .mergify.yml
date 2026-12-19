@@ -5,6 +5,42 @@ merge_queue:
   queue_controls_comment: false
   status_comments: outcomes
 
+merge_protections_settings:
+  auto_merge_conditions:
+    - base = main
+    - -draft
+    - -conflict
+    - -closed
+    - -label = merge:hold
+    - -label = needs-design
+    - -label = needs-ci
+    - "#changes-requested-reviews-by = 0"
+    - "#review-threads-unresolved = 0"
+    - or:
+        - author = sahenjp
+        - author = dependabot[bot]
+        - author = github-actions[bot]
+        - author = release-please[bot]
+        - approved-reviews-by = sahenjp
+
+merge_protections:
+  - name: required-ci
+    if:
+      - base = main
+    success_conditions:
+      - check-success = test (ubuntu-latest)
+      - check-success = test (macos-latest)
+      - check-success = test (windows-latest)
+      - check-success = no-default-features
+      - check-success = msrv
+      - check-success = docker
+      - check-success = linux-arm64
+      - check-success = workflow-lint
+      - check-success = security / audit
+      - check-success = docker-arm64
+      - check-success = mysql-integration
+      - check-success = sdk
+
 queue_rules:
   - name: main
     batch_size: 1
@@ -35,43 +71,3 @@ priority_rules:
       - label = merge:fast
     priority: high
     allow_checks_interruption: false
-
-pull_request_rules:
-  - name: Auto-approve bot PRs
-    conditions:
-      - base = main
-      - -draft
-      - -closed
-      - -label = merge:hold
-      - -label = needs-design
-      - or:
-          - author = dependabot[bot]
-          - author = github-actions[bot]
-          - author = release-please[bot]
-    actions:
-      review:
-        type: APPROVE
-        message: Automatically approved by Mergify.
-
-  - name: Queue eligible changes
-    conditions: []
-    actions:
-      queue: {}
-
-  - name: Delete head branch after merge
-    conditions:
-      - merged
-    actions:
-      delete_head_branch: {}
-
-  - name: Track conflicts with main
-    conditions:
-      - base = main
-      - conflict
-    actions:
-      label:
-        toggle:
-          - conflict
-      comment:
-        message: |
-          @{{ author }} Please resolve the conflict with main. The conflict label will clear automatically.

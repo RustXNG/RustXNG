@@ -2695,7 +2695,7 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
 name = "rustxng"
-version = "1.0.0-rc.2"
+version = "1.0.0-rc.4"
 dependencies = [
  "askama",
  "axum",

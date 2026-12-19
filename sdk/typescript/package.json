@@ -1,6 +1,6 @@
 {
   "name": "rustxng",
-  "version": "1.0.0-rc.2",
+  "version": "1.0.0-rc.4",
   "description": "Zero-dependency TypeScript client for the RustXNG HTTP API",
   "type": "module",
   "license": "AGPL-3.0-or-later",
@@ -33,6 +33,6 @@
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
-    "typescript": "^5.9.3"
+    "typescript": "^7.0.2"
   }
 }
