@@ -3,6 +3,14 @@
 
 このファイルの形式は [Keep a Changelog](https://keepachangelog.com/ja/1.1.0/) に従います。バージョニング方針は本文末尾の「セマンティックバージョニング」を参照してください。
 
+## [1.0.1](https://github.com/RustXNG/RustXNG/compare/v1.0.0...v1.0.1) (2026-12-19)
+
+
+### Bug Fixes
+
+* **rank:** improve official-domain authority, mixed-script relevance, and page language detection ([339af4a](https://github.com/RustXNG/RustXNG/commit/339af4a6bfba446ff687cce4e814463baace2c55))
+* **results:** filter unmatched MDN-only results ([77bb1d6](https://github.com/RustXNG/RustXNG/commit/77bb1d6f078370afa0be93d03847cc07f139cf4f))
+
 ## [1.0.0] - 2026-12-19
 
 ### Stable Release

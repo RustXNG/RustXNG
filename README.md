@@ -200,7 +200,7 @@ Fetches validate the destination and every redirect against non-public IP ranges
 - **Docker** (Linux AMD64 / ARM64, [GHCR](https://github.com/orgs/RustXNG/packages/container/package/rustxng)):
 
   <!-- x-release-please-start-version -->
-  Use `latest` for stable releases, or pin a version tag such as `ghcr.io/rustxng/rustxng:1.0.0`:
+  Use `latest` for stable releases, or pin a version tag such as `ghcr.io/rustxng/rustxng:1.0.1`:
   <!-- x-release-please-end -->
 
   ```bash
