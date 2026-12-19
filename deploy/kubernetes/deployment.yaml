@@ -44,8 +44,8 @@ spec:
           type: RuntimeDefault
       containers:
         - name: rustxng
-          # Pin a release or ghcr.io/rustxng/rustxng@sha256:<digest>; RC tags look like :1.0.0-rc.3
-          image: ghcr.io/rustxng/rustxng:1.0.0-rc.3
+          # Pin a release or ghcr.io/rustxng/rustxng@sha256:<digest>; RC tags look like :1.0.0-rc.4
+          image: ghcr.io/rustxng/rustxng:1.0.0-rc.4
           # IfNotPresent suits immutable tags and digests; use Always for a tag that can move.
           imagePullPolicy: IfNotPresent
           args: ["--bind", "0.0.0.0", "--port", "29483", "--config", "/app/settings.toml"]

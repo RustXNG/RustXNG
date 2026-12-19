@@ -56,10 +56,10 @@ to `mcp.allowed_hosts`.
 ## Image versions
 
 Pin an immutable release instead of `latest`. The examples use
-`ghcr.io/rustxng/rustxng:1.0.0-rc.3`; replace it with the release you deploy. For a
+`ghcr.io/rustxng/rustxng:1.0.0-rc.4`; replace it with the release you deploy. For a
 byte-exact pin use `ghcr.io/rustxng/rustxng@sha256:<digest>`, printed by
-`docker buildx imagetools inspect ghcr.io/rustxng/rustxng:1.0.0-rc.3`. A release
-candidate is published under its version tag only, for example `:1.0.0-rc.3`,
+`docker buildx imagetools inspect ghcr.io/rustxng/rustxng:1.0.0-rc.4`. A release
+candidate is published under its version tag only, for example `:1.0.0-rc.4`,
 and never moves `latest`.
 
 ## Docker Compose
@@ -103,7 +103,7 @@ docker run -d --name rustxng \
   -v "$PWD/rustxng-data:/var/lib/rustxng" \
   -e SEARXNG_SETTINGS_PATH=/app/settings.toml \
   --memory 512m --cpus 2 \
-  ghcr.io/rustxng/rustxng:1.0.0-rc.3 --bind 0.0.0.0 --port 29483
+  ghcr.io/rustxng/rustxng:1.0.0-rc.4 --bind 0.0.0.0 --port 29483
 ```
 
 ## systemd

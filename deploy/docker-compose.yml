@@ -18,8 +18,8 @@
 services:
   rustxng:
     # Pin a release, never `latest`. Digest form: ghcr.io/rustxng/rustxng@sha256:<digest>
-    # Release candidates use their version tag, e.g. :1.0.0-rc.3
-    image: ghcr.io/rustxng/rustxng:1.0.0-rc.3
+    # Release candidates use their version tag, e.g. :1.0.0-rc.4
+    image: ghcr.io/rustxng/rustxng:1.0.0-rc.4
     container_name: rustxng
     restart: unless-stopped
     user: "10001:10001"
