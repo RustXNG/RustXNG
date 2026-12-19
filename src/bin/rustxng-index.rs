@@ -5438,15 +5438,33 @@ interval = "24h"
         options.evict_on_budget = false;
         options.prune_missing = false;
         crawl_plan(&options, server.client()).unwrap();
+        let read_file = |path: &Path| {
+            const ATTEMPTS: u32 = 10;
+            const ERROR_LOCK_VIOLATION: i32 = 33;
+            let mut attempt = 1;
+            loop {
+                match std::fs::read(path) {
+                    Ok(bytes) => return bytes,
+                    // Tantivy's watcher and GC threads can briefly hold lock
+                    // files after LocalIndex drops on Windows.
+                    Err(error)
+                        if cfg!(windows)
+                            && error.raw_os_error() == Some(ERROR_LOCK_VIOLATION)
+                            && attempt < ATTEMPTS =>
+                    {
+                        std::thread::sleep(Duration::from_millis(20) * attempt);
+                        attempt += 1;
+                    }
+                    Err(error) => panic!("read {path:?}: {error}"),
+                }
+            }
+        };
         let snapshot = || {
             let files = std::fs::read_dir(&options.index).unwrap();
             files
                 .map(|entry| {
                     let path = entry.unwrap().path();
-                    (
-                        path.file_name().unwrap().to_owned(),
-                        std::fs::read(path).unwrap(),
-                    )
+                    (path.file_name().unwrap().to_owned(), read_file(&path))
                 })
                 .collect::<HashMap<_, _>>()
         };
