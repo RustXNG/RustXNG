@@ -3,6 +3,14 @@
 
 このファイルの形式は [Keep a Changelog](https://keepachangelog.com/ja/1.1.0/) に従います。バージョニング方針は本文末尾の「セマンティックバージョニング」を参照してください。
 
+## [1.0.0] - 2026-12-19
+
+### Stable Release
+
+* **First Stable Release (`v1.0.0`):** Promotes `v1.0.0-rc.4` to GA with frozen HTTP API (`docs/openapi.yaml`), MCP Streamable HTTP & stdio contracts (4 read-only tools), configuration schema (`settings_schema_version = 1`), Tantivy local index schema v4, Python/TypeScript/Rust SDKs, production deployment kit (`deploy/`), and signed multi-platform release supply chain (CycloneDX 1.5 SBOM attestation, aggregate `SHA256SUMS`, and build provenance).
+* **Hardening Summary (since `v0.70.1`):** Opt-in `db-engines` feature (`default = []`), dead-adapter/plugin/helper pruning (35 enabled / 178 total entries in `standard`), `locale` SSRF and initial URL destination guards, linear HTML nesting & attribute-count DoS guards, XML depth/node limits, socket read/write deadlines and per-IP connection cap, streaming `IdleTracker`, async `tokio-postgres` / bounded MySQL/MariaDB/SQLite/MongoDB/Valkey engines, `rustxng-index` origin+path-boundary pruning and `rustxng-wikidump` transfer/reaping guarantees, infobox image proxy signing, open-tab autocomplete cookie respect, and `POST /preferences` CSRF protection.
+* **Verified Release Candidate:** `v1.0.0-rc.4` passed all 16 CI jobs (Linux, macOS, Windows, ARM64, MSRV, no-default-features, MySQL integration, Playwright, Docker amd64/arm64, SDKs, site, security audit), full multi-arch release publication with attested CycloneDX SBOM, and all 15 offline benchmark floors (p50 0.58 ms, 2,528 RPS at C=16, 31.9 MiB RSS, nDCG@10 0.9173).
+
 ## [1.0.0-rc.4] - 2026-12-19
 
 ### Release Pipeline

@@ -1,6 +1,6 @@
 # CURRENT_STATE — RustXNG
 
-基準日 2026-12-19。対象は `v1.0.0-rc.4`（安定化・契約凍結マイルストーン）で、`v1.0.0-rc.4` へ向けた段階リリース（`v0.80.0` → `v0.90.0` → `v1.0.0-rc.4` → `v1.0.0-rc.4`）の状態を記録する。
+基準日 2026-12-19。対象は `v1.0.0`（正式安定版リリース）で、段階リリース（`v0.80.0` → `v0.90.0` → `v0.95.1` → `v1.0.0-rc.4` → `v1.0.0`）の状態を記録する。
 
 ## 何であるか
 
@@ -10,7 +10,7 @@ RustXNG はセルフホスト型のメタ検索エンジンです。外部プロ
 
 | 項目 | 値 | 確認方法 |
 | --- | --- | --- |
-| パッケージ | `rustxng 1.0.0-rc.4`、edition 2024、MSRV 1.89。`v1.0.0-rc.4` へ段階整備中 | `Cargo.toml` |
+| パッケージ | `rustxng 1.0.0`、edition 2024、MSRV 1.89。正式安定版 `v1.0.0` | `Cargo.toml` |
 | feature | `default = []`。データベース検索元は `--features db-engines` の opt-in | `Cargo.toml` |
 | バイナリ | `rustxng`、`rustxng-index`、`rustxng-wikidump` | `Cargo.toml`、`src/bin/` |
 | エンジン実装 | `src/engines/` の Rust ファイル 155 件。未検証・使えないアダプター群（計 73 モジュール）を削除済み | `git ls-files 'src/engines/*.rs'` |
@@ -56,7 +56,7 @@ MCP ツールは `search`、`read_page`、`scrape_page`、`research` の 4 件�
 - `deploy/` に Docker Compose、systemd、Kubernetes、nginx、Caddy の構成例がある。
 - リリースワークフローは CycloneDX SBOM、集約 `SHA256SUMS`、build-provenance attestation を生成する。コンテナイメージにも SBOM と provenance を付ける。
 - 公開契約は英語の [OpenAPI 定義](../openapi.yaml)、[STABILITY.md](../STABILITY.md)、[ARCHITECTURE.md](../ARCHITECTURE.md)、[OPERATIONS.md](../OPERATIONS.md)、[CLI.md](../CLI.md)、[MIGRATION.md](../MIGRATION.md)、[SUPPORT.md](../SUPPORT.md) に整理済み。
-- Python / TypeScript SDK と Rust クライアント（`src/client.rs`）は `1.0.0-rc.4` の現行 API に同期している。
+- Python / TypeScript SDK と Rust クライアント（`src/client.rs`）は `1.0.0` の現行 API に同期している。
 
 ## 検証（ローカル / オフライン）
 
