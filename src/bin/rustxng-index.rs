@@ -5441,12 +5441,13 @@ interval = "24h"
         let snapshot = || {
             let files = std::fs::read_dir(&options.index).unwrap();
             files
-                .map(|entry| {
+                .filter_map(|entry| {
                     let path = entry.unwrap().path();
-                    (
-                        path.file_name().unwrap().to_owned(),
-                        std::fs::read(path).unwrap(),
-                    )
+                    let name = path.file_name().unwrap().to_owned();
+                    if name.to_string_lossy().ends_with(".lock") {
+                        return None;
+                    }
+                    Some((name, std::fs::read(path).unwrap()))
                 })
                 .collect::<HashMap<_, _>>()
         };
