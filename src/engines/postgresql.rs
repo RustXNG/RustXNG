@@ -414,6 +414,52 @@ mod tests {
         settings
     }
 
+    /// A local listener that either holds accepted sockets open and silent or
+    /// closes them at once; the thread stops and is joined on drop.
+    struct Peer {
+        port: u16,
+        stop: Arc<std::sync::atomic::AtomicBool>,
+        handle: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl Peer {
+        fn start(hold: bool) -> Self {
+            use std::sync::atomic::Ordering;
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let flag = stop.clone();
+            let handle = std::thread::spawn(move || {
+                let mut held = Vec::new();
+                while !flag.load(Ordering::Relaxed) {
+                    match listener.accept() {
+                        Ok((stream, _)) if hold => held.push(stream),
+                        Ok(_) => {}
+                        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                        Err(_) => break,
+                    }
+                }
+            });
+            Self {
+                port,
+                stop,
+                handle: Some(handle),
+            }
+        }
+    }
+
+    impl Drop for Peer {
+        fn drop(&mut self) {
+            self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            if let Some(handle) = self.handle.take() {
+                let _ = handle.join();
+            }
+        }
+    }
+
     #[test]
     fn sub_second_timeouts_keep_whole_second_keepalives() {
         let engine = Postgresql::from_config(&settings_for(1, 0.2)).expect("engine");
@@ -428,16 +474,12 @@ mod tests {
             .enable_all()
             .build()
             .unwrap();
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let engine =
-            Postgresql::from_config(&settings_for(listener.local_addr().unwrap().port(), 0.2))
-                .expect("engine");
-        let closer = std::thread::spawn(move || drop(listener.accept()));
+        let peer = Peer::start(false);
+        let engine = Postgresql::from_config(&settings_for(peer.port, 0.2)).expect("engine");
         let error = runtime
             .block_on(engine.config().connect(tokio_postgres::NoTls))
             .err()
             .expect("a closed peer never completes the handshake");
-        closer.join().unwrap();
         assert!(
             !format!("{error:?}").contains("Invalid argument"),
             "{error:?}"
@@ -446,18 +488,8 @@ mod tests {
 
     #[test]
     fn silent_peers_time_out_and_release_every_permit() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let engine =
-            Postgresql::from_config(&settings_for(listener.local_addr().unwrap().port(), 0.3))
-                .expect("engine");
-        let held = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let keeper = held.clone();
-        // Detached on purpose: it blocks in accept once the test is done.
-        std::thread::spawn(move || {
-            while let Ok((stream, _)) = listener.accept() {
-                keeper.lock().unwrap().push(stream);
-            }
-        });
+        let peer = Peer::start(true);
+        let engine = Postgresql::from_config(&settings_for(peer.port, 0.3)).expect("engine");
         let query = Query::parse("rust", &crate::engine::EngineRegistry::default(), &[]);
         // More attempts than permits: a leaked permit would turn the last into
         // "too many concurrent queries".
