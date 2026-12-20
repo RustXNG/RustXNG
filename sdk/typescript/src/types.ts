@@ -335,6 +335,16 @@ export interface ResearchReport {
   [key: string]: unknown;
 }
 
+/** One engine's availability in `GET /readyz`. */
+export interface EngineReadiness {
+  engine: string;
+  available: boolean;
+  suspended: boolean;
+  resting: boolean;
+  circuit: "closed" | "open" | "half_open" | string;
+  [key: string]: unknown;
+}
+
 /** Answer of `GET /readyz` (200 = ready, 503 = not searchable). */
 export interface Readiness {
   ready: boolean;
@@ -345,6 +355,8 @@ export interface Readiness {
   settings_schema_version?: number;
   /** Configured sources that are broken; omitted when there are none. */
   degraded?: string[];
+  /** Per-engine availability; absent on older servers. */
+  engine_status?: EngineReadiness[];
   [key: string]: unknown;
 }
 

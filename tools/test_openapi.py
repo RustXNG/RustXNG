@@ -203,6 +203,7 @@ class OpenApiContractTests(unittest.TestCase):
             ("QueryUnderstanding", "query.rs"),
             ("QueryTerm", "query.rs"),
             ("EngineStats", "engine/state.rs"),
+            ("EngineReadiness", "diagnostics.rs"),
         ):
             code = (ROOT / "src" / source).read_text(encoding="utf-8")
             struct = re.search(rf"pub struct {name} \{{(.*?)\n\}}", code, re.S)

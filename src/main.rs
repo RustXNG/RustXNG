@@ -353,9 +353,11 @@ async fn run() -> ExitCode {
             &searcher.settings,
             searcher.local_index.is_some(),
             searcher.wiki_index.is_some(),
-        );
-        // No search has run yet, so only the circuit policy can be reported
-        // here. The live per-engine phases are on `/stats` and `/metrics`.
+        )
+        .with_engine_snapshots(&searcher.engine_snapshots());
+        // No search has run yet, so engine_status is idle except for engines
+        // that failed to initialise. Live phases after traffic are on `/stats`
+        // and `/metrics`; the circuit policy itself is reported below.
         let circuit = &searcher.settings.search.circuit;
         let report = serde_json::json!({
             "profile": profile.name(),
@@ -365,6 +367,7 @@ async fn run() -> ExitCode {
             "local_index": readiness.local_index,
             "reasons": readiness.reasons,
             "degraded": readiness.degraded,
+            "engine_status": readiness.engine_status,
             "warnings": warnings,
             "circuit": {
                 "enabled": circuit.enabled,

@@ -543,6 +543,22 @@ class ResearchReport:
 
 
 @dataclass
+class EngineReadiness:
+    """One engine's availability in ``GET /readyz``."""
+
+    engine: str = ""
+    available: bool = False
+    suspended: bool = False
+    resting: bool = False
+    circuit: str = "closed"
+    extra: dict[str, Any] = field(default_factory=dict)
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> Self:
+        return _build(cls, data)
+
+
+@dataclass
 class Readiness:
     """Answer of ``GET /readyz`` (200 = ready, 503 = not searchable)."""
 
@@ -554,7 +570,12 @@ class Readiness:
     # Declared after ``extra`` to keep positional construction compatible.
     settings_schema_version: int | None = None
     degraded: list[str] = field(default_factory=list)
+    engine_status: list[EngineReadiness] = field(default_factory=list)
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> Self:
-        return _build(cls, data)
+        known, extra = _split(cls, data)
+        known["engine_status"] = [
+            EngineReadiness.from_dict(item) for item in known.get("engine_status", [])
+        ]
+        return cls(**known, extra=extra)

@@ -24,7 +24,7 @@ rustxng mcp [--profile NAME] [--config FILE]     serve MCP tools on stdin/stdout
 | `-c`, `--config <FILE>` | settings file laid over the profile (default: `$SEARXNG_SETTINGS_PATH`) |
 | `-b`, `--bind <ADDRESS>` | listen address (default: `server.bind_address`, loopback by default) |
 | `-p`, `--port <PORT>` | listen port (default: `server.port`, 29483) |
-| `--check-config` | validate settings, build engines, print readiness JSON; opens no socket |
+| `--check-config` | validate settings, build engines, print readiness JSON including `engine_status`; opens no socket |
 | `--check-engines` | probe every enabled engine once; exit code stays 0 unless the profile cannot be built |
 | `--query <TEXT>` | query used by `--check-engines` (default: `rust`) |
 | `--timeout <SECS>` | per-engine deadline for `--check-engines` (default: 5) |

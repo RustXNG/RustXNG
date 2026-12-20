@@ -456,6 +456,34 @@ components:
         circuit_samples:
           type: integer
           minimum: 0
+    EngineReadiness:
+      type: object
+      required:
+        - engine
+        - available
+        - suspended
+        - resting
+        - circuit
+      properties:
+        engine:
+          type: string
+        available:
+          type: boolean
+          description: >-
+            Whether the engine may be picked as a routing target right now:
+            not suspended or resting, and the circuit is not open. A half-open
+            circuit still counts as available.
+        suspended:
+          type: boolean
+        resting:
+          type: boolean
+          description: Temporarily out after a streak of empty results
+        circuit:
+          type: string
+          enum:
+            - closed
+            - open
+            - half_open
     Readiness:
       type: object
       required:
@@ -463,6 +491,7 @@ components:
         - engines
         - local_index
         - reasons
+        - engine_status
       properties:
         settings_schema_version:
           type: integer
@@ -486,6 +515,14 @@ components:
           description: >-
             Configured optional indexes that failed to open while another search
             source remains available. Omitted when empty.
+        engine_status:
+          type: array
+          items:
+            $ref: '#/components/schemas/EngineReadiness'
+          description: >-
+            In-memory state of every configured engine, including engines that
+            failed to initialise. Runtime unavailability does not change
+            `ready` or the HTTP status.
     MappedUrl:
       type: object
       required:
@@ -2799,7 +2836,9 @@ paths:
         With `local_only`, an open local index is required and 503 is answered
         without it.
 
-        No external probing happens.
+        No external probing happens. The JSON body includes `engine_status`
+        for each configured engine; a suspended engine or an open circuit
+        does not by itself change 200 into 503.
       responses:
         '200':
           description: A searchable configuration

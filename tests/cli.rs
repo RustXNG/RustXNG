@@ -79,6 +79,7 @@ fn check_config_reports_a_profile_without_sources() {
     assert_eq!(json["ready"], false, "{json}");
     assert_eq!(json["engines"], 0);
     assert_eq!(json["reasons"].as_array().map(Vec::len), Some(2), "{json}");
+    assert_eq!(json["engine_status"], serde_json::json!([]), "{json}");
 }
 
 #[test]

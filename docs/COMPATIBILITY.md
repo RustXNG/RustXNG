@@ -75,10 +75,10 @@ curl --fail --get 'http://127.0.0.1:29483/search' \
 
 ### ヘルスチェック（`GET /readyz`、上流にない）
 
-`/healthz` はプロセスの応答だけを返します。`/readyz` は構成された検索元の数（`engines`）とローカル索引の有無（`local_index`）を JSON で返し、どちらも無い構成では 503 になります。外部プロバイダーへは問い合わせないため、200 は「手元に検索手段がある」ことを示すだけで、上流の可用性は保証しません。
+`/healthz` はプロセスの応答だけを返します。`/readyz` は構成された検索元の数（`engines`）とローカル索引の有無（`local_index`）に加え、構成された各エンジンの稼働可否（`engine_status`）を JSON で返し、検索元がどちらも無い構成では 503 になります。外部プロバイダーへは問い合わせません。エンジンが休止中でも、構成上検索できるなら 200 のままです。200 は「手元に検索手段がある」ことを示すだけで、上流の可用性は保証しません。
 
 ```json
-{"ready": true, "engines": 35, "local_index": true, "reasons": []}
+{"ready": true, "engines": 35, "local_index": true, "reasons": [], "engine_status": [{"engine": "mwmbl", "available": true, "suspended": false, "resting": false, "circuit": "closed"}]}
 ```
 
 機械可読な API 仕様は [openapi.yaml](openapi.yaml) にあります（`tools/test_openapi.py` がコードとの不一致を検出します）。
