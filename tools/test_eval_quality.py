@@ -52,6 +52,87 @@ class FailureLatencyTest(unittest.TestCase):
         self.assertIn("OSError", report["rows"][2]["error"])
 
 
+class CategoryReportTest(unittest.TestCase):
+    def run_report(self, questions, urls, *flags):
+        with tempfile.TemporaryDirectory() as directory:
+            questions_path = Path(directory) / "questions.json"
+            report_path = Path(directory) / "report.json"
+            questions_path.write_text(json.dumps({"queries": questions}), encoding="utf-8")
+            argv = [
+                "eval_quality.py", "--questions", str(questions_path),
+                "--json", str(report_path), "--delay", "0", *flags,
+            ]
+            stdout = io.StringIO()
+            with (
+                patch("sys.argv", argv),
+                patch("eval_quality.search", side_effect=[
+                    {"urls": items, "millis": 0} for items in urls
+                ]),
+                contextlib.redirect_stdout(stdout),
+            ):
+                self.assertEqual(eval_quality.main(), 0)
+            return json.loads(report_path.read_text(encoding="utf-8")), stdout.getvalue()
+
+    def test_domain_rank_counts_host_matches_independently_from_path_matches(self):
+        questions = [
+            {"id": str(i), "query": "test", "gold": ["https://example.com/answer"]}
+            for i in range(5)
+        ]
+        unrelated = "https://example.com.other.test/answer"
+        report, stdout = self.run_report(questions, [
+            [unrelated] * 4 + ["https://example.com/other"],
+            [unrelated],
+            ["https://WWW.Example.COM:8443/elsewhere"],
+            [unrelated] * 8 + ["https://example.com/answer"],
+            [unrelated] * 10 + ["https://example.com/answer"],
+        ])
+        self.assertEqual([row["domain_rank"] for row in report["rows"]], [5, None, 1, 9, None])
+        self.assertEqual([row["rank"] for row in report["rows"]], [None, None, None, 9, None])
+        self.assertEqual(report["domain_hit@5"], 2)
+        self.assertEqual(report["hit@5"], 0)
+        self.assertEqual(report["hit@10"], 1)
+        self.assertIn("hit@10=1/5  dom@5=2/5", stdout)
+        self.assertNotIn("by_category", report)
+        self.assertNotIn("by_lang_category", report)
+
+    def test_category_groups_include_unknown_category(self):
+        questions = [
+            {"id": "1", "query": "test", "gold": ["https://example.com"], "category": "docs"},
+            {"id": "2", "query": "test", "gold": ["https://example.com"]},
+        ]
+        report, stdout = self.run_report(questions, [["https://example.com"], []], "--by-category")
+        self.assertEqual(set(report["by_category"]), {"docs", "unknown"})
+        self.assertEqual(report["by_category"]["docs"]["hit@10"], 1)
+        self.assertEqual(report["by_category"]["unknown"]["questions"], 1)
+        self.assertNotIn("by_lang_category", report)
+        self.assertIn("by category:", stdout)
+
+    def test_language_category_groups_split_shared_categories(self):
+        questions = [
+            {"id": lang, "query": "test", "gold": ["https://example.com"], "category": "docs", "lang": lang}
+            for lang in ("en", "ja")
+        ]
+        urls = [["https://example.com"], []]
+        report, stdout = self.run_report(questions, urls, "--by-lang", "--by-category")
+        self.assertEqual(set(report["by_lang_category"]), {"en/docs", "ja/docs"})
+        self.assertEqual(report["by_lang_category"]["en/docs"]["domain_hit@5"], 1)
+        self.assertEqual(report["by_lang_category"]["ja/docs"]["domain_hit@5"], 0)
+        self.assertEqual(report["by_category"]["docs"]["questions"], 2)
+        self.assertIn("by language/category:", stdout)
+        lang_report, _ = self.run_report(questions, urls, "--by-lang")
+        self.assertEqual(lang_report["by_language"], report["by_language"])
+        self.assertNotIn("by_category", lang_report)
+        self.assertNotIn("by_lang_category", lang_report)
+
+    def test_empty_report(self):
+        report, stdout = self.run_report([], [], "--by-lang", "--by-category")
+        self.assertEqual(report["questions"], 0)
+        self.assertEqual(report["mrr@10"], 0)
+        self.assertEqual(report["by_category"], {})
+        self.assertEqual(report["by_lang_category"], {})
+        self.assertIn("dom@5=0/0", stdout)
+
+
 # /bin/true exists on Linux but not on macOS or Windows; resolve it once.
 TRUE_BINARY = shutil.which("true")
 FALSE_BINARY = shutil.which("false")

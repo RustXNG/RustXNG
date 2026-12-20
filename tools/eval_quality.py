@@ -3,20 +3,18 @@
 
 For every question the script asks the instance for JSON results and checks
 whether one of the gold URL prefixes matches at a structural path boundary
-in the top k results. It reports
-hit@1 / hit@5 / MRR together with the latency and the response size, which are
-the numbers an agent tool call actually pays for.
+in the top 10 results. It also reports gold-host matches in the top five,
+latency, and response size.
 
 Usage:
     python3 tools/eval_quality.py --base http://127.0.0.1:8905
     python3 tools/eval_quality.py --base http://127.0.0.1:8905 \
         --params "strategy=staged&max_results=10" --json bench/quality-staged.json
     python3 tools/eval_quality.py --questions bench/quality-multilingual.json \
-        --by-lang
+        --by-lang --by-category
 
---by-lang additionally groups hit@1 / hit@5 / MRR@10 by each question's lang
-field. The default report is unchanged, so recorded numbers for the existing
-question files stay comparable.
+Use --by-lang or --by-category to group the metrics by language or category.
+Use both flags to also group by language/category.
 """
 
 from __future__ import annotations
@@ -31,6 +29,7 @@ import time
 import urllib.parse
 import urllib.request
 from pathlib import Path
+from typing import Callable
 
 from reference_urls import first_hit_rank
 
@@ -71,32 +70,67 @@ def hit_rank(urls: list[str], gold: list[str]) -> int | None:
     return first_hit_rank(urls[:10], gold)
 
 
+def normalized_host(url: str) -> str | None:
+    try:
+        host = urllib.parse.urlsplit(url).hostname
+    except ValueError:
+        return None
+    return (host or "").lower().removeprefix("www.") or None
+
+
+def domain_hit_rank(urls: list[str], gold: list[str]) -> int | None:
+    hosts = {normalized_host(url) for url in gold}
+    hosts.discard(None)
+    return next(
+        (rank for rank, url in enumerate(urls[:10], 1) if normalized_host(url) in hosts),
+        None,
+    )
+
+
 def summarize(rows: list[dict]) -> dict:
-    """Quality counters for one slice of a run (all questions or one language)."""
     total = len(rows)
     hits5 = sum(1 for row in rows if row["rank"] is not None and row["rank"] <= 5)
     hits1 = sum(1 for row in rows if row["rank"] == 1)
-    mrr = sum(1.0 / row["rank"] for row in rows if row["rank"] is not None) / total
+    hits10 = sum(1 for row in rows if row["rank"] is not None and row["rank"] <= 10)
+    domain_hits5 = sum(1 for row in rows if 1 <= (row.get("domain_rank") or 0) <= 5)
+    mrr = sum(1.0 / row["rank"] for row in rows if row["rank"] is not None) / max(total, 1)
     latencies = [row["millis"] for row in rows]
     return {
         "questions": total,
         "hit@1": hits1,
         "hit@5": hits5,
+        "hit@10": hits10,
+        "domain_hit@5": domain_hits5,
         "mrr@10": round(mrr, 3),
         "median_ms": round(statistics.median(latencies), 1) if latencies else 0,
     }
 
 
-def by_language(rows: list[dict]) -> dict[str, dict]:
-    """Group rows by their lang field, in the order the languages first appear.
-
-    Rows without the field go under "unknown", so a mixed file still reports
-    every question exactly once.
-    """
+def summarize_groups(rows: list[dict], key: Callable[[dict], str]) -> dict[str, dict]:
     grouped: dict[str, list[dict]] = {}
     for row in rows:
-        grouped.setdefault(str(row.get("lang") or "unknown"), []).append(row)
-    return {lang: summarize(group) for lang, group in grouped.items()}
+        grouped.setdefault(key(row), []).append(row)
+    return {label: summarize(group) for label, group in grouped.items()}
+
+
+def by_language(rows: list[dict]) -> dict[str, dict]:
+    return summarize_groups(rows, lambda row: str(row.get("lang") or "unknown"))
+
+
+def format_summary(group: dict) -> str:
+    count = group["questions"]
+    return (
+        f"questions={count}  hit@1={group['hit@1']}/{count}  hit@5={group['hit@5']}/{count}  "
+        f"hit@10={group['hit@10']}/{count}  dom@5={group['domain_hit@5']}/{count}  "
+        f"MRR@10={group['mrr@10']:.3f}"
+    )
+
+
+def print_groups(label: str, groups: dict[str, dict]) -> None:
+    print(f"by {label}:")
+    width = max(map(len, groups), default=0)
+    for name, group in groups.items():
+        print(f"  {name:<{width}}  {format_summary(group)}  median={group['median_ms']:.0f} ms")
 
 
 def restart_instance(binary: str, port: int, base: str, attempts: int = 40) -> None:
@@ -163,7 +197,12 @@ def main() -> int:
     parser.add_argument(
         "--by-lang",
         action="store_true",
-        help="group hit@1 / hit@5 / MRR by each question's lang field",
+        help="group metrics by each question's lang field",
+    )
+    parser.add_argument(
+        "--by-category",
+        action="store_true",
+        help="group metrics by each question's category field",
     )
     parser.add_argument(
         "--send-language",
@@ -186,7 +225,6 @@ def main() -> int:
     questions = json.loads(Path(args.questions).read_text(encoding="utf-8"))["queries"]
     base = args.base
     rows = []
-    ranks = []
     if args.restart_binary:
         # start a fresh instance for the first batch too
         base = f"http://127.0.0.1:{args.port}"
@@ -209,10 +247,10 @@ def main() -> int:
         if args.send_language and question.get("lang"):
             params["language"] = str(question["lang"])
         result = search(base, question["query"], params, args.timeout, args.retain_payload)
-        rank = hit_rank(result.get("urls") or [], question["gold"])
-        if rank is not None:
-            ranks.append(rank)
-        rows.append({**question, "rank": rank, **result})
+        urls = result.get("urls") or []
+        rank = hit_rank(urls, question["gold"])
+        domain_rank = domain_hit_rank(urls, question["gold"])
+        rows.append({**question, "rank": rank, "domain_rank": domain_rank, **result})
         print(
             f"{question['id']:<18} {('hit@%d' % rank) if rank else 'miss':<8} "
             f"{result.get('millis', 0):>7.0f} ms  {result.get('bytes', 0):>7} B  "
@@ -221,39 +259,33 @@ def main() -> int:
         if args.delay:
             time.sleep(args.delay)
 
-    total = len(rows)
-    hits5 = sum(1 for row in rows if row["rank"] is not None and row["rank"] <= 5)
-    hits1 = sum(1 for row in rows if row["rank"] == 1)
-    mrr = sum(1.0 / row["rank"] for row in rows if row["rank"] is not None) / total
-    latencies = [row["millis"] for row in rows]
     sizes = [row["bytes"] for row in rows if row.get("bytes")]
     report = {
         "base": base,
         "params": extra,
         "send_language": bool(args.send_language),
-        "questions": total,
-        "hit@1": hits1,
-        "hit@5": hits5,
-        "mrr@10": round(mrr, 3),
-        "median_ms": round(statistics.median(latencies), 1) if latencies else 0,
+        **summarize(rows),
         "median_bytes": int(statistics.median(sizes)) if sizes else 0,
         "errors": sum(1 for row in rows if row.get("error")),
         "rows": rows,
     }
     if args.by_lang:
         report["by_language"] = by_language(rows)
+    if args.by_category:
+        report["by_category"] = summarize_groups(rows, lambda row: str(row.get("category") or "unknown"))
+    if args.by_lang and args.by_category:
+        report["by_lang_category"] = summarize_groups(
+            rows, lambda row: f"{row.get('lang') or 'unknown'}/{row.get('category') or 'unknown'}"
+        )
     print()
-    print(f"questions={total}  hit@1={hits1}/{total}  hit@5={hits5}/{total}  MRR@10={mrr:.3f}")
+    print(format_summary(report))
     print(f"median latency={report['median_ms']} ms  median response={report['median_bytes']} B  errors={report['errors']}")
     if args.by_lang:
-        print("by language:")
-        for lang, group in report["by_language"].items():
-            count = group["questions"]
-            print(
-                f"  {lang:<8} questions={count:<3} hit@1={group['hit@1']}/{count}  "
-                f"hit@5={group['hit@5']}/{count}  MRR@10={group['mrr@10']:.3f}  "
-                f"median={group['median_ms']:.0f} ms"
-            )
+        print_groups("language", report["by_language"])
+    if args.by_category:
+        print_groups("category", report["by_category"])
+    if args.by_lang and args.by_category:
+        print_groups("language/category", report["by_lang_category"])
     if args.json_path:
         Path(args.json_path).write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
         print(f"wrote {args.json_path}")

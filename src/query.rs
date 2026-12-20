@@ -713,7 +713,7 @@ const CONCEPTS: &[&[&str]] = &[
     &["documentation", "docs", "ドキュメント", "문서화"],
     &["installation", "install", "インストール", "설치"],
     &["configuration", "configure", "設定", "설정"],
-    &["price", "pricing", "価格", "가격"],
+    &["price", "pricing", "価格", "料金", "가격"],
 ];
 
 /// Do not match short Latin aliases inside words such as "email" or "html".
@@ -1282,7 +1282,15 @@ fn classify_intent(
 /// chose a language.
 pub(crate) fn query_language(query: &str) -> &'static str {
     if query.chars().any(|c| {
-        matches!(c as u32, 0x3040..=0x30ff | 0x3400..=0x4dbf | 0x4e00..=0x9fff | 0xf900..=0xfaff)
+        matches!(
+            c as u32,
+            0x3040..=0x30ff
+                | 0x3400..=0x4dbf
+                | 0x4e00..=0x9fff
+                | 0xf900..=0xfaff
+                | 0xff61..=0xff9f
+                | 0x20000..=0x323af
+        )
     }) {
         "ja"
     } else if query.chars().any(|c| {

@@ -19,7 +19,7 @@ const DEFAULTS: EngineDefaults = EngineDefaults {
     paging: true,
     time_range_support: false,
     safesearch: false,
-    language_support: false,
+    language_support: true,
     weight: 1.0,
     timeout: 4.0,
 };
@@ -41,18 +41,29 @@ impl YahooJapan {
 
 /// True for a result we want, false for Yahoo's own navigation links.
 fn is_organic(url: &str) -> bool {
-    if !url.starts_with("http") {
+    let Ok(url) = url::Url::parse(url) else {
         return false;
-    }
-    let host = url
-        .split_once("://")
-        .map(|(_, rest)| rest)
-        .unwrap_or(url)
-        .split('/')
-        .next()
-        .unwrap_or_default()
-        .to_lowercase();
-    !(host.ends_with("yahoo.co.jp") || host.ends_with("yimg.jp") || host.ends_with("lycorp.co.jp"))
+    };
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    let host = host.trim_end_matches('.');
+    matches!(url.scheme(), "http" | "https")
+        && ![
+            "search.yahoo.co.jp",
+            "rd.yahoo.co.jp",
+            "rds.yahoo.co.jp",
+            "ads.yahoo.co.jp",
+            "ad.yahoo.co.jp",
+            "login.yahoo.co.jp",
+        ]
+        .iter()
+        .any(|domain| {
+            host == *domain
+                || host
+                    .strip_suffix(*domain)
+                    .is_some_and(|prefix| prefix.ends_with('.'))
+        })
 }
 
 impl Engine for YahooJapan {
@@ -69,7 +80,8 @@ impl Engine for YahooJapan {
         ];
         Ok(
             EngineRequest::get(format!("{BASE}?{}", query_string(&pairs)))
-                .header("Accept", "text/html,application/xhtml+xml"),
+                .header("Accept", "text/html,application/xhtml+xml")
+                .header("Accept-Language", "ja,ja-JP;q=0.9"),
         )
     }
 
@@ -91,7 +103,9 @@ impl Engine for YahooJapan {
             if title.is_empty() {
                 continue;
             }
-            let content = text_of(card, "p").unwrap_or_default();
+            let content = text_of(card, "p.sw-Card__summary")
+                .or_else(|| text_of(card, "p"))
+                .unwrap_or_default();
             results.push(ResultBuilder::new(url, title).content(content).build());
         }
         Ok(results)
@@ -107,6 +121,7 @@ mod tests {
         <a class="sw-Card__titleInner" href="https://note.nkmk.me/python-dict-get/">
           <h3 class="sw-Card__titleMain">Pythonの辞書のgetメソッド</h3>
         </a>
+        <p>Breadcrumb</p>
         <p class="sw-Card__summary">辞書からキーの値を取得します。</p>
       </div>
       <div class="sw-Card Algo">
@@ -118,6 +133,7 @@ mod tests {
         <a class="sw-Card__titleInner" href="https://qiita.com/shinsaka/items/80d">
           <h3>Python:辞書型のget()メソッド</h3>
         </a>
+        <p>Fallback summary</p>
       </div>
     </body></html>"##;
 
@@ -138,6 +154,10 @@ mod tests {
             }
             _ => panic!("expected a result"),
         }
+        match &items[1] {
+            EngineItem::Result(result) => assert_eq!(result.content, "Fallback summary"),
+            _ => panic!("expected a result"),
+        }
     }
 
     #[test]
@@ -148,7 +168,33 @@ mod tests {
         let query = Query::parse("test", &registry, &[]);
         let first = engine.build_request(&query, 1).expect("request");
         let second = engine.build_request(&query, 2).expect("request");
+        assert!(engine.meta().language_support);
+        assert_eq!(first.headers["accept-language"], "ja,ja-JP;q=0.9");
         assert!(first.url.contains("b=1"), "{}", first.url);
         assert!(second.url.contains("b=11"), "{}", second.url);
+    }
+
+    #[test]
+    fn keeps_organic_yahoo_sites_and_checks_domain_boundaries() {
+        for host in [
+            "news.yahoo.co.jp",
+            "weather.yahoo.co.jp",
+            "detail.chiebukuro.yahoo.co.jp",
+            "transit.yahoo.co.jp",
+            "finance.yahoo.co.jp",
+            "notyahoo.co.jp",
+            "notsearch.yahoo.co.jp",
+        ] {
+            assert!(is_organic(&format!("https://{host}/item")), "{host}");
+        }
+        for host in [
+            "search.yahoo.co.jp",
+            "r.search.yahoo.co.jp",
+            "rd.yahoo.co.jp",
+            "ads.yahoo.co.jp",
+            "login.yahoo.co.jp",
+        ] {
+            assert!(!is_organic(&format!("https://{host}:443/item")), "{host}");
+        }
     }
 }
