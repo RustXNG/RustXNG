@@ -1324,17 +1324,29 @@ async fn readiness_fields_default_when_an_older_server_omits_them() {
     let older = client.readyz().await.unwrap();
     assert_eq!(older.settings_schema_version, None);
     assert!(older.degraded.is_empty());
+    assert!(older.engine_status.is_empty());
 
     let handler = || async {
         Json(json!({
             "ready": true,
             "settings_schema_version": 1,
-            "degraded": ["the local index could not be opened"]
+            "degraded": ["the local index could not be opened"],
+            "engine_status": [{
+                "engine": "mwmbl",
+                "available": false,
+                "suspended": false,
+                "resting": false,
+                "circuit": "open"
+            }]
         }))
     };
     let base = spawn_app(Router::new().route("/readyz", get(handler))).await;
     let newer = RustXngClient::new(base).unwrap().readyz().await.unwrap();
     assert_eq!(newer.settings_schema_version, Some(1));
     assert_eq!(newer.degraded, ["the local index could not be opened"]);
+    assert_eq!(newer.engine_status.len(), 1);
+    assert_eq!(newer.engine_status[0].engine, "mwmbl");
+    assert!(!newer.engine_status[0].available);
+    assert_eq!(newer.engine_status[0].circuit, "open");
     assert!(newer.extra.is_empty());
 }

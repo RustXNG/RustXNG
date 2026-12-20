@@ -170,7 +170,7 @@ Never publish the port directly. Terminate TLS in front:
 
 - `GET /healthz` → always `200 OK` while the process lives.
 - `GET /readyz` → `200` when at least one engine or an open local index can
-  serve searches; `503` otherwise (JSON body with reasons).
+  serve searches; `503` otherwise (JSON body with reasons and `engine_status`).
 - `GET /metrics` → OpenMetrics text (disable with
   `general.enable_metrics = false`, which answers 404).
 
