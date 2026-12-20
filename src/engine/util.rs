@@ -48,9 +48,45 @@ pub fn clean(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// Elements result pages wrap the matched query terms in, in the middle of a
+/// word or right before punctuation.
+const HIGHLIGHT: &[&str] = &["b", "em", "mark", "strong"];
+
 /// The text of `root` itself.
+///
+/// Text separated by an element is joined with a space, so adjacent cells and
+/// labels stay apart. A [`HIGHLIGHT`] element is not such a boundary: the text
+/// around it reads as written (`<b>Rust</b>'s` is `Rust's`, not `Rust 's`).
 pub fn text(root: ElementRef<'_>) -> String {
-    clean(&root.text().collect::<Vec<_>>().join(" "))
+    let mut out = String::new();
+    // Something other than a highlight began or ended since the last text.
+    let mut boundary = false;
+    // `None` is the end of such a node.
+    let mut stack = vec![Some(*root)];
+    while let Some(step) = stack.pop() {
+        let Some(node) = step else {
+            boundary = true;
+            continue;
+        };
+        if let Some(text) = node.value().as_text() {
+            if boundary && !out.is_empty() {
+                out.push(' ');
+            }
+            boundary = false;
+            out.push_str(text);
+            continue;
+        }
+        let highlight = node
+            .value()
+            .as_element()
+            .is_some_and(|element| HIGHLIGHT.contains(&element.name()));
+        if !highlight {
+            boundary = true;
+            stack.push(None);
+        }
+        stack.extend(node.children().rev().map(Some));
+    }
+    clean(&out)
 }
 
 /// The text of the first child matching `css`.
@@ -849,6 +885,22 @@ mod tests {
     #[test]
     fn javascript_urls_are_rejected() {
         assert!(absolute_url("javascript:alert(1)", "https://example.com").is_none());
+    }
+
+    #[test]
+    fn highlighted_text_reads_as_written_and_other_elements_still_separate() {
+        let html = Html::parse_fragment(
+            "<p>The <b>Tokio</b> <b>runtime</b>. A <strong>meta</strong>search engine \
+             (<em>Rust</em>), <mark>러스트</mark>는\n  빠르다, tokio<b>-rs/</b>tokio</p>\
+             <table><tr><td><span>1.4 GB</span><span>5</span><i>a</i>b<!-- -->c</td></tr></table>",
+        );
+        let paragraph = select_one(&html, "p").unwrap().unwrap();
+        assert_eq!(
+            text(paragraph),
+            "The Tokio runtime. A metasearch engine (Rust), 러스트는 빠르다, tokio-rs/tokio"
+        );
+        let cell = select_one(&html, "td").unwrap().unwrap();
+        assert_eq!(text(cell), "1.4 GB 5 a b c");
     }
 
     #[test]

@@ -145,40 +145,61 @@ fn strip_tags_with_content(text: &str) -> String {
         "mapframe",
         "chem",
     ];
-    let mut out = text.to_string();
+    // One lowered copy serves every tag scan: ASCII lower-casing preserves
+    // byte offsets, so ranges found here map straight onto `text`.
+    let lowered = text.to_ascii_lowercase();
+    let mut ranges: Vec<(usize, usize)> = Vec::new();
     for tag in TAGS {
-        // ASCII lower-casing keeps every byte offset, so one lowered copy
-        // serves the whole pass.
-        let lowered = out.to_ascii_lowercase();
         let open = format!("<{tag}");
         if !lowered.contains(&open) {
             continue;
         }
         let close = format!("</{tag}>");
-        let mut result = String::with_capacity(out.len());
         let mut position = 0usize;
         while let Some(start) = find_tag_start(&lowered[position..], &open).map(|at| position + at)
         {
-            result.push_str(&out[position..start]);
             let tag_end = lowered[start..]
                 .find('>')
                 .map(|end| start + end + 1)
-                .unwrap_or(out.len());
-            if out[start..tag_end].ends_with("/>") {
+                .unwrap_or(text.len());
+            if lowered[start..tag_end].ends_with("/>") {
+                ranges.push((start, tag_end));
                 position = tag_end;
                 continue;
             }
             match lowered[tag_end..].find(&close) {
-                Some(end) => position = tag_end + end + close.len(),
+                Some(end) => {
+                    ranges.push((start, tag_end + end + close.len()));
+                    position = tag_end + end + close.len();
+                }
                 None => {
-                    position = out.len();
+                    ranges.push((start, text.len()));
                     break;
                 }
             }
         }
-        result.push_str(&out[position..]);
-        out = result;
     }
+    strip_ranges(text, ranges)
+}
+
+/// Remove the merged, sorted `ranges` from `text` in one pass.
+fn strip_ranges(text: &str, mut ranges: Vec<(usize, usize)>) -> String {
+    ranges.sort_unstable();
+    let mut out = String::with_capacity(text.len());
+    let mut cursor = 0usize;
+    for (start, end) in ranges {
+        if start < cursor {
+            // Already-removed territory: extend the cursor when this span
+            // reaches past it, otherwise the span is fully covered.
+            if end > cursor {
+                cursor = end;
+            }
+            continue;
+        }
+        out.push_str(&text[cursor..start]);
+        cursor = end;
+    }
+    out.push_str(&text[cursor..]);
     out
 }
 
@@ -305,5 +326,26 @@ mod tests {
         let text = "word ".repeat(500);
         assert_eq!(lead(&text, 50).chars().count(), 50);
         assert_eq!(lead("{{only a template}}", 50), "");
+    }
+
+    #[test]
+    fn nested_same_type_tags_remove_through_the_first_close() {
+        assert_eq!(
+            strip_tags_with_content("<ref>a<ref>b</ref>c</ref>"),
+            "c</ref>"
+        );
+    }
+
+    #[test]
+    fn mixed_case_tag_names_match_case_insensitively() {
+        assert_eq!(
+            strip_tags_with_content("<REF>x</REF>a<Gallery>y</Gallery>b"),
+            "ab"
+        );
+    }
+
+    #[test]
+    fn unclosed_open_tags_remove_through_eof() {
+        assert_eq!(strip_tags_with_content("keep<ref>x"), "keep");
     }
 }

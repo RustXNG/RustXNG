@@ -91,7 +91,11 @@ async function main() {
           return;
         }
         if (!['GET', 'HEAD'].includes(request.method())) throw new Error('unsupported resource method');
-        if (++nextId > 64) throw new Error('too many page resources');
+        // Match the Rust broker cap by serving empty 204 replies past 64 subresources.
+        if (++nextId > 64) {
+          await route.fulfill({ status: 204, body: Buffer.alloc(0) });
+          return;
+        }
         const reply = new Promise(resolve => pending.set(nextId, resolve));
         process.stdout.write(JSON.stringify({
           type: 'fetch', id: nextId, url: request.url(), method: request.method(),

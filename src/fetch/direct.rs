@@ -18,6 +18,7 @@
 //! admitted through this path; it is never shared with engine response caching.
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::fmt::Write as _;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -121,6 +122,59 @@ const ROBOTS_TTL: Duration = Duration::from_secs(3600);
 const MAX_ROBOTS_HOSTS: usize = 512;
 /// robots.txt bytes read at most (RFC 9309 asks parsers to accept 500 KiB).
 const ROBOTS_MAX_BYTES: usize = 500 * 1024;
+
+fn encode_location_bytes(bytes: &[u8]) -> String {
+    let mut location = String::with_capacity(bytes.len());
+    for &byte in bytes {
+        if (0x20..=0x7e).contains(&byte) {
+            location.push(byte as char);
+        } else {
+            write!(&mut location, "%{byte:02X}").expect("writing to a string cannot fail");
+        }
+    }
+    location
+}
+
+fn redirect_location(
+    base: &reqwest::Url,
+    value: &reqwest::header::HeaderValue,
+) -> Result<reqwest::Url, String> {
+    base.join(&encode_location_bytes(value.as_bytes()))
+        .map_err(|_| "redirect has an invalid Location".to_string())
+}
+
+fn parse_http_date(value: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+    let value = value.trim();
+    if let Ok(date) = chrono::DateTime::parse_from_rfc2822(value) {
+        return Some(date.with_timezone(&chrono::Utc));
+    }
+    [
+        "%a, %d %b %Y %H:%M:%S GMT",
+        "%A, %d-%b-%y %H:%M:%S GMT",
+        "%a %b %e %H:%M:%S %Y",
+    ]
+    .into_iter()
+    .find_map(|format| {
+        chrono::NaiveDateTime::parse_from_str(value, format)
+            .ok()
+            .map(|date| date.and_utc())
+    })
+}
+
+fn retry_after_delay(value: &str, now: chrono::DateTime<chrono::Utc>) -> Option<Duration> {
+    let value = value.trim();
+    if let Ok(seconds) = value.parse::<u64>() {
+        return Some(Duration::from_secs(seconds));
+    }
+    let seconds = parse_http_date(value)?
+        .signed_duration_since(now)
+        .num_seconds();
+    Some(if seconds <= 0 {
+        Duration::ZERO
+    } else {
+        Duration::from_secs(seconds as u64)
+    })
+}
 
 /// Whether an address is globally routable (not loopback, private, link
 /// local, shared, multicast, documentation or otherwise reserved).
@@ -1714,26 +1768,23 @@ impl PageReader {
                 let location = received
                     .headers()
                     .get(reqwest::header::LOCATION)
-                    .and_then(|value| value.to_str().ok())
                     .ok_or_else(|| "redirect has no valid Location".to_string())?;
-                url = url
-                    .join(location)
-                    .map_err(|_| "redirect has an invalid Location".to_string())?;
+                url = redirect_location(&url, location)?;
                 redirects += 1;
                 continue;
             }
             if !rate_retried
                 && matches!(received.status().as_u16(), 429 | 503)
-                && let Some(seconds) = received
+                && let Some(delay) = received
                     .headers()
                     .get(reqwest::header::RETRY_AFTER)
                     .and_then(|value| value.to_str().ok())
-                    .and_then(|value| value.trim().parse::<u64>().ok())
+                    .and_then(|value| retry_after_delay(value, chrono::Utc::now()))
             {
                 rate_retried = true;
                 drop(received);
                 drop(permit.take());
-                tokio::time::sleep(Duration::from_secs(seconds).min(MAX_RETRY_AFTER)).await;
+                tokio::time::sleep(delay.min(MAX_RETRY_AFTER)).await;
                 *permit = Some(self.acquire_fetch_permit().await?);
                 continue;
             }
@@ -1906,6 +1957,46 @@ fn environment_proxy_configured() -> bool {
 mod tests {
     use super::*;
     use std::collections::VecDeque;
+
+    #[test]
+    fn redirect_locations_percent_encode_non_ascii_and_control_bytes() {
+        assert_eq!(
+            encode_location_bytes("/日本語/❄?q=é".as_bytes()),
+            "/%E6%97%A5%E6%9C%AC%E8%AA%9E/%E2%9D%84?q=%C3%A9"
+        );
+        assert_eq!(encode_location_bytes(b"/a\x07\x7f"), "/a%07%7F");
+        let base = reqwest::Url::parse("https://example.com/dir/page").unwrap();
+        let location = reqwest::header::HeaderValue::from_bytes("/日本語".as_bytes()).unwrap();
+        assert_eq!(
+            redirect_location(&base, &location).unwrap().as_str(),
+            "https://example.com/%E6%97%A5%E6%9C%AC%E8%AA%9E"
+        );
+    }
+
+    #[test]
+    fn retry_after_accepts_seconds_and_http_dates() {
+        let now = chrono::DateTime::parse_from_rfc3339("2026-12-20T12:00:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        assert_eq!(retry_after_delay("10", now), Some(Duration::from_secs(10)));
+        for (value, seconds) in [
+            ("Sun, 20 Dec 2026 12:00:03 GMT", 3),
+            ("Sun, 20 Dec 2026 12:00:05 +0000", 5),
+            ("Sunday, 20-Dec-26 12:00:07 GMT", 7),
+            ("Sun Dec 20 12:00:11 2026", 11),
+        ] {
+            assert_eq!(
+                retry_after_delay(value, now),
+                Some(Duration::from_secs(seconds)),
+                "{value}"
+            );
+        }
+        assert_eq!(
+            retry_after_delay("Sun, 20 Dec 2026 11:00:00 GMT", now),
+            Some(Duration::ZERO)
+        );
+        assert_eq!(retry_after_delay("not a date", now), None);
+    }
 
     #[test]
     fn a_charset_header_decodes_a_legacy_body() {

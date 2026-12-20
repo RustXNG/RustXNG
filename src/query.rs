@@ -734,13 +734,8 @@ pub(crate) fn contains_concept(text: &str, term: &str) -> bool {
 impl QueryUnderstanding {
     pub(crate) fn ranking_hints(&self) -> RankingHints {
         // Decline the entire rewrite for literal, negated, structured or code
-        // queries. Dropping just the operator could reintroduce excluded terms.
-        if self.normalized.len() > 512
-            || self
-                .normalized
-                .chars()
-                .any(|c| !c.is_alphanumeric() && !matches!(c, ' ' | '?' | '？' | ',' | '、'))
-        {
+        // queries. Allow benign intra-token punctuation (e.g. Next.js, e-gov, C++).
+        if self.normalized.len() > 512 || has_disallowed_hint_punctuation(&self.normalized) {
             return RankingHints::default();
         }
         let text = self.normalized.to_lowercase();
@@ -762,6 +757,30 @@ impl QueryUnderstanding {
             questions: subquestions(&text),
         }
     }
+}
+
+/// Detects operators/syntax that forbid safe local query expansion.
+fn has_disallowed_hint_punctuation(text: &str) -> bool {
+    let chars: Vec<char> = text.chars().collect();
+    for (idx, &ch) in chars.iter().enumerate() {
+        if ch.is_alphanumeric() || matches!(ch, ' ' | '?' | '？' | ',' | '、') {
+            continue;
+        }
+        let prev_alnum = idx > 0 && chars[idx - 1].is_alphanumeric();
+        let next_alnum = idx + 1 < chars.len() && chars[idx + 1].is_alphanumeric();
+        let allowed = match ch {
+            // Allow compound words (e-gov, self-hosted) and dotted names (Next.js)
+            // while rejecting leading negation (-term) or stray dots.
+            '-' | '.' => prev_alnum && next_alnum,
+            // Allow tech names like C++ or C#.
+            '+' | '#' => prev_alnum || (ch == '+' && idx > 0 && chars[idx - 1] == '+'),
+            _ => false,
+        };
+        if !allowed {
+            return true;
+        }
+    }
+    false
 }
 
 /// Only split explicit questions or coordinated interrogatives. Shared subjects
@@ -1189,9 +1208,22 @@ fn classify_intent(
         "って何",
         "ってなに",
         "何ですか",
+        "ですか",
+        "でしょうか",
+        "いつ",
+        "どこ",
+        "誰が",
+        "なぜ",
+        "どうやって",
         "무엇인가",
         "뭐야",
         "정의",
+        "인가요",
+        "언제",
+        "어디",
+        "누가",
+        "왜",
+        "어떻게",
         "meaning of",
         "difference between",
     ];
@@ -1241,6 +1273,13 @@ fn classify_intent(
         .is_some_and(|t| QUESTION_STARTERS.contains(&t.as_str()))
     {
         factual += 3;
+    } else if lower_tokens.iter().skip(1).any(|t| {
+        matches!(
+            t.as_str(),
+            "what" | "why" | "how" | "who" | "when" | "where" | "which"
+        )
+    }) {
+        factual += 2;
     }
     if lower.contains('?') || lower.contains('？') {
         factual += 1;
@@ -1281,7 +1320,37 @@ fn classify_intent(
 /// or English for everything else. Used when neither the request nor the UI
 /// chose a language.
 pub(crate) fn query_language(query: &str) -> &'static str {
-    if query.chars().any(|c| {
+    let has_kana = query
+        .chars()
+        .any(|c| matches!(c as u32, 0x3040..=0x30ff | 0xff61..=0xff9f));
+    let has_simplified_zh = !has_kana
+        && query.chars().any(|c| {
+            matches!(
+                c,
+                '这' | '们'
+                    | '说'
+                    | '为'
+                    | '没'
+                    | '还'
+                    | '过'
+                    | '进'
+                    | '对'
+                    | '问'
+                    | '现'
+                    | '产'
+                    | '经'
+                    | '动'
+                    | '么'
+                    | '样'
+                    | '让'
+                    | '给'
+                    | '吗'
+                    | '呢'
+            )
+        });
+    if has_simplified_zh {
+        "zh"
+    } else if query.chars().any(|c| {
         matches!(
             c as u32,
             0x3040..=0x30ff
@@ -2033,5 +2102,46 @@ mod tests {
         assert_eq!(u.intent, SearchIntent::Informational);
         assert_eq!(u.freshness, Freshness::Any);
         assert_eq!(u.language, "en");
+    }
+
+    #[test]
+    fn query_language_distinguishes_simplified_chinese_without_breaking_japanese() {
+        assert_eq!(query_language("气象厅"), "ja");
+        assert_eq!(query_language("気象庁"), "ja");
+        assert_eq!(query_language("什么是向量检索"), "zh");
+        assert_eq!(query_language("为什么需要索引"), "zh");
+        assert_eq!(query_language("これは何ですか"), "ja");
+        assert_eq!(query_language("한국어 검색"), "ko");
+    }
+
+    #[test]
+    fn ranking_hints_allow_benign_name_punctuation_and_reject_operators() {
+        let next = Query::parse("Next.js 料金", &EngineRegistry::default(), &[]);
+        assert!(!next.understanding().ranking_hints().aliases.is_empty());
+        let egov = Query::parse("e-gov 料金", &EngineRegistry::default(), &[]);
+        assert!(!egov.understanding().ranking_hints().aliases.is_empty());
+        let cpp = Query::parse("C++ 料金", &EngineRegistry::default(), &[]);
+        assert!(!cpp.understanding().ranking_hints().aliases.is_empty());
+
+        let negated = Query::parse("pricing -stripe", &EngineRegistry::default(), &[]);
+        assert!(negated.understanding().ranking_hints().aliases.is_empty());
+        let scoped = Query::parse("site:stripe.com pricing", &EngineRegistry::default(), &[]);
+        assert!(scoped.understanding().ranking_hints().aliases.is_empty());
+    }
+
+    #[test]
+    fn factual_intent_detects_japanese_korean_and_mid_sentence_questions() {
+        for q in [
+            "Rustはいつ登場しましたか",
+            "tokio는 언제 출시되었나요",
+            "in 2024 who won the award",
+        ] {
+            let query = Query::parse(q, &EngineRegistry::default(), &[]);
+            assert_eq!(
+                query.understanding().intent,
+                SearchIntent::Factual,
+                "query={q}"
+            );
+        }
     }
 }

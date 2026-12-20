@@ -172,7 +172,10 @@ pub fn verify_quote(quote: &str, source_text: &str) -> QuoteVerification {
             let norm_len = norm_quote.chars().count();
             let start = map[norm_start];
             let end = map[norm_start + norm_len - 1] + 1;
-            let similarity = 0.95 + 0.04 * (norm_len as f64 / norm_quote.chars().count() as f64);
+            // Score by the share of the normalized source the match covers;
+            // stays in [0.95, 0.99] so NormalizedMatch never reaches 1.0.
+            let source_len = norm_source.chars().count();
+            let similarity = 0.95 + 0.04 * (norm_len as f64 / source_len as f64);
             return QuoteVerification {
                 status: VerificationStatus::NormalizedMatch,
                 matched_char_start: Some(start),
@@ -275,7 +278,9 @@ pub fn verify_inline_citations(
 
 fn citation_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"\[(\d{1,3})\]").expect("static regex"))
+    // 1-6 digits: bounded quantifier (no backtracking blowup) and 999_999
+    // always parses into usize, so no overflow.
+    RE.get_or_init(|| Regex::new(r"\[(\d{1,6})\]").expect("static regex"))
 }
 
 /// Query terms: ASCII words of >= 2 chars (minus stop words) plus CJK/Hangul
@@ -341,3 +346,97 @@ const QUERY_STOP_WORDS: &[&str] = &[
     "that", "the", "their", "them", "they", "this", "to", "up", "us", "was", "we", "were", "what",
     "when", "which", "who", "why", "will", "with", "you", "your",
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn doc(id: &str, url: &str, text: &str) -> SourceDocument {
+        SourceDocument {
+            id: id.to_string(),
+            url: url.to_string(),
+            canonical_url: None,
+            title: format!("title of {id}"),
+            text: text.to_string(),
+            timestamps: SourceTimestamps::default(),
+            merged_sources: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn citation_regex_accepts_up_to_six_digit_indices() {
+        let sources = vec![
+            doc("s1", "https://a.example.com/", "Alpha claim verified here."),
+            doc(
+                "s2",
+                "https://b.example.com/",
+                "Cooking pasta takes 10 minutes.",
+            ),
+        ];
+        let report =
+            "Alpha claim [1]. Big index [1000]. Max [123456]. Too long [1234567]. Small [42].";
+        let checks = verify_inline_citations(report, &sources);
+        let citations: Vec<&str> = checks.iter().map(|c| c.citation.as_str()).collect();
+        // The 7-digit [1234567] is not a citation at all.
+        assert_eq!(citations, ["[1]", "[1000]", "[123456]", "[42]"]);
+        assert_eq!(checks[0].source_index, 1);
+        assert!(checks[0].in_range);
+        assert_eq!(checks[1].source_index, 1000);
+        assert!(!checks[1].in_range);
+        assert_eq!(checks[2].source_index, 123_456);
+        assert!(!checks[2].in_range);
+        assert_eq!(checks[3].source_index, 42);
+        assert!(!checks[3].in_range);
+    }
+
+    #[test]
+    fn normalized_match_similarity_grows_with_match_length_ratio() {
+        let source = "The Latency is 12 ms, measured in 2024.";
+        let short = verify_quote("12 MS", source);
+        let mid = verify_quote("Latency IS 12 ms", source);
+        let full = verify_quote("THE latency is 12 ms, measured in 2024", source);
+        for v in [&short, &mid, &full] {
+            assert_eq!(v.status, VerificationStatus::NormalizedMatch, "{v:?}");
+            assert!(
+                v.similarity >= 0.95 && v.similarity < 1.0,
+                "similarity {} out of bounds",
+                v.similarity
+            );
+        }
+        assert!(short.similarity < mid.similarity);
+        assert!(mid.similarity < full.similarity);
+        // The full-source quote covers the whole normalized source.
+        assert!((full.similarity - 0.99).abs() < 1e-12);
+        // Spans still map back to the original text.
+        let (s, e) = (
+            full.matched_char_start.unwrap(),
+            full.matched_char_end.unwrap(),
+        );
+        // The mapped span covers the alphanumeric chars; the trailing '.' is
+        // not part of the normalized match.
+        assert_eq!(
+            source.chars().skip(s).take(e - s).collect::<String>(),
+            "The Latency is 12 ms, measured in 2024"
+        );
+    }
+
+    #[test]
+    fn similarity_stays_within_bounds_across_statuses() {
+        let source = "The Latency is 12 ms, measured in 2024.";
+        let exact = verify_quote("Latency is 12 ms", source);
+        assert_eq!(exact.status, VerificationStatus::ExactMatch);
+        assert_eq!(exact.similarity, 1.0);
+
+        let partial = verify_quote("latency measured today", source);
+        assert_eq!(partial.status, VerificationStatus::PartialMatch);
+        assert!(partial.similarity > 0.0 && partial.similarity <= 0.9);
+
+        let mismatch = verify_quote("completely unrelated words here", source);
+        assert_eq!(mismatch.status, VerificationStatus::Mismatch);
+        assert!(mismatch.similarity >= 0.0 && mismatch.similarity < 0.5);
+
+        let blank = verify_quote("   \u{200b}", source);
+        assert_eq!(blank.status, VerificationStatus::Mismatch);
+        assert_eq!(blank.similarity, 0.0);
+    }
+}

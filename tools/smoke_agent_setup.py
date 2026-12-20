@@ -417,6 +417,11 @@ def check_ready(base: str) -> None:
         raise SmokeFailure(f"/readyz reports engines={engines!r}")
     if report.get("local_index") is not False:
         raise SmokeFailure("/readyz reports a local index although the smoke settings disable it")
+    engine_status = report.get("engine_status")
+    if not isinstance(engine_status, list) or len(engine_status) < engines:
+        raise SmokeFailure(f"/readyz engine_status does not match engines={engines!r}: {body[:300]}")
+    if not all(isinstance(item, dict) and item.get("engine") and "available" in item for item in engine_status):
+        raise SmokeFailure(f"/readyz engine_status is missing engine availability: {body[:300]}")
 
 
 def check_opensearch(base: str, port: int) -> None:

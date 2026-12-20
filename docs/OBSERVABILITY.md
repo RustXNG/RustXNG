@@ -128,6 +128,9 @@ sum(rate(searxng_search_duration_seconds_sum[5m]))
 
 - 生存確認は `/healthz`、構成の妥当性は `/readyz`（または `rustxng --check-config`）で行い、
   `searxng_ready` はアラート用の複製として使います。3 つは同じ判定を共有しています。
+  `/readyz` の `engine_status` は各エンジンが今ルーティング対象になれるかを返します。
+  休止やサーキット開放だけでは 200 は 503 になりません。詳細な失敗率と残り時間は
+  `/stats/errors` と `/metrics` を使います。
 - `searxng_engines_error_count_total` の増加は上流の失敗、`searxng_engines_resting` は空応答が続いた休止を示します。
 - `searxng_engines_circuit_state{state="open"}` はサーキットが開いて検索から外れている状態、
   `searxng_engines_circuit_failure_ratio` はその判断に使った直近の失敗率です。

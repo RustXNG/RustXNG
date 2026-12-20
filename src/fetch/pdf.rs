@@ -8,8 +8,28 @@ use tokio::io::AsyncReadExt;
 use tokio::process::{Child, Command};
 
 const MAX_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
-// Loaded CI runners can take over 8 seconds just to start the extractor.
-const EXTRACT_TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 60 } else { 8 });
+const DEFAULT_EXTRACT_TIMEOUT_SECS: u64 = 15;
+const MIN_EXTRACT_TIMEOUT_SECS: u64 = 1;
+const MAX_EXTRACT_TIMEOUT_SECS: u64 = 300;
+
+fn extract_timeout() -> Duration {
+    parse_extract_timeout(std::env::var("RUSTXNG_PDF_TIMEOUT_SECS").ok().as_deref())
+}
+
+fn parse_extract_timeout(value: Option<&str>) -> Duration {
+    let seconds = value
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .and_then(|value| {
+            value
+                .bytes()
+                .all(|byte| byte.is_ascii_digit())
+                .then(|| value.parse().unwrap_or(MAX_EXTRACT_TIMEOUT_SECS))
+        })
+        .unwrap_or(DEFAULT_EXTRACT_TIMEOUT_SECS)
+        .clamp(MIN_EXTRACT_TIMEOUT_SECS, MAX_EXTRACT_TIMEOUT_SECS);
+    Duration::from_secs(seconds)
+}
 
 /// A PDF text extraction with page boundaries preserved.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -110,7 +130,7 @@ async fn extract_document_with_command(
                 format!("PDF extractor could not be started: {error}")
             }
         })?;
-    let bytes = collect_output(&mut child, EXTRACT_TIMEOUT, MAX_OUTPUT_BYTES).await?;
+    let bytes = collect_output(&mut child, extract_timeout(), MAX_OUTPUT_BYTES).await?;
     let text = String::from_utf8(bytes).map_err(|_| "PDF extractor returned invalid UTF-8")?;
     pdf_pages(&text, max_chars)
 }
@@ -159,7 +179,7 @@ fn clean_pdf_page(page: &str) -> String {
     let mut lines = Vec::new();
     let flush = |lines: &mut Vec<String>, paragraphs: &mut Vec<String>| {
         if !lines.is_empty() {
-            paragraphs.push(lines.join(" "));
+            paragraphs.push(join_pdf_lines(lines));
             lines.clear();
         }
     };
@@ -173,6 +193,74 @@ fn clean_pdf_page(page: &str) -> String {
     }
     flush(&mut lines, &mut paragraphs);
     paragraphs.join("\n\n")
+}
+
+fn join_pdf_lines(lines: &[String]) -> String {
+    let mut joined = String::new();
+    for line in lines {
+        if joined.is_empty() {
+            joined.push_str(line);
+        } else if !join_hyphen_wrap(&mut joined, line) {
+            joined.push(' ');
+            joined.push_str(line);
+        }
+    }
+    joined
+}
+
+fn join_hyphen_wrap(joined: &mut String, next: &str) -> bool {
+    let Some(hyphen) = joined
+        .chars()
+        .last()
+        .filter(|c| matches!(*c, '-' | '\u{ad}'))
+    else {
+        return false;
+    };
+    let Some(first) = next.chars().next().filter(|c| c.is_alphanumeric()) else {
+        return false;
+    };
+    let hyphen_len = hyphen.len_utf8();
+    let stem_end = joined.len() - hyphen_len;
+    let before = &joined[..stem_end];
+    if !before.chars().last().is_some_and(|c| c.is_alphabetic()) {
+        return false;
+    }
+    let left_start = before
+        .char_indices()
+        .rev()
+        .take_while(|(_, c)| c.is_alphabetic())
+        .last()
+        .map(|(index, _)| index)
+        .unwrap_or(before.len());
+    let right_end = next
+        .char_indices()
+        .take_while(|(_, c)| c.is_alphabetic())
+        .last()
+        .map(|(index, c)| index + c.len_utf8())
+        .unwrap_or(0);
+    let remove = hyphen == '\u{ad}'
+        || (first.is_alphabetic()
+            && merged_word_evidence(&before[left_start..], &next[..right_end]));
+    if remove {
+        joined.truncate(stem_end);
+    }
+    joined.push_str(next);
+    true
+}
+
+fn merged_word_evidence(left: &str, right: &str) -> bool {
+    if left.chars().count() < 2
+        || right.chars().count() < 2
+        || !left.chars().all(|c| c.is_lowercase() && c.is_alphabetic())
+        || !right.chars().all(|c| c.is_lowercase() && c.is_alphabetic())
+    {
+        return false;
+    }
+    let merged = format!("{left}{right}");
+    let encoding = tiktoken::get_encoding("cl100k_base").expect("bundled cl100k_base encoding");
+    // A true word compresses better as one piece; a compound remains most
+    // efficient as its two independent parts.
+    encoding.count(&merged) < encoding.count(left) + encoding.count(right)
 }
 
 async fn collect_output(
@@ -213,6 +301,30 @@ async fn collect_output(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pdf_timeout_parsing_is_bounded() {
+        assert_eq!(parse_extract_timeout(None), Duration::from_secs(15));
+        assert_eq!(parse_extract_timeout(Some("7")), Duration::from_secs(7));
+        assert_eq!(parse_extract_timeout(Some(" 9 ")), Duration::from_secs(9));
+        assert_eq!(parse_extract_timeout(Some("0")), Duration::from_secs(1));
+        assert_eq!(parse_extract_timeout(Some("999")), Duration::from_secs(300));
+        assert_eq!(
+            parse_extract_timeout(Some("999999999999999999999999")),
+            Duration::from_secs(300)
+        );
+        assert_eq!(parse_extract_timeout(Some("junk")), Duration::from_secs(15));
+    }
+
+    #[test]
+    fn wrapped_pdf_lines_are_dehyphenated_conservatively() {
+        assert_eq!(clean_pdf_page("docu-\nment"), "document");
+        assert_eq!(clean_pdf_page("infor-\nmation"), "information");
+        assert_eq!(clean_pdf_page("docu\u{ad}\nment"), "document");
+        assert_eq!(clean_pdf_page("well-\nknown"), "well-known");
+        assert_eq!(clean_pdf_page("long-\nterm"), "long-term");
+        assert_eq!(clean_pdf_page("total -\n42"), "total - 42");
+    }
 
     #[test]
     fn page_limit_preserves_real_blank_pages_and_caps_the_joined_text() {
@@ -286,7 +398,7 @@ mod tests {
     #[tokio::test]
     async fn extraction_limits_terminate_and_reap_the_child() {
         let mut excess = output_child("excess");
-        let error = collect_output(&mut excess, EXTRACT_TIMEOUT, 64)
+        let error = collect_output(&mut excess, extract_timeout(), 64)
             .await
             .unwrap_err();
         assert!(error.contains("extraction limit"), "{error}");
@@ -302,17 +414,17 @@ mod tests {
 
     #[tokio::test]
     async fn output_limit_accepts_exactly_the_cap() {
-        let output = collect_output(&mut output_child("output"), EXTRACT_TIMEOUT, 1024)
+        let output = collect_output(&mut output_child("output"), extract_timeout(), 1024)
             .await
             .unwrap();
-        let exact = collect_output(&mut output_child("output"), EXTRACT_TIMEOUT, output.len())
+        let exact = collect_output(&mut output_child("output"), extract_timeout(), output.len())
             .await
             .unwrap();
         assert_eq!(exact, output);
         assert!(
             collect_output(
                 &mut output_child("output"),
-                EXTRACT_TIMEOUT,
+                extract_timeout(),
                 output.len() - 1,
             )
             .await

@@ -308,12 +308,73 @@ fn near_duplicate(a: &[u128], b: &[u128]) -> bool {
 /// Common two-part public suffixes (keep sorted for binary_search). Without
 /// this list `news.example.co.jp` would wrongly collapse to `co.jp`.
 const TWO_PART_SUFFIXES: &[&str] = &[
-    "ac.cn", "ac.il", "ac.jp", "ac.kr", "ac.th", "ac.uk", "ac.za", "co.il", "co.in", "co.jp",
-    "co.kr", "co.nz", "co.th", "co.uk", "co.za", "com.ar", "com.au", "com.br", "com.cn", "com.co",
-    "com.eg", "com.hk", "com.mx", "com.my", "com.ph", "com.pk", "com.pl", "com.ru", "com.sa",
-    "com.sg", "com.tr", "com.tw", "com.ua", "com.vn", "edu.au", "edu.cn", "edu.tw", "firm.in",
-    "gen.in", "go.jp", "gov.au", "gov.br", "gov.cn", "gov.in", "gov.ru", "gov.uk", "in.th",
-    "ne.jp", "net.au", "net.br", "net.cn", "net.in", "net.ru", "net.tw", "net.uk", "net.vn",
-    "or.id", "or.jp", "or.kr", "or.th", "org.au", "org.br", "org.cn", "org.in", "org.ru", "org.tw",
-    "org.uk", "org.vn", "web.id",
+    "ac.cn", "ac.id", "ac.il", "ac.jp", "ac.ke", "ac.kr", "ac.th", "ac.uk", "ac.za", "co.id",
+    "co.il", "co.in", "co.jp", "co.ke", "co.kr", "co.nz", "co.th", "co.tz", "co.ug", "co.uk",
+    "co.za", "com.ar", "com.au", "com.br", "com.cn", "com.co", "com.eg", "com.hk", "com.mx",
+    "com.my", "com.ng", "com.ph", "com.pk", "com.pl", "com.ru", "com.sa", "com.sg", "com.tr",
+    "com.tw", "com.ua", "com.vn", "edu.au", "edu.cn", "edu.sg", "edu.tw", "firm.in", "gen.in",
+    "go.id", "go.jp", "go.ke", "go.kr", "go.th", "gov.au", "gov.br", "gov.cn", "gov.hk", "gov.in",
+    "gov.ru", "gov.sg", "gov.tw", "gov.uk", "gov.vn", "in.th", "ne.jp", "net.au", "net.br",
+    "net.cn", "net.in", "net.my", "net.nz", "net.ru", "net.sg", "net.tw", "net.uk", "net.vn",
+    "or.id", "or.jp", "or.ke", "or.kr", "or.th", "org.ar", "org.au", "org.br", "org.cn", "org.hk",
+    "org.il", "org.in", "org.mx", "org.my", "org.ng", "org.ph", "org.ru", "org.sg", "org.tr",
+    "org.tw", "org.uk", "org.vn", "org.za", "web.id",
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::evidence::SourceTimestamps;
+
+    fn doc(id: &str, url: &str, text: &str) -> SourceDocument {
+        SourceDocument {
+            id: id.to_string(),
+            url: url.to_string(),
+            canonical_url: None,
+            title: format!("title of {id}"),
+            text: text.to_string(),
+            timestamps: SourceTimestamps::default(),
+            merged_sources: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn two_part_suffix_table_is_sorted_and_distinct() {
+        let mut sorted = TWO_PART_SUFFIXES.to_vec();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(sorted.as_slice(), TWO_PART_SUFFIXES);
+    }
+
+    #[test]
+    fn multi_label_public_suffixes_keep_sibling_sites_distinct() {
+        assert_eq!(registrable_domain("a.co.id"), "a.co.id");
+        assert_eq!(registrable_domain("b.co.id"), "b.co.id");
+        assert_eq!(registrable_domain("a.or.ke"), "a.or.ke");
+        assert_eq!(registrable_domain("b.or.ke"), "b.or.ke");
+        assert_eq!(registrable_domain("shop.example.com.au"), "example.com.au");
+        // The bare suffix is not a registrable domain of its own.
+        assert_eq!(registrable_domain("co.id"), "co.id");
+        assert_eq!(registrable_domain("or.ke"), "or.ke");
+    }
+
+    #[test]
+    fn sibling_sites_on_shared_public_suffix_stay_independent() {
+        let docs = vec![
+            doc("a", "https://a.co.id/news", "alpha body text"),
+            doc("b", "https://b.co.id/blog", "beta body text"),
+            doc("c", "https://a.or.ke/", "gamma body text"),
+            doc("d", "https://b.or.ke/", "delta body text"),
+        ];
+        let report = evaluate_independence(&docs);
+        assert_eq!(report.total_sources, 4);
+        assert_eq!(report.independent_clusters, 4);
+        assert!((report.independence_ratio - 1.0).abs() < 1e-9);
+        assert!(
+            report
+                .clusters
+                .iter()
+                .all(|c| c.reason == ClusterReason::SameDomain || c.member_source_ids.len() == 1)
+        );
+    }
+}

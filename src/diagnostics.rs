@@ -5,6 +5,7 @@
 
 use serde::Serialize;
 
+use crate::engine::state::{CircuitState, EngineSnapshot};
 use crate::settings::{SearchMode, Settings};
 
 /// Outcome of evaluating a configuration without contacting any provider.
@@ -21,6 +22,39 @@ pub struct Readiness {
     /// Configured sources that are broken, whether or not others can answer.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub degraded: Vec<String>,
+    /// Live state of every configured engine, including ones that failed to
+    /// initialise. Empty until [`Readiness::with_engine_snapshots`] runs.
+    pub engine_status: Vec<EngineReadiness>,
+}
+
+/// Compact per-engine health for `/readyz`.
+///
+/// `/readyz` is public, so this omits request counters and failure ratios that
+/// `/stats/errors` and `/metrics` already expose. `available` follows the same
+/// rule as routing: not suspended or resting, and the circuit is not open.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct EngineReadiness {
+    pub engine: String,
+    /// Whether the engine may be picked as a routing target right now.
+    pub available: bool,
+    pub suspended: bool,
+    pub resting: bool,
+    pub circuit: CircuitState,
+}
+
+impl EngineReadiness {
+    /// Builds the public status from a `/stats` snapshot.
+    pub fn from_snapshot(snapshot: &EngineSnapshot) -> Self {
+        Self {
+            engine: snapshot.engine.clone(),
+            available: !snapshot.suspended
+                && !snapshot.resting
+                && snapshot.circuit != CircuitState::Open,
+            suspended: snapshot.suspended,
+            resting: snapshot.resting,
+            circuit: snapshot.circuit,
+        }
+    }
 }
 
 impl Readiness {
@@ -57,6 +91,7 @@ impl Readiness {
             local_index,
             reasons,
             degraded: Vec::new(),
+            engine_status: Vec::new(),
         }
     }
 
@@ -86,31 +121,48 @@ impl Readiness {
         }
         self
     }
+
+    /// Attaches the live per-engine state.
+    ///
+    /// Runtime unavailability does not change `ready` or the HTTP status:
+    /// `/readyz` still answers whether a search source is configured, not
+    /// whether every provider is reachable.
+    pub fn with_engine_snapshots(mut self, snapshots: &[EngineSnapshot]) -> Self {
+        self.engine_status = snapshots
+            .iter()
+            .map(EngineReadiness::from_snapshot)
+            .collect();
+        self
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::state::EngineSnapshot;
+
+    fn expected(ready: bool, engines: usize) -> Readiness {
+        Readiness {
+            settings_schema_version: 1,
+            ready,
+            engines,
+            local_index: false,
+            reasons: Vec::new(),
+            degraded: Vec::new(),
+            engine_status: Vec::new(),
+        }
+    }
 
     #[test]
     fn an_engine_or_an_index_is_enough() {
         let mut settings = Settings::defaults();
         settings.search.local_index_path = String::new();
         settings.search.wikipedia_index_path = String::new();
-        assert_eq!(
-            Readiness::evaluate(&settings, 1, None),
-            Readiness {
-                settings_schema_version: 1,
-                ready: true,
-                engines: 1,
-                local_index: false,
-                reasons: Vec::new(),
-                degraded: Vec::new()
-            }
-        );
+        assert_eq!(Readiness::evaluate(&settings, 1, None), expected(true, 1));
         let empty = Readiness::evaluate(&settings, 0, None);
         assert!(!empty.ready);
         assert_eq!(empty.reasons.len(), 2);
+        assert!(empty.engine_status.is_empty());
     }
 
     #[test]
@@ -145,5 +197,73 @@ mod tests {
             assert_eq!(readiness.reasons, ["no local index is available"]);
         }
         assert!(Readiness::evaluate(&settings, 0, Some(true)).ready);
+    }
+
+    #[test]
+    fn engine_snapshots_report_availability_without_changing_ready() {
+        let mut settings = Settings::defaults();
+        settings.search.local_index_path = String::new();
+        settings.search.wikipedia_index_path = String::new();
+        let idle = EngineSnapshot::idle("alpha");
+        let mut open = EngineSnapshot::idle("beta");
+        open.circuit = CircuitState::Open;
+        let resting = {
+            let mut snapshot = EngineSnapshot::idle("gamma");
+            snapshot.resting = true;
+            snapshot
+        };
+        let failed = EngineSnapshot::unavailable("kaput", "missing api key");
+        let half_open = {
+            let mut snapshot = EngineSnapshot::idle("delta");
+            snapshot.circuit = CircuitState::HalfOpen;
+            snapshot
+        };
+
+        let readiness = Readiness::evaluate(&settings, 4, Some(false))
+            .with_engine_snapshots(&[idle, open, resting, failed, half_open]);
+        assert!(
+            readiness.ready,
+            "configured engines still make the instance ready"
+        );
+        assert_eq!(
+            readiness.engine_status,
+            [
+                EngineReadiness {
+                    engine: "alpha".into(),
+                    available: true,
+                    suspended: false,
+                    resting: false,
+                    circuit: CircuitState::Closed,
+                },
+                EngineReadiness {
+                    engine: "beta".into(),
+                    available: false,
+                    suspended: false,
+                    resting: false,
+                    circuit: CircuitState::Open,
+                },
+                EngineReadiness {
+                    engine: "gamma".into(),
+                    available: false,
+                    suspended: false,
+                    resting: true,
+                    circuit: CircuitState::Closed,
+                },
+                EngineReadiness {
+                    engine: "kaput".into(),
+                    available: false,
+                    suspended: true,
+                    resting: false,
+                    circuit: CircuitState::Closed,
+                },
+                EngineReadiness {
+                    engine: "delta".into(),
+                    available: true,
+                    suspended: false,
+                    resting: false,
+                    circuit: CircuitState::HalfOpen,
+                },
+            ]
+        );
     }
 }

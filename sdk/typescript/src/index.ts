@@ -24,6 +24,7 @@ export type {
   EvidenceConflict,
   ExtractOptions,
   ExtractReport,
+  EngineReadiness,
   ExtractedRecord,
   GroundedSource,
   Health,

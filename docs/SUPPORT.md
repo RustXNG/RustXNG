@@ -36,7 +36,7 @@ binaries (`rustxng`, `rustxng-index`, and `rustxng-wikidump`) with
 ## Notes
 
 - The container image is `debian:bookworm-slim`-based, runs as uid 10001,
-  and includes `ca-certificates`, Poppler, `curl`, and `bzip2`. See [../deploy/README.md](../deploy/README.md)
+  and includes `ca-certificates` and Poppler. See [../deploy/README.md](../deploy/README.md)
   for Compose/systemd/Kubernetes deployment.
 - End-of-life: each minor release line is supported until the next minor
   release; security fixes land on the latest minor only. See

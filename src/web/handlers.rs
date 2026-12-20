@@ -1508,6 +1508,9 @@ pub async fn healthz() -> Response {
 /// configured sources: a profile without a usable engine and without a local
 /// index can serve pages but cannot search. It never contacts a provider, so a
 /// 200 means "nothing local is missing", not "every provider is reachable".
+/// `engine_status` is the in-memory state of each configured engine; a
+/// suspended or open-circuit engine does not by itself make the instance
+/// unready.
 pub async fn readyz(State(state): State<AppState>) -> Response {
     // The CLI (`--check-config`) evaluates the same structure, so the endpoint
     // and the startup check cannot disagree about what "ready" means.
@@ -1520,7 +1523,8 @@ pub async fn readyz(State(state): State<AppState>) -> Response {
         state.settings(),
         state.searcher.local_index.is_some(),
         state.searcher.wiki_index.is_some(),
-    );
+    )
+    .with_engine_snapshots(&state.searcher.engine_snapshots());
     let status = if readiness.ready {
         StatusCode::OK
     } else {
@@ -1862,6 +1866,7 @@ mod tests {
             local_index: false,
             reasons: Vec::new(),
             degraded: Vec::new(),
+            engine_status: Vec::new(),
         };
         let limiter = crate::web::limiter::LimiterStats {
             enabled: true,

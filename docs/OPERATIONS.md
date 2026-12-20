@@ -41,7 +41,9 @@ and keep `/healthz` + `/readyz` available for probes. Behind a proxy, keep
 
 - `GET /healthz` → `200 OK` while the process lives (liveness probe).
 - `GET /readyz` → `200` when a source can serve searches, `503` with JSON
-  reasons otherwise (readiness probe; do not alert on 503 alone).
+  reasons otherwise (readiness probe; do not alert on 503 alone). The body
+  also lists `engine_status` for each configured engine. A suspended engine
+  or an open circuit does not by itself change 200 into 503.
 - `GET /metrics` → OpenMetrics text: request counts by status, engine stats,
   cache and limiter counters. `404` when `general.enable_metrics = false`.
 - `GET /stats/errors` → per-engine JSON: suspensions, rests, circuit-breaker

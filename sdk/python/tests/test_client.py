@@ -543,15 +543,29 @@ class TestHealthAndReadiness(ClientTestCase):
         older = self.client.readyz()
         self.assertIsNone(older.settings_schema_version)
         self.assertEqual(older.degraded, [])
+        self.assertEqual(older.engine_status, [])
         newer = Readiness.from_dict(
             {
                 "ready": True,
                 "settings_schema_version": 1,
                 "degraded": ["the local index could not be opened"],
+                "engine_status": [
+                    {
+                        "engine": "mwmbl",
+                        "available": False,
+                        "suspended": False,
+                        "resting": False,
+                        "circuit": "open",
+                    }
+                ],
             }
         )
         self.assertEqual(newer.settings_schema_version, 1)
         self.assertEqual(newer.degraded, ["the local index could not be opened"])
+        self.assertEqual(len(newer.engine_status), 1)
+        self.assertEqual(newer.engine_status[0].engine, "mwmbl")
+        self.assertFalse(newer.engine_status[0].available)
+        self.assertEqual(newer.engine_status[0].circuit, "open")
         self.assertEqual(newer.extra, {})
 
     def test_context_manager(self) -> None:

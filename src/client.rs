@@ -647,6 +647,27 @@ pub struct ReadyStatus {
     /// Configured sources that are broken; empty when the server omits it.
     #[serde(default)]
     pub degraded: Vec<String>,
+    /// Per-engine availability; empty when the server predates the field.
+    #[serde(default)]
+    pub engine_status: Vec<EngineReadyStatus>,
+    /// Fields a newer server adds.
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, serde_json::Value>,
+}
+
+/// One engine's availability in `GET /readyz`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct EngineReadyStatus {
+    pub engine: String,
+    #[serde(default)]
+    pub available: bool,
+    #[serde(default)]
+    pub suspended: bool,
+    #[serde(default)]
+    pub resting: bool,
+    /// `closed`, `open` or `half_open`.
+    #[serde(default)]
+    pub circuit: String,
     /// Fields a newer server adds.
     #[serde(flatten)]
     pub extra: BTreeMap<String, serde_json::Value>,

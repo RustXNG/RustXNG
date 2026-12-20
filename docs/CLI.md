@@ -24,7 +24,7 @@ rustxng mcp [--profile NAME] [--config FILE]     serve MCP tools on stdin/stdout
 | `-c`, `--config <FILE>` | settings file laid over the profile (default: `$SEARXNG_SETTINGS_PATH`) |
 | `-b`, `--bind <ADDRESS>` | listen address (default: `server.bind_address`, loopback by default) |
 | `-p`, `--port <PORT>` | listen port (default: `server.port`, 29483) |
-| `--check-config` | validate settings, build engines, print readiness JSON; opens no socket |
+| `--check-config` | validate settings, build engines, print readiness JSON including `engine_status`; opens no socket |
 | `--check-engines` | probe every enabled engine once; exit code stays 0 unless the profile cannot be built |
 | `--query <TEXT>` | query used by `--check-engines` (default: `rust`) |
 | `--timeout <SECS>` | per-engine deadline for `--check-engines` (default: 5) |
@@ -133,7 +133,7 @@ rustxng-wikidump --index DIR --base-url URL [--parallel 3] [--max-chars 800]
 
 `--base-url` is a Wikimedia dump directory (for example
 `https://ftp.acc.umu.se/mirror/wikimedia.org/dumps/enwiki/20261001/`). It lists
-the multistream part files with `curl`, downloads `--parallel` (1–4) at a time,
+the multistream part files in process over HTTP and libbzip2, downloads `--parallel` (1–4) at a time,
 and indexes article lead sections of at least `--min-bytes` bytes, at most
 `--max-chars` characters each. Exit codes: 0 success, 1 runtime failure,
 2 usage error.

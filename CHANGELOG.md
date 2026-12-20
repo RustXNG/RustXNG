@@ -3,6 +3,13 @@
 
 このファイルの形式は [Keep a Changelog](https://keepachangelog.com/ja/1.1.0/) に従います。バージョニング方針は本文末尾の「セマンティックバージョニング」を参照してください。
 
+## [1.1.0](https://github.com/RustXNG/RustXNG/compare/v1.0.2...v1.1.0) (2026-12-20)
+
+
+### Features
+
+* **readyz:** add per-engine status without changing probe status codes ([#190](https://github.com/RustXNG/RustXNG/issues/190)) ([646467c](https://github.com/RustXNG/RustXNG/commit/646467cd575d9eadb01af0415d501830cc76857e))
+
 ## [1.0.2](https://github.com/RustXNG/RustXNG/compare/v1.0.1...v1.0.2) (2026-12-20)
 
 

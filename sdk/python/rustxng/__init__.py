@@ -14,6 +14,7 @@ from .types import (
     CrawlReport,
     CrawledPage,
     EvidenceBundle,
+    EngineReadiness,
     EvidenceConflict,
     ExtractReport,
     GroundedSource,
@@ -36,7 +37,7 @@ from .types import (
     TopicComparison,
 )
 
-__version__ = "1.0.2"  # x-release-please-version
+__version__ = "1.1.0"  # x-release-please-version
 
 __all__ = [
     "DEFAULT_BASE_URL",
@@ -46,6 +47,7 @@ __all__ = [
     "CrawlReport",
     "CrawledPage",
     "EvidenceBundle",
+    "EngineReadiness",
     "EvidenceConflict",
     "ExtractReport",
     "GroundedSource",

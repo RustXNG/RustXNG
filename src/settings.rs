@@ -860,7 +860,7 @@ impl Default for Search {
             wikipedia_index_path: String::new(),
             official_sites: true,
             official_sites_weight: 1.0,
-            official_sites_wait_ms: 400,
+            official_sites_wait_ms: 1_500,
             engine_allowlist: Vec::new(),
             raw_content_chars: 8_000,
             page_renderer_command: Vec::new(),

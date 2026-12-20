@@ -831,6 +831,11 @@ async fn readyz_reports_whether_the_instance_can_search() {
     let json: serde_json::Value = serde_json::from_str(&body).unwrap();
     assert_eq!(json["ready"], true, "{body}");
     assert_eq!(json["engines"], 1);
+    let engine_status = json["engine_status"].as_array().expect("engine_status");
+    assert_eq!(engine_status.len(), 1, "{body}");
+    assert_eq!(engine_status[0]["engine"], "mwmbl", "{body}");
+    assert_eq!(engine_status[0]["available"], true, "{body}");
+    assert_eq!(engine_status[0]["circuit"], "closed", "{body}");
 
     // The process answers, but no source can return a result.
     let mut settings = settings_for("http://127.0.0.1:1");
@@ -843,6 +848,7 @@ async fn readyz_reports_whether_the_instance_can_search() {
     assert_eq!(json["engines"], 0);
     assert_eq!(json["local_index"], false);
     assert_eq!(json["reasons"].as_array().unwrap().len(), 2, "{body}");
+    assert_eq!(json["engine_status"], serde_json::json!([]), "{body}");
 
     // /healthz keeps reporting only the process.
     let (status, body, _) = get_uri(&empty, "/healthz").await;
@@ -1865,6 +1871,69 @@ async fn stats_endpoint_shows_the_circuit_breaker() {
     assert_eq!(engine["circuit"], "open");
     assert_eq!(engine["circuit_samples"], 2);
     assert_eq!(engine["circuit_failure_ratio"], 1.0);
+}
+
+#[tokio::test]
+async fn readyz_reports_per_engine_status_without_changing_http_readiness() {
+    let searcher = Searcher::new(circuit_test_settings()).expect("searcher");
+    for _ in 0..2 {
+        searcher
+            .states
+            .record_failure("testeng", FailureKind::Timeout, &searcher.settings.search);
+    }
+    let app = router(AppState::new(searcher));
+
+    // The circuit is open, but /readyz still describes configuration: no
+    // engine was built and no index is open, so the instance is not ready.
+    let (status, body, _) = get_uri(&app, "/readyz").await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(json["ready"], false, "{body}");
+    let engine = json["engine_status"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|engine| engine["engine"] == "testeng")
+        .expect("runtime state is listed even when the engine never entered the registry");
+    assert_eq!(engine["available"], false, "{body}");
+    assert_eq!(engine["circuit"], "open", "{body}");
+
+    let base_url = start_fake_engine().await;
+    let mut settings = settings_for(&base_url);
+    settings.search.circuit = CircuitSettings {
+        window: 2,
+        minimum_samples: 2,
+        failure_ratio: 1.0,
+        open_seconds: 600,
+        max_open_seconds: 600,
+        ..CircuitSettings::default()
+    };
+    settings.search.ban_time_on_fail = 0;
+    settings.search.max_ban_time_on_fail = 0;
+    let searcher = Searcher::new(settings).expect("searcher");
+    for _ in 0..2 {
+        searcher
+            .states
+            .record_failure("mwmbl", FailureKind::Timeout, &searcher.settings.search);
+    }
+    let app = router(AppState::new(searcher));
+    let (status, body, _) = get_uri(&app, "/readyz").await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "an open circuit does not take a configured instance out of readiness: {body}"
+    );
+    let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(json["ready"], true, "{body}");
+    let engine = json["engine_status"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|engine| engine["engine"] == "mwmbl")
+        .expect("the configured engine is listed");
+    assert_eq!(engine["available"], false, "{body}");
+    assert_eq!(engine["suspended"], false, "{body}");
+    assert_eq!(engine["circuit"], "open", "{body}");
 }
 
 #[tokio::test]
