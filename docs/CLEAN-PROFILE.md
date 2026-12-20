@@ -57,6 +57,10 @@ rustxng --profile clean
 
 公開APIも使っていた旧Clean（2026年11月4日、SealQA hit@10=123/254）とは検索先が違います。単純な前後比較でコードの改善・劣化を判断できません。索引のシードには正解ページに関係するサイトが含まれており、未知のサイトや最新情報の検索性能を保証しません。[保存済みの測定結果](../bench/results/profiles-2026-11-05/clean/sealqa/)を参照してください。
 
+## AI agent から使う場合
+
+MCP の `initialize` 応答の `instructions` は、先頭の 1 行に実行中のプロファイルと利用できる検索元を示す。clean でローカル索引が開いていない場合は、例えば `Profile: clean. External engines: not used (local-only); local indexes: none.` となる。外部エンジンは有効な件数（local-only では `not used (local-only)`）、ローカル索引は開いているものを `crawl` / `Wikipedia` として示す。
+
 ## 内容についての注意
 
 - クロールは robots.txt（RFC 9309）に従い、名乗るUser-Agentで行う
