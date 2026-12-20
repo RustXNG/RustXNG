@@ -353,7 +353,7 @@ jobs:
             # An assetless published release can be populated once.
             upload_flags=()
           fi
-          gh release edit "$RELEASE_TAG" --target "$SOURCE_SHA" --notes-file "$RUNNER_TEMP/notes.md"
+          gh release edit "$RELEASE_TAG" --target "$SOURCE_SHA" --title "RustXNG $RELEASE_TAG" --notes-file "$RUNNER_TEMP/notes.md"
           downloaded=$(mktemp -d)
           gh release upload "$RELEASE_TAG" dist/* "${upload_flags[@]}"
           gh release download "$RELEASE_TAG" --dir "$downloaded"

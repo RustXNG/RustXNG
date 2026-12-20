@@ -19,8 +19,6 @@ merge_protections_settings:
     - or:
         - author = sahenjp
         - author = dependabot[bot]
-        - author = github-actions[bot]
-        - author = release-please[bot]
         - approved-reviews-by = sahenjp
 
 merge_protections:
@@ -61,8 +59,6 @@ queue_rules:
       - or:
           - author = sahenjp
           - author = dependabot[bot]
-          - author = github-actions[bot]
-          - author = release-please[bot]
           - approved-reviews-by = sahenjp
 
 priority_rules:
