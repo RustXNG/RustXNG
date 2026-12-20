@@ -43,7 +43,7 @@ pub(crate) fn body_limit_label(bytes: usize) -> String {
 /// the Content-Type wins, a `<meta charset>` hint in the first KiB comes
 /// next, and UTF-8 is the fallback. Without this a Shift_JIS or EUC-JP
 /// page — still common on older sites — is read as mojibake.
-fn decode_text(body: &[u8], content_type: &str) -> String {
+pub(crate) fn decode_text(body: &[u8], content_type: &str) -> String {
     let label = content_type
         .split(';')
         .skip(1)

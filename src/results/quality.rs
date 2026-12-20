@@ -8,6 +8,7 @@
 //! Run with `cargo test --lib results::quality -- --nocapture` to print the
 //! before/after table.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use serde::Deserialize;
@@ -51,6 +52,8 @@ struct Baseline {
 struct FixtureQuery {
     id: String,
     lang: String,
+    #[serde(default)]
+    category: Option<String>,
     query: String,
     gold: Vec<String>,
     engines: Vec<FixtureEngine>,
@@ -119,6 +122,8 @@ struct Metrics {
     questions: usize,
     hit1: usize,
     hit5: usize,
+    hit10: usize,
+    domain_hit5: usize,
     mrr: f64,
 }
 
@@ -129,19 +134,20 @@ fn fixture() -> Fixture {
     serde_json::from_str(&text).unwrap_or_else(|error| panic!("parse {}: {error}", path.display()))
 }
 
-/// All questions plus the same numbers split by the question language,
-/// mirroring the `--by-lang` view of tools/eval_quality.py.
 #[derive(Debug, Default, Clone)]
 struct Run {
     all: Metrics,
     by_language: std::collections::BTreeMap<String, Metrics>,
+    by_category: std::collections::BTreeMap<String, Metrics>,
     /// Questions whose order the host diversity pass changed.
     spread: usize,
 }
 
-fn tally(metrics: &mut Metrics, rank: Option<usize>) {
+fn tally(metrics: &mut Metrics, rank: Option<usize>, domain_hit5: bool) {
     metrics.questions += 1;
+    metrics.domain_hit5 += usize::from(domain_hit5);
     if let Some(rank) = rank {
+        metrics.hit10 += 1;
         if rank == 1 {
             metrics.hit1 += 1;
         }
@@ -158,6 +164,7 @@ fn finish(metrics: &mut Metrics) {
 
 fn run(fixture: &Fixture, config: Config) -> Run {
     let mut run = Run::default();
+    let has_categories = fixture.queries.iter().any(|query| query.category.is_some());
     for query in &fixture.queries {
         let mut container = ResultContainer::new();
         container.set_dedup(DedupPolicy {
@@ -210,13 +217,36 @@ fn run(fixture: &Fixture, config: Config) -> Run {
                 .any(|(after, before)| after.url != before.url);
             run.spread += usize::from(moved);
         }
-        let urls: Vec<&str> = ordered.iter().map(|result| result.url.as_str()).collect();
+        let urls: Vec<&str> = ordered
+            .iter()
+            .take(10)
+            .map(|result| result.url.as_str())
+            .collect();
         let rank = first_hit_rank(&urls, &query.gold);
-        tally(&mut run.all, rank);
-        tally(run.by_language.entry(query.lang.clone()).or_default(), rank);
+        let domain_hit5 = has_domain_hit(&urls, &query.gold);
+        tally(&mut run.all, rank, domain_hit5);
+        tally(
+            run.by_language.entry(query.lang.clone()).or_default(),
+            rank,
+            domain_hit5,
+        );
+        if has_categories {
+            let category = query.category.as_deref().filter(|name| !name.is_empty());
+            tally(
+                run.by_category
+                    .entry(category.unwrap_or("unknown").to_owned())
+                    .or_default(),
+                rank,
+                domain_hit5,
+            );
+        }
     }
     finish(&mut run.all);
-    for metrics in run.by_language.values_mut() {
+    for metrics in run
+        .by_language
+        .values_mut()
+        .chain(run.by_category.values_mut())
+    {
         finish(metrics);
     }
     run
@@ -302,6 +332,24 @@ fn first_hit_rank(urls: &[&str], references: &[String]) -> Option<usize> {
         .map(|index| index + 1)
 }
 
+fn normalized_host(value: &str) -> Option<String> {
+    let parsed = url::Url::parse(value).ok()?;
+    let host = parsed.host_str()?.to_ascii_lowercase();
+    let host = host.strip_prefix("www.").unwrap_or(&host);
+    (!host.is_empty()).then(|| host.to_owned())
+}
+
+fn has_domain_hit(urls: &[&str], references: &[String]) -> bool {
+    let hosts: BTreeSet<String> = references
+        .iter()
+        .filter_map(|reference| normalized_host(reference))
+        .collect();
+    urls.iter()
+        .take(5)
+        .filter_map(|url| normalized_host(url))
+        .any(|host| hosts.contains(&host))
+}
+
 #[test]
 fn the_fixture_describes_the_recorded_run() {
     let fixture = fixture();
@@ -382,37 +430,29 @@ fn the_baseline_reproduces_the_recorded_before_metrics() {
 }
 
 #[test]
+fn a_fixture_with_categories_groups_uncategorized_queries_under_unknown() {
+    let mut fixture = fixture();
+    fixture.queries.truncate(2);
+    fixture.queries[0].category = Some("docs".to_owned());
+    fixture.queries[1].category = None;
+    let run = run(&fixture, Config::shipped());
+    assert_eq!(run.by_category["docs"].questions, 1);
+    assert_eq!(run.by_category["unknown"].questions, 1);
+}
+
+#[test]
 fn the_shipped_defaults_do_not_lower_the_recorded_snapshot() {
     let fixture = fixture();
     let baseline = run(&fixture, Config::baseline());
     let shipped = run(&fixture, Config::shipped());
     println!(
-        "offline fixture (reconstructed recording, not live quality): {} questions\n\
-         all: before hit@1={} hit@5={} mrr@10={:.4} | after hit@1={} hit@5={} mrr@10={:.4}",
-        baseline.all.questions,
-        baseline.all.hit1,
-        baseline.all.hit5,
-        baseline.all.mrr,
-        shipped.all.hit1,
-        shipped.all.hit5,
-        shipped.all.mrr,
+        "offline fixture (reconstructed recording, not live quality): {} questions",
+        baseline.all.questions
     );
+    print_comparison("all", &baseline.all, &shipped.all);
     for (lang, before) in &baseline.by_language {
         let after = &shipped.by_language[lang];
-        println!(
-            "  {lang}: before hit@1={}/{} hit@5={}/{} mrr@10={:.4} | \
-             after hit@1={}/{} hit@5={}/{} mrr@10={:.4}",
-            before.hit1,
-            before.questions,
-            before.hit5,
-            before.questions,
-            before.mrr,
-            after.hit1,
-            after.questions,
-            after.hit5,
-            after.questions,
-            after.mrr,
-        );
+        print_comparison(lang, before, after);
         assert!(
             after.hit1 >= before.hit1,
             "{lang} hit@1 fell: {} -> {}",
@@ -432,6 +472,12 @@ fn the_shipped_defaults_do_not_lower_the_recorded_snapshot() {
             after.mrr
         );
     }
+    if !baseline.by_category.is_empty() {
+        println!("by category:");
+        for (category, before) in &baseline.by_category {
+            print_comparison(category, before, &shipped.by_category[category]);
+        }
+    }
     assert!(
         shipped.all.hit1 >= baseline.all.hit1,
         "hit@1 fell: {} -> {}",
@@ -449,6 +495,21 @@ fn the_shipped_defaults_do_not_lower_the_recorded_snapshot() {
         "MRR fell: {} -> {}",
         baseline.all.mrr,
         shipped.all.mrr
+    );
+}
+
+fn print_comparison(label: &str, before: &Metrics, after: &Metrics) {
+    let summary = |metrics: &Metrics| {
+        let count = metrics.questions;
+        format!(
+            "hit@1={}/{count} hit@5={}/{count} hit@10={}/{count} domain_hit@5={}/{count} mrr@10={:.4}",
+            metrics.hit1, metrics.hit5, metrics.hit10, metrics.domain_hit5, metrics.mrr
+        )
+    };
+    println!(
+        "  {label}: before {} | after {}",
+        summary(before),
+        summary(after)
     );
 }
 

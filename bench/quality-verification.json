@@ -1,0 +1,69 @@
+{
+  "version": 1,
+  "description": "9 verification queries covering pricing, Japanese general/official lookup, and official technical documentation. Gold URLs returned HTTP 200 on 2026-12-20.",
+  "queries": [
+    {
+      "id": "price-stripe-ja",
+      "lang": "ja",
+      "category": "pricing",
+      "query": "Stripe 料金",
+      "gold": ["https://stripe.com/pricing"]
+    },
+    {
+      "id": "price-cloudflare-ja",
+      "lang": "ja",
+      "category": "pricing",
+      "query": "Cloudflare 料金",
+      "gold": ["https://www.cloudflare.com/plans/"]
+    },
+    {
+      "id": "price-openai-ja",
+      "lang": "ja",
+      "category": "pricing",
+      "query": "OpenAI API 料金",
+      "gold": ["https://openai.com/api/pricing/"]
+    },
+    {
+      "id": "doc-cloudflare-en",
+      "lang": "en",
+      "category": "doc",
+      "query": "Cloudflare Workers documentation",
+      "gold": ["https://developers.cloudflare.com/"]
+    },
+    {
+      "id": "doc-deno-en",
+      "lang": "en",
+      "category": "doc",
+      "query": "Deno official documentation",
+      "gold": ["https://docs.deno.com/"]
+    },
+    {
+      "id": "doc-nextjs-en",
+      "lang": "en",
+      "category": "doc",
+      "query": "Next.js official docs",
+      "gold": ["https://nextjs.org/docs"]
+    },
+    {
+      "id": "ja-jma-official",
+      "lang": "ja",
+      "category": "official",
+      "query": "気象庁 天気予報 公式",
+      "gold": ["https://www.jma.go.jp/"]
+    },
+    {
+      "id": "ja-egov-privacy",
+      "lang": "ja",
+      "category": "legal",
+      "query": "個人情報保護法 e-Gov",
+      "gold": ["https://laws.e-gov.go.jp/"]
+    },
+    {
+      "id": "ja-mdn-array",
+      "lang": "ja",
+      "category": "doc",
+      "query": "MDN JavaScript 配列",
+      "gold": ["https://developer.mozilla.org/ja/docs/Web/JavaScript/Reference/Global_Objects/Array"]
+    }
+  ]
+}

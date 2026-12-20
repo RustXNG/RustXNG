@@ -64,21 +64,27 @@ impl Engine for Brave {
             1 => "moderate",
             _ => "strict",
         };
-        let country = if region == "all" {
-            "us".to_string()
-        } else {
-            region
+        let language = locale_language(&query.locale);
+        let country = match (language.as_str(), region.as_str()) {
+            (_, region) if region.len() == 2 && region.bytes().all(|b| b.is_ascii_alphabetic()) => {
+                Some(region)
+            }
+            ("ja", _) => Some("jp"),
+            ("ko", _) => Some("kr"),
+            ("en", _) => Some("us"),
+            _ => None,
         };
-        Ok(
-            EngineRequest::get(format!("{BASE_URL}?{}", query_string(&pairs)))
-                .cookie("safesearch", safesearch)
-                .cookie("useLocation", "0")
-                .cookie("summarizer", "0")
-                .cookie("country", &country)
-                .cookie("ui_lang", &locale_language(&query.locale))
-                .header("Accept-Encoding", "gzip, deflate")
-                .header("Referer", "https://search.brave.com/"),
-        )
+        let mut request = EngineRequest::get(format!("{BASE_URL}?{}", query_string(&pairs)))
+            .cookie("safesearch", safesearch)
+            .cookie("useLocation", "0")
+            .cookie("summarizer", "0");
+        if let Some(country) = country {
+            request = request.cookie("country", country);
+        }
+        Ok(request
+            .cookie("ui_lang", &language)
+            .header("Accept-Encoding", "gzip, deflate")
+            .header("Referer", "https://search.brave.com/"))
     }
 
     fn parse(
@@ -114,5 +120,37 @@ impl Engine for Brave {
             results.push(ResultBuilder::new(url, title).content(content).build());
         }
         Ok(results)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn country_cookie_follows_locale() {
+        let config = EngineConfig::new("brave", "brave", "brave", &["general"]);
+        let engine = Brave::from_config(&config).unwrap();
+        let mut query = Query::parse("rust", &crate::engine::EngineRegistry::default(), &[]);
+        for (locale, country) in [
+            ("ja", Some("jp")),
+            ("ko", Some("kr")),
+            ("en", Some("us")),
+            ("fr-CA", Some("ca")),
+            ("fr", None),
+            ("fr-all", None),
+            ("all", None),
+        ] {
+            query.locale = locale.into();
+            let request = engine.build_request(&query, 1).unwrap();
+            assert_eq!(
+                request
+                    .cookies
+                    .iter()
+                    .find(|(key, _)| key == "country")
+                    .map(|(_, value)| value.as_str()),
+                country,
+            );
+        }
     }
 }

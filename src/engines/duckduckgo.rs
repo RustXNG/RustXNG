@@ -47,13 +47,18 @@ impl Engine for DuckDuckGo {
                 "duckduckgo does not accept queries with 500 or more characters".into(),
             ));
         }
+        let language = locale_language(&query.locale);
         let region = locale_region(&query.locale);
-        let region = if region == "all" {
-            "wt-wt".to_string()
-        } else {
-            region
+        let (market, region) = match (language.as_str(), region.as_str()) {
+            ("ja", "all" | "jp") => ("jp-jp", "jp"),
+            ("ko", "all" | "kr") => ("kr-kr", "kr"),
+            (_, "all") => ("wt-wt", "all"),
+            (_, region) => (region, region),
         };
-        let mut form = vec![("q".to_string(), text), ("kl".to_string(), region)];
+        let mut form = vec![
+            ("q".to_string(), text),
+            ("kl".to_string(), market.to_string()),
+        ];
         if let Some(range) = query.time_range {
             let value = match range {
                 TimeRange::Day => "d",
@@ -75,22 +80,22 @@ impl Engine for DuckDuckGo {
         if pageno > 1 {
             form.push(("s".to_string(), ((pageno - 1) * 10).to_string()));
         }
-        let request = EngineRequest::post(BASE_URL)
+        let mut request = EngineRequest::post(BASE_URL)
             .form(form)
             .header("Referer", "https://html.duckduckgo.com/")
-            .header(
-                "Accept-Language",
-                &format!(
-                    "{0},{0}-{1};q=0.7",
-                    locale_language(&query.locale),
-                    locale_region(&query.locale).to_uppercase()
-                ),
-            )
             .header("Origin", "https://html.duckduckgo.com")
             .header("Sec-Fetch-Dest", "document")
             .header("Sec-Fetch-Mode", "navigate")
             .header("Sec-Fetch-Site", "same-origin")
             .header("Sec-Fetch-User", "?1");
+        if language != "all" {
+            let accept_language = if region == "all" {
+                language
+            } else {
+                format!("{language},{language}-{};q=0.7", region.to_uppercase())
+            };
+            request.set_header("Accept-Language", &accept_language);
+        }
         Ok(request)
     }
 
@@ -212,5 +217,31 @@ mod tests {
         assert!(request.form.contains(&("kp".to_string(), "1".to_string())));
         assert!(request.form.contains(&("s".to_string(), "10".to_string())));
         assert_eq!(form[0], "q");
+    }
+
+    #[test]
+    fn east_asian_markets_use_duckduckgo_region_codes() {
+        let config = EngineConfig::new("duckduckgo", "duckduckgo", "ddg", &["general"]);
+        let engine = DuckDuckGo::from_config(&config).unwrap();
+        let mut query = Query::parse("rust", &crate::engine::EngineRegistry::default(), &[]);
+        for (locale, market, language) in [
+            ("ja", "jp-jp", Some("ja,ja-JP;q=0.7")),
+            ("ja-JP", "jp-jp", Some("ja,ja-JP;q=0.7")),
+            ("ko", "kr-kr", Some("ko,ko-KR;q=0.7")),
+            ("ko-KR", "kr-kr", Some("ko,ko-KR;q=0.7")),
+            ("fr", "wt-wt", Some("fr")),
+            ("all", "wt-wt", None),
+        ] {
+            query.locale = locale.into();
+            let request = engine.build_request(&query, 1).unwrap();
+            assert!(request.form.contains(&("kl".into(), market.into())));
+            assert_eq!(
+                request
+                    .headers
+                    .get("accept-language")
+                    .map(|v| v.to_str().unwrap()),
+                language,
+            );
+        }
     }
 }

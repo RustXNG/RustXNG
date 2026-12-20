@@ -1171,6 +1171,11 @@ const DOCUMENTED_API_SUFFIXES: &[&str] = &[
     "hn.algolia.com",
     "www.ebi.ac.uk",
     "eutils.ncbi.nlm.nih.gov",
+    "laws.e-gov.go.jp",
+    "hex.pm",
+    "rubygems.org",
+    "pub.dev",
+    "gitlab.com",
 ];
 
 /// Whether the URL points at a host with a published API policy.

@@ -190,7 +190,7 @@ hotkeys = "default"
 [outgoing]
 identified_ua = true
 # Public services with published per-host limits. Other hosts remain parallel.
-host_spacing_overrides = { "api.mwmbl.org" = 1100, "api.openverse.org" = 3100, "crates.io" = 1100, "developer.mozilla.org" = 1100, "eutils.ncbi.nlm.nih.gov" = 434, "export.arxiv.org" = 3100, "nominatim.openstreetmap.org" = 1100, "packagist.org" = 1100, "repology.org" = 1100, "wiby.me" = 1100 }
+host_spacing_overrides = { "api.mwmbl.org" = 1100, "api.openverse.org" = 3100, "crates.io" = 1100, "developer.mozilla.org" = 1100, "eutils.ncbi.nlm.nih.gov" = 434, "export.arxiv.org" = 3100, "gitlab.com" = 1500, "hex.pm" = 1100, "laws.e-gov.go.jp" = 1100, "nominatim.openstreetmap.org" = 1100, "packagist.org" = 1100, "pub.dev" = 1100, "repology.org" = 1100, "rubygems.org" = 1100, "wiby.me" = 1100 }
 # Additional trusted CA bundle for TLS-intercepting proxies (PEM).
 # ca_bundle = "/path/to/proxy-ca.pem"
 request_timeout = 4.0
@@ -557,19 +557,25 @@ url_query = "url"
 title_query = "name"
 content_query = "description"
 [[engines]]
+name = "e-gov laws"
+engine = "egov_laws"
+shortcut = "egov"
+categories = ["general"]
+paging = true
+[[engines]]
 name = "pub.dev"
-engine = "xpath"
-disabled = true # Disabled until endpoint/use conditions are reviewed.
+engine = "json_engine"
 shortcut = "pd"
 categories = ["packages", "it"]
 paging = true
 timeout = 3.0
-search_url = "https://pub.dev/packages?q={query}&page={pageno}"
-results_xpath = "//div[contains(@class,\"packages-item\")]"
-url_xpath = "./div/h3/a/@href"
-title_xpath = "./div/h3/a"
-content_xpath = "./div/div/div[contains(@class,\"packages-description\")]/span"
+search_url = "https://pub.dev/api/search?q={query}&page={pageno}"
+results_query = "packages"
+url_query = "package"
+url_prefix = "https://pub.dev/packages/"
+title_query = "package"
 first_page_num = 1
+send_page_num_on_first_page = true
 [[engines]]
 name = "wiby"
 engine = "json_engine"
@@ -650,18 +656,17 @@ base_url = "https://{language}.wikivoyage.org/"
 search_type = "text"
 [[engines]]
 name = "rubygems"
-engine = "xpath"
-disabled = true # Disabled until endpoint/use conditions are reviewed.
+engine = "json_engine"
 shortcut = "rbg"
 categories = ["it", "packages"]
 paging = true
-search_url = "https://rubygems.org/search?page={pageno}&query={query}"
-results_xpath = "/html/body/main/div/a[@class=\"gems__gem\"]"
-url_xpath = "./@href"
-title_xpath = "./span/h2"
-content_xpath = "./span/p"
-suggestion_xpath = "/html/body/main/div/div[@class=\"search__suggestions\"]/p/a"
+search_url = "https://rubygems.org/api/v1/search.json?query={query}&page={pageno}"
+results_query = ""
+url_query = "project_uri"
+title_query = "name"
+content_query = "info"
 first_page_num = 1
+send_page_num_on_first_page = true
 [[engines]]
 name = "woxikon.de synonyme"
 engine = "xpath"
@@ -1052,7 +1057,6 @@ paging = true
 [[engines]]
 name = "gitlab"
 engine = "gitlab"
-disabled = true # Disabled until endpoint/use conditions are reviewed.
 shortcut = "gl"
 categories = ["it", "repos"]
 paging = true
@@ -1131,7 +1135,6 @@ paging = true
 [[engines]]
 name = "hex"
 engine = "hex"
-disabled = true # Disabled until endpoint/use conditions are reviewed.
 shortcut = "hex"
 categories = ["it", "packages"]
 paging = true

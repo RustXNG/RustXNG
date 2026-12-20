@@ -16,3 +16,17 @@ https://git-scm.com/docs
 https://docs.kernel.org/
 https://www.typescriptlang.org/docs/
 https://serde.rs/
+https://stripe.com/pricing
+https://www.cloudflare.com/plans/
+https://openai.com/api/pricing/
+https://www.anthropic.com/pricing
+https://vercel.com/pricing
+https://supabase.com/pricing
+https://developers.cloudflare.com/
+https://docs.stripe.com/
+https://docs.gitlab.com/
+https://docs.deno.com/
+https://nextjs.org/docs
+https://vite.dev/guide/
+https://tailwindcss.com/docs
+https://supabase.com/docs

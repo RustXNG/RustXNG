@@ -58,11 +58,16 @@ impl Engine for Mojeek {
             };
             pairs.push(("since", since.format("%Y%m%d").to_string()));
         }
-        Ok(
-            EngineRequest::get(format!("{BASE_URL}?{}", query_string(&pairs)))
-                .cookie("language", &locale_language(&query.locale))
-                .cookie("region", &locale_region(&query.locale)),
-        )
+        let mut request = EngineRequest::get(format!("{BASE_URL}?{}", query_string(&pairs)));
+        let language = locale_language(&query.locale);
+        if language != "all" {
+            request = request.cookie("language", &language);
+        }
+        let region = locale_region(&query.locale);
+        if region != "all" {
+            request = request.cookie("region", &region);
+        }
+        Ok(request)
     }
 
     fn parse(
@@ -95,5 +100,31 @@ impl Engine for Mojeek {
             results.push(ResultBuilder::new(url, title).content(content).build());
         }
         Ok(results)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_requested_locale_cookies_are_sent() {
+        let config = EngineConfig::new("mojeek", "mojeek", "mjk", &["general"]);
+        let engine = Mojeek::from_config(&config).unwrap();
+        let mut query = Query::parse("rust", &crate::engine::EngineRegistry::default(), &[]);
+        for (locale, cookies) in [
+            ("all", vec![]),
+            ("ja", vec![("language".into(), "ja".into())]),
+            (
+                "ja-JP",
+                vec![
+                    ("language".into(), "ja".into()),
+                    ("region".into(), "jp".into()),
+                ],
+            ),
+        ] {
+            query.locale = locale.into();
+            assert_eq!(engine.build_request(&query, 1).unwrap().cookies, cookies);
+        }
     }
 }

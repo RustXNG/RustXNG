@@ -174,8 +174,8 @@ pub fn decode_entities(value: &str) -> String {
             (">", 4)
         } else if tail.starts_with("&quot;") {
             ("\"", 6)
-        } else if tail.starts_with("&#39;") || tail.starts_with("&apos;") {
-            ("'", 5)
+        } else if tail.starts_with("&apos;") {
+            ("'", 6)
         } else if tail.starts_with("&nbsp;") {
             (" ", 6)
         } else {
@@ -947,5 +947,14 @@ mod tests {
             super::hex_encode(&(0u8..=255).collect::<Vec<_>>()),
             expected
         );
+    }
+
+    #[test]
+    fn quoted_entities_consume_the_complete_reference() {
+        use super::decode_entities;
+
+        assert_eq!(decode_entities("&apos;x"), "'x");
+        assert_eq!(decode_entities("&quot;x"), "\"x");
+        assert_eq!(decode_entities("&#39;x"), "'x");
     }
 }
