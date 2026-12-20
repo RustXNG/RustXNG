@@ -3,6 +3,14 @@
 
 このファイルの形式は [Keep a Changelog](https://keepachangelog.com/ja/1.1.0/) に従います。バージョニング方針は本文末尾の「セマンティックバージョニング」を参照してください。
 
+## [1.0.2](https://github.com/RustXNG/RustXNG/compare/v1.0.1...v1.0.2) (2026-12-20)
+
+
+### Bug Fixes
+
+* **alpinelinux:** percent-encode query text in search URL ([#188](https://github.com/RustXNG/RustXNG/issues/188)) ([b558510](https://github.com/RustXNG/RustXNG/commit/b5585108ff42c382acca56d3fcfdca024fc9d9e5))
+* **azure,bench:** escape KQL string literals and close spawned log handle ([#187](https://github.com/RustXNG/RustXNG/issues/187)) ([be8d73b](https://github.com/RustXNG/RustXNG/commit/be8d73bcd6f341cff9a3bd05020f7ef9449ef57e))
+
 ## [1.0.1](https://github.com/RustXNG/RustXNG/compare/v1.0.0...v1.0.1) (2026-12-19)
 
 
