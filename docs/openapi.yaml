@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: RustXNG HTTP API
-  version: 1.0.2
+  version: 1.1.0
   description: >
     The machine-readable (JSON-returning) routes of the RustXNG HTTP API.
 
@@ -470,8 +470,8 @@ components:
         available:
           type: boolean
           description: >-
-            Whether the engine may be picked as a routing target right now:
-            not suspended or resting, and the circuit is not open. A half-open
+            Whether the engine may be picked as a routing target right now: not
+            suspended or resting, and the circuit is not open. A half-open
             circuit still counts as available.
         suspended:
           type: boolean
@@ -521,8 +521,8 @@ components:
             $ref: '#/components/schemas/EngineReadiness'
           description: >-
             In-memory state of every configured engine, including engines that
-            failed to initialise. Runtime unavailability does not change
-            `ready` or the HTTP status.
+            failed to initialise. Runtime unavailability does not change `ready`
+            or the HTTP status.
     MappedUrl:
       type: object
       required:
@@ -2836,9 +2836,9 @@ paths:
         With `local_only`, an open local index is required and 503 is answered
         without it.
 
-        No external probing happens. The JSON body includes `engine_status`
-        for each configured engine; a suspended engine or an open circuit
-        does not by itself change 200 into 503.
+        No external probing happens. The JSON body includes `engine_status` for
+        each configured engine; a suspended engine or an open circuit does not
+        by itself change 200 into 503.
       responses:
         '200':
           description: A searchable configuration
