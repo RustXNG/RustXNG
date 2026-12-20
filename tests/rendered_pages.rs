@@ -54,7 +54,18 @@ async fn javascript_pages_keep_guarded_fetches_limits_and_cached_text() {
             [(header::CONTENT_TYPE, "text/html")],
             "<main>Loading</main><script src='/script-redirect'></script>",
         ) }))
-        .route("/script-redirect", get(|| async { Redirect::temporary("/article/app.js") }))
+        .route("/script-redirect", get(|| async { Redirect::temporary("/article/redirect-ok.js") }))
+        .route("/article/redirect-ok.js", get(|| async { (
+            [(header::CONTENT_TYPE, "application/javascript")],
+            "document.querySelector('main').textContent = 'redirected ok';",
+        ) }))
+        .route("/redirected-private", get(|| async { (
+            [(header::CONTENT_TYPE, "text/html")],
+            "<main>Loading</main><script src='/private-redirect'></script>",
+        ) }))
+        .route("/private-redirect", get(move || async move {
+            Redirect::temporary(&format!("http://{address}/canary"))
+        }))
         .route("/large-resource", get(|| async { (
             [(header::CONTENT_TYPE, "text/html")],
             "<main>Loading</main><script src='/large.js'></script>",
@@ -95,6 +106,14 @@ async fn javascript_pages_keep_guarded_fetches_limits_and_cached_text() {
             .text,
         "日本語のXHTML本文"
     );
+    assert_eq!(
+        &*reader
+            .read(&format!("{origin}/redirected-resource"), 20000)
+            .await
+            .unwrap()
+            .text,
+        "redirected ok"
+    );
     let strict = reader.clone().with_renderer(
         vec![
             "node".into(),
@@ -107,7 +126,7 @@ async fn javascript_pages_keep_guarded_fetches_limits_and_cached_text() {
     );
     for (path, expected) in [
         ("private", "only public http(s) rendering resources"),
-        ("redirected-resource", "redirected rendering resources"),
+        ("redirected-private", "redirect to a non-public address"),
         ("large-resource", "decoded resource byte limit"),
         ("large-dom", "rendered HTML"),
     ] {
