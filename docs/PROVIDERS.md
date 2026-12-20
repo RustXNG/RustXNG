@@ -182,3 +182,17 @@ CAPTCHA・アクセス拒否による休止は固定期間（1日〜15日）を�
 1時間 → 6時間 → 24時間 → 7日（上限）と延び、成功した検索でリセットされます。
 休止中のエンジンは結果ページと JSON の `suspended_engines` に理由と残り秒数を表示します。
 接続先や利用条件は変更していません。
+
+## Optional Context.dev engine
+
+`context_dev` is disabled in the shipped profiles. To enable it explicitly, set
+`CONTEXT_DEV_API_KEY` (or the engine's `api_key`) and `disabled = false` in its
+`[[engines]]` entry. Calls use account credits; consult your Context account's
+current limits. `results_per_page` defaults to 10 and accepts 1–100.
+
+The engine uses the authenticated [web search API](https://docs.context.dev/api-reference/web-scraping/search.md)
+with query-relevant Highlights as result snippets, falling back to descriptions
+when Highlights are absent. Pagination, language, safe-search, and time-range
+filters are not advertised. This optional adapter does not enable Context in
+Standard, Clean, or Full by default. API access does not grant rights to
+third-party source content; operators remain responsible for their use.

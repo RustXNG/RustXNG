@@ -47,6 +47,7 @@ pub mod ccc_media;
 pub mod chatnoir;
 pub mod cinii;
 pub mod cloudflareai;
+pub mod context_dev;
 pub mod core;
 pub mod crates;
 pub mod crossref;
@@ -258,6 +259,7 @@ pub fn build(config: &EngineConfig) -> Result<EngineHandle, String> {
         "bitchute" => bitchute::Bitchute::from_config(config)?,
         "bpb" => bpb::Bpb::from_config(config)?,
         "braveapi" => braveapi::BraveApi::from_config(config)?,
+        "context_dev" => context_dev::ContextDev::from_config(config)?,
         "cachy_os" => cachy_os::CachyOs::from_config(config)?,
         "ccc_media" => ccc_media::CccMedia::from_config(config)?,
         "cinii" => cinii::Cinii::from_config(config)?,

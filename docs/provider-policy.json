@@ -1593,6 +1593,18 @@
       ],
       "access_scope": "documented_public_government_api",
       "source_sha256": "6270aac9cd9f0ae8bd76165e08dd0021076522caeec9abb88f670f143b264042"
+    },
+    "context_dev": {
+      "review_date": "2026-12-20",
+      "standard_allowed": false,
+      "request_url": "https://api.context.dev/v1/search",
+      "access_method": "Authenticated JSON API with Bearer token",
+      "documentation_url": "https://docs.context.dev/api-reference/web-scraping/search.md",
+      "status": "optional_api_key_required",
+      "decision": "disabled_by_default_requires_explicit_opt_in",
+      "conditions": [
+        "Requires a Context.dev key and account credits. No claim of permission to redistribute third-party content; operator must review applicable terms."
+      ]
     }
   },
   "engines": {

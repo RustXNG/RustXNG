@@ -531,6 +531,11 @@
       "module": "valkey_server",
       "base_url": "",
       "search_url": ""
+    },
+    "context_dev": {
+      "module": "context_dev",
+      "base_url": "",
+      "search_url": ""
     }
   }
 }
