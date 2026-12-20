@@ -57,7 +57,15 @@ impl Engine for Bing {
     }
 
     fn build_request(&self, query: &Query, pageno: u32) -> Result<EngineRequest, EngineError> {
-        let locale = self.market.as_deref().unwrap_or(&query.locale);
+        let market = self
+            .market
+            .as_deref()
+            .or_else(|| match query.locale.trim() {
+                locale if locale.eq_ignore_ascii_case("ja") => Some("ja-JP"),
+                locale if locale.eq_ignore_ascii_case("ko") => Some("ko-KR"),
+                _ => None,
+            });
+        let locale = market.unwrap_or(&query.locale);
         let language = locale_language(locale);
         let region = locale_region(locale);
         let mut pairs: Vec<(&str, String)> = vec![
@@ -77,8 +85,8 @@ impl Engine for Bing {
             ),
             ("count", "10".to_string()),
         ];
-        if let Some(market) = &self.market {
-            pairs.push(("mkt", market.clone()));
+        if let Some(market) = market {
+            pairs.push(("mkt", market.to_string()));
         }
         if language != "all" {
             pairs.push(("setlang", language.clone()));
@@ -93,12 +101,13 @@ impl Engine for Bing {
                 TimeRange::Month => "ez3",
                 TimeRange::Year => "ez5",
             };
-            pairs.push(("filters", format!("ex1%3a%22{value}%22")));
+            pairs.push(("filters", format!(r#"ex1:"{value}""#)));
         }
-        Ok(
-            EngineRequest::get(format!("{BASE_URL}?{}", query_string(&pairs)))
-                .header("Accept-Language", &format!("{language};q=0.9")),
-        )
+        let mut request = EngineRequest::get(format!("{BASE_URL}?{}", query_string(&pairs)));
+        if language != "all" {
+            request.set_header("Accept-Language", &format!("{language};q=0.9"));
+        }
+        Ok(request)
     }
 
     fn parse(
@@ -193,5 +202,38 @@ mod tests {
         assert!(registry.by_shortcut("buk").is_none());
         assert!(registry.by_shortcut("bde").is_none());
         assert!(registry.by_shortcut("bjp").is_none());
+    }
+
+    #[test]
+    fn bare_languages_infer_the_market_and_country() {
+        let engine =
+            Bing::from_config(&EngineConfig::new("bing", "bing", "bi", &["general"])).unwrap();
+        let mut query = Query::parse("rust", &EngineRegistry::default(), &[]);
+        for (locale, market, region) in [("ja", "ja-JP", "jp"), ("ko", "ko-KR", "kr")] {
+            query.locale = locale.into();
+            let request = engine.build_request(&query, 1).unwrap();
+            let url = url::Url::parse(&request.url).unwrap();
+            let pairs: std::collections::HashMap<_, _> = url.query_pairs().into_owned().collect();
+            assert_eq!(pairs.get("mkt").map(String::as_str), Some(market));
+            assert_eq!(pairs.get("cc").map(String::as_str), Some(region));
+            assert_eq!(pairs.get("setlang").map(String::as_str), Some(locale));
+        }
+    }
+
+    #[test]
+    fn time_filter_is_encoded_once_and_unset_language_is_omitted() {
+        let engine =
+            Bing::from_config(&EngineConfig::new("bing", "bing", "bi", &["general"])).unwrap();
+        let mut query = Query::parse("rust", &EngineRegistry::default(), &[]);
+        query.locale = "all".into();
+        query.time_range = Some(TimeRange::Week);
+        let request = engine.build_request(&query, 1).unwrap();
+        let url = url::Url::parse(&request.url).unwrap();
+        let pairs: std::collections::HashMap<_, _> = url.query_pairs().into_owned().collect();
+        assert_eq!(
+            pairs.get("filters").map(String::as_str),
+            Some(r#"ex1:"ez2""#)
+        );
+        assert!(!request.headers.contains_key("accept-language"));
     }
 }

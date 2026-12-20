@@ -15,25 +15,65 @@ use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
 use rmcp::schemars::{self, JsonSchema};
 use serde::{Deserialize, Serialize};
 
-/// Lowercase query terms (latin words of 3+, plus CJK bigrams) used by
-/// [`relevance`].
+/// Lowercase query terms (latin words of 3+ plus common 2-char tech tokens,
+/// and CJK bigrams split at whitespace, punctuation, and script boundaries).
 pub fn query_terms(text: &str) -> Vec<String> {
     let lower = text.to_lowercase();
-    let mut terms: Vec<String> = lower
-        .split(|character: char| !character.is_alphanumeric())
-        .filter(|word| word.chars().count() >= 3)
-        .map(str::to_string)
-        .collect();
-    let cjk: Vec<char> = lower
-        .chars()
-        .filter(|character| !character.is_ascii() && character.is_alphanumeric())
-        .collect();
-    for window in cjk.windows(2) {
-        terms.push(window.iter().collect());
+    let mut terms: Vec<String> = Vec::new();
+    for word in lower.split(|character: char| !character.is_alphanumeric()) {
+        if word.is_empty() {
+            continue;
+        }
+        let is_short_tech = word.is_ascii()
+            && matches!(
+                word,
+                "go" | "js" | "ts" | "jr" | "ai" | "ml" | "db" | "ui" | "os"
+            );
+        if word.chars().count() >= 3 || is_short_tech {
+            terms.push(word.to_string());
+        }
+        // Keep CJK bigrams within each non-ASCII run so spaces, punctuation,
+        // and Latin tokens never produce cross-boundary phantom bigrams.
+        let mut cjk_run: Vec<char> = Vec::new();
+        for ch in word.chars() {
+            if !ch.is_ascii() && ch.is_alphanumeric() {
+                cjk_run.push(ch);
+            } else {
+                for window in cjk_run.windows(2) {
+                    terms.push(window.iter().collect());
+                }
+                cjk_run.clear();
+            }
+        }
+        for window in cjk_run.windows(2) {
+            terms.push(window.iter().collect());
+        }
     }
     terms.sort();
     terms.dedup();
     terms
+}
+
+/// Match 2-char ASCII tech terms (and "git" away from "github") at token boundaries.
+fn matches_term(text: &str, term: &str) -> bool {
+    if term.is_ascii() && (term.len() == 2 || term == "git") {
+        if term == "git" {
+            return contains_concept(text, "git")
+                || (text.contains("git") && !text.contains("github"));
+        }
+        contains_concept(text, term)
+    } else {
+        text.contains(term)
+    }
+}
+
+fn is_pricing_query(lower: &str) -> bool {
+    const PRICING_JA: &[&str] = &["料金", "価格", "値段", "費用", "プラン"];
+    const PRICING_EN: &[&str] = &["pricing", "price", "prices", "cost", "costs", "billing"];
+    PRICING_JA.iter().any(|word| lower.contains(word))
+        || lower
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|word| PRICING_EN.contains(&word))
 }
 
 /// How many of the query terms appear in the URL + title (0.0 ..= 1.0).
@@ -66,7 +106,7 @@ pub(crate) fn relevance(url: &str, title: &str, content: &str, terms: &[String])
     let heading = format!("{decoded_url} {}", title.to_lowercase());
     let heading_hits = terms
         .iter()
-        .filter(|term| heading.contains(term.as_str()))
+        .filter(|term| matches_term(&heading, term.as_str()))
         .count();
     let heading_coverage = heading_hits as f64 / terms.len() as f64;
     // The snippet is what the agent actually reads. A page whose text talks
@@ -75,9 +115,23 @@ pub(crate) fn relevance(url: &str, title: &str, content: &str, terms: &[String])
     let body: String = content.chars().take(600).collect::<String>().to_lowercase();
     let body_hits = terms
         .iter()
-        .filter(|term| body.contains(term.as_str()))
+        .filter(|term| matches_term(&body, term.as_str()))
         .count();
     let body_coverage = body_hits as f64 / terms.len() as f64;
+    // Bridge Japanese pricing queries ("料金"/"価格") to English URLs/titles (/pricing, /plans).
+    let pricing_bonus = if terms
+        .iter()
+        .any(|t| matches!(t.as_str(), "料金" | "価格" | "pricing" | "price"))
+        && (decoded_url.contains("/pricing")
+            || decoded_url.contains("/plans")
+            || decoded_url.contains("/price")
+            || heading.contains("料金")
+            || heading.contains("価格"))
+    {
+        0.15
+    } else {
+        0.0
+    };
     // Do not award depth credit to pages matching zero query terms.
     let depth_bonus = if heading_hits == 0 && body_hits == 0 {
         0.0
@@ -89,14 +143,16 @@ pub(crate) fn relevance(url: &str, title: &str, content: &str, terms: &[String])
     // the one being asked for.
     let id_bonus = if terms
         .iter()
-        .filter(|term| term.chars().any(|c| c.is_ascii_digit()) && term.len() >= 3)
+        .filter(|term| term.chars().any(|c| c.is_ascii_digit()) && term.chars().count() >= 3)
         .any(|term| decoded_url.contains(term.as_str()))
     {
         0.25
     } else {
         0.0
     };
-    let raw = (0.62 * heading_coverage + 0.30 * body_coverage + depth_bonus + id_bonus).min(1.0);
+    let raw =
+        (0.62 * heading_coverage + 0.30 * body_coverage + depth_bonus + id_bonus + pricing_bonus)
+            .min(1.0);
     // In mixed-script queries (e.g. CJK boilerplate + Latin product name), a page
     // matching zero Latin terms is almost always a generic stop-word hit.
     let ascii_terms: Vec<&String> = terms.iter().filter(|t| t.is_ascii()).collect();
@@ -105,7 +161,7 @@ pub(crate) fn relevance(url: &str, title: &str, content: &str, terms: &[String])
         && !ascii_terms.is_empty()
         && ascii_terms
             .iter()
-            .all(|t| !heading.contains(t.as_str()) && !body.contains(t.as_str()));
+            .all(|t| !matches_term(&heading, t.as_str()) && !matches_term(&body, t.as_str()));
     if mixed_script_miss { raw * 0.15 } else { raw }
 }
 
@@ -190,8 +246,12 @@ fn text_match(title: &str, content: &str, terms: &[String], signals: &RankingSig
     let title = title.to_lowercase();
     let snippet: String = content.chars().take(600).collect::<String>().to_lowercase();
     let coverage = |term: &str| {
-        let heading = if title.contains(term) { 0.7 } else { 0.0 };
-        let body = if snippet.contains(term) { 0.3 } else { 0.0 };
+        let heading = if matches_term(&title, term) { 0.7 } else { 0.0 };
+        let body = if matches_term(&snippet, term) {
+            0.3
+        } else {
+            0.0
+        };
         heading + body
     };
     let base = terms.iter().map(|term| coverage(term)).sum::<f64>() / terms.len().max(1) as f64;
@@ -716,8 +776,10 @@ pub(crate) fn wikipedia_language_penalty(query: &str, url: &str) -> f64 {
     let Some(subdomain) = host.strip_suffix(".wikipedia.org") else {
         return 0.0;
     };
+    // Strip the mobile marker so `en.m.wikipedia.org` is still language-checked.
+    let subdomain = subdomain.strip_suffix(".m").unwrap_or(subdomain);
     if subdomain.contains('.') {
-        return 0.0; // e.g. zh-min-nan.wikipedia.org counts as its own lang
+        return 0.0;
     }
     let matches = match query_language(query) {
         "ja" => matches!(subdomain, "ja"),
@@ -835,18 +897,43 @@ pub fn canonical_host_for_query(query: &str) -> Option<&'static str> {
     Some(preferred)
 }
 
+fn split_authority_words(lower: &str) -> Vec<&str> {
+    let mut words = Vec::new();
+    for chunk in lower.split(|c: char| !c.is_alphanumeric() && c != '.' && c != '-') {
+        if chunk.is_empty() {
+            continue;
+        }
+        words.push(chunk);
+        // Also split at ASCII/non-ASCII boundaries so "react公式" matches "react".
+        let mut start = 0;
+        let mut prev_ascii = chunk.chars().next().is_some_and(|c| c.is_ascii());
+        for (idx, ch) in chunk.char_indices() {
+            let is_ascii = ch.is_ascii();
+            if idx > start && is_ascii != prev_ascii {
+                words.push(&chunk[start..idx]);
+                start = idx;
+                prev_ascii = is_ascii;
+            }
+        }
+        if start > 0 && start < chunk.len() {
+            words.push(&chunk[start..]);
+        }
+    }
+    words
+}
+
 fn named_canonical(lower: &str) -> Option<(&'static Authority, &'static str)> {
-    let words: Vec<&str> = lower
-        .split(|c: char| !c.is_alphanumeric() && c != '.' && c != '-')
-        .collect();
+    let words = split_authority_words(lower);
     let mut matched: Option<(&Authority, usize)> = None;
     for authority in AUTHORITIES {
-        // A short name only matches a whole word. A longer name can occur in a compound.
+        // Short ASCII names require a whole word; CJK names (>=2 chars) and longer names match substrings.
         let length = authority
             .names
             .iter()
             .filter(|name| {
-                words.contains(name) || (name.chars().count() >= 6 && lower.contains(*name))
+                words.contains(name)
+                    || (name.chars().count() >= 6 && lower.contains(*name))
+                    || (!name.is_ascii() && name.chars().count() >= 2 && lower.contains(*name))
             })
             .map(|name| name.chars().count())
             .max();
@@ -857,15 +944,16 @@ fn named_canonical(lower: &str) -> Option<(&'static Authority, &'static str)> {
         }
     }
     let (authority, _) = matched?;
+    let pricing = is_pricing_query(lower);
     let preferred = authority
         .canonical
         .iter()
         .copied()
-        .max_by_key(|domain| canonical_host_score(lower, domain))?;
+        .max_by_key(|domain| canonical_host_score(lower, domain, pricing))?;
     Some((authority, preferred))
 }
 
-fn canonical_host_score(lower: &str, domain: &str) -> (usize, usize) {
+fn canonical_host_score(lower: &str, domain: &str, pricing: bool) -> (usize, usize, usize) {
     let labels = domain.rsplit('.');
     let count = labels.clone().count();
     let matching = labels
@@ -876,7 +964,15 @@ fn canonical_host_score(lower: &str, domain: &str) -> (usize, usize) {
                 .any(|word| word == *label)
         })
         .count();
-    (matching, count)
+    // Pricing pages live on the main domain rather than docs./developers./platform. subdomains.
+    let pricing_pref = if pricing {
+        let sub = domain.split('.').next().unwrap_or("");
+        usize::from(!matches!(sub, "docs" | "doc" | "developers" | "platform"))
+    } else {
+        0
+    };
+    let depth_pref = if pricing { usize::MAX - count } else { count };
+    (matching, pricing_pref, depth_pref)
 }
 
 /// How authoritative a result is for this query, in 0.0 ..= 1.0.
@@ -897,14 +993,15 @@ pub(crate) fn authority(query: &str, url: &str) -> f64 {
     if canonical_matches(&host, preferred) {
         return 1.0;
     }
+    let pricing = is_pricing_query(&lower);
     if let Some(score) = authority
         .canonical
         .iter()
         .filter(|domain| canonical_matches(&host, domain))
-        .map(|domain| canonical_host_score(&lower, domain))
+        .map(|domain| canonical_host_score(&lower, domain, pricing))
         .max()
     {
-        return if score == canonical_host_score(&lower, preferred) {
+        return if score == canonical_host_score(&lower, preferred, pricing) {
             1.0
         } else {
             0.85
@@ -1821,5 +1918,61 @@ mod tests {
         );
         assert!(!is_unmatched_mdn_result(&mdn_array, &selector_only));
         assert!(!is_unmatched_mdn_result(&mdn_noise, &[]));
+    }
+
+    #[test]
+    fn japanese_query_terms_split_at_boundaries_and_keep_short_tech_tokens() {
+        let terms = query_terms("日本語 ドキュメント");
+        assert!(!terms.contains(&"語ド".to_string()));
+        assert!(terms.contains(&"日本".to_string()));
+        assert!(terms.contains(&"ドキ".to_string()));
+
+        let mixed = query_terms("go 配列 ai");
+        assert!(mixed.contains(&"go".to_string()));
+        assert!(mixed.contains(&"ai".to_string()));
+        assert!(mixed.contains(&"配列".to_string()));
+
+        assert!(!matches_term("https://github.com/org/repo", "git"));
+        assert!(matches_term("https://git-scm.com/docs/git-rebase", "git"));
+        assert!(!matches_term("https://google.com/", "go"));
+    }
+
+    #[test]
+    fn mixed_script_and_pricing_authorities_resolve_main_domains() {
+        assert_eq!(canonical_host_for_query("react公式"), Some("ja.react.dev"));
+        assert_eq!(canonical_host_for_query("aws料金"), Some("aws.amazon.com"));
+        assert_eq!(canonical_host_for_query("stripe 料金"), Some("stripe.com"));
+        assert_eq!(canonical_host_for_query("claude 料金"), Some("claude.com"));
+        assert_eq!(
+            canonical_host_for_query("気象庁天気予報"),
+            Some("jma.go.jp")
+        );
+        let pricing_rel = relevance(
+            "https://example.com/pricing",
+            "Pricing Plans",
+            "Monthly plans",
+            &query_terms("example 料金"),
+        );
+        let plain_rel = relevance(
+            "https://example.com/about",
+            "About Example",
+            "Company overview",
+            &query_terms("example 料金"),
+        );
+        assert!(pricing_rel > plain_rel);
+        assert!(
+            wikipedia_language_penalty("富士山", "https://en.m.wikipedia.org/wiki/Mount_Fuji")
+                < 0.0
+        );
+    }
+
+    #[test]
+    fn id_bonus_uses_char_count_not_utf8_bytes() {
+        let with_ja_num = relevance("https://example.com/第3", "案内", "説明", &["第3".into()]);
+        let with_ja_word = relevance("https://example.com/第章", "案内", "説明", &["第章".into()]);
+        assert_eq!(with_ja_num, with_ja_word);
+        let rfc = relevance("https://example.com/rfc9110", "x", "x", &["rfc9110".into()]);
+        let no_rfc = relevance("https://example.com/other", "x", "x", &["rfc9110".into()]);
+        assert!(rfc > no_rfc + 0.2);
     }
 }

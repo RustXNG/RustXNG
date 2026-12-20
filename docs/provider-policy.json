@@ -210,7 +210,7 @@
       "access_method": "MediaWiki Action API",
       "terms_url": "https://foundation.wikimedia.org/wiki/Policy:Terms_of_Use",
       "documentation_url": "https://www.mediawiki.org/wiki/API:Etiquette",
-      "review_date": "2026-11-05",
+      "review_date": "2026-12-20",
       "status": "reviewed_allowed_for_scope",
       "standard_allowed": true,
       "decision": "free_licenses_api_access_expected_identification_required",
@@ -222,7 +222,7 @@
       ],
       "access_scope": "documented_api_with_conditions",
       "review_scope": "Documented search/metadata retrieval and bounded operational caching; operator quotas, content licences and deployment-specific restrictions remain conditions. No blanket storage, commercial-reuse or training licence.",
-      "source_sha256": "2b3e9d412c6cbb3f70ff97ec0362468d71986c1ea984e3df4c8c69ce9e327aab",
+      "source_sha256": "7e893f29ff04fa20b48d33c0d4e7ffa6535d798c0ef835aae1806beea637affb",
       "authentication": "No credentials sent by this search adapter",
       "quota": "Endpoint limits can change; obey delay and rate-reduction responses",
       "retention_and_redistribution": "Content-license conditions apply to cached and republished text; generally CC BY-SA 4.0 with project and imported-content exceptions",
@@ -238,7 +238,7 @@
       "access_method": "MediaWiki Action API",
       "terms_url": "https://foundation.wikimedia.org/wiki/Policy:Terms_of_Use",
       "documentation_url": "https://www.mediawiki.org/wiki/API:Etiquette",
-      "review_date": "2026-11-05",
+      "review_date": "2026-12-20",
       "status": "reviewed_allowed_for_scope",
       "standard_allowed": true,
       "decision": "free_licenses_api_access_expected_identification_required",
@@ -250,14 +250,14 @@
       ],
       "access_scope": "documented_api_with_conditions",
       "review_scope": "Documented search/metadata retrieval and bounded operational caching; operator quotas, content licences and deployment-specific restrictions remain conditions. No blanket storage, commercial-reuse or training licence.",
-      "source_sha256": "2b3e9d412c6cbb3f70ff97ec0362468d71986c1ea984e3df4c8c69ce9e327aab"
+      "source_sha256": "7e893f29ff04fa20b48d33c0d4e7ffa6535d798c0ef835aae1806beea637affb"
     },
     "wikipedia_any": {
       "request_url": "https://{language}.wikipedia.org/w/api.php (any-words variant)",
       "access_method": "MediaWiki Action API",
       "terms_url": "https://foundation.wikimedia.org/wiki/Policy:Terms_of_Use",
       "documentation_url": "https://www.mediawiki.org/wiki/API:Etiquette",
-      "review_date": "2026-11-05",
+      "review_date": "2026-12-20",
       "status": "reviewed_allowed_for_scope",
       "standard_allowed": true,
       "decision": "free_licenses_api_access_expected_identification_required",
@@ -269,7 +269,7 @@
       ],
       "access_scope": "documented_api_with_conditions",
       "review_scope": "Documented search/metadata retrieval and bounded operational caching; operator quotas, content licences and deployment-specific restrictions remain conditions. No blanket storage, commercial-reuse or training licence.",
-      "source_sha256": "2b3e9d412c6cbb3f70ff97ec0362468d71986c1ea984e3df4c8c69ce9e327aab"
+      "source_sha256": "7e893f29ff04fa20b48d33c0d4e7ffa6535d798c0ef835aae1806beea637affb"
     },
     "wikidata": {
       "request_url": "https://www.wikidata.org/w/api.php",
@@ -1127,17 +1127,23 @@
       ]
     },
     "gitlab": {
-      "request_url": "https://gitlab.com (access path unverified)",
-      "access_method": "Access path unverified",
-      "terms_url": "https://about.gitlab.com/terms/",
-      "documentation_url": "",
-      "review_date": "2026-11-05",
-      "status": "access_path_unverified_api_documented",
-      "decision": "provider_review_needed",
+      "request_url": "https://gitlab.com/api/v4/projects",
+      "access_method": "Documented REST JSON API v4",
+      "terms_url": "https://handbook.gitlab.com/handbook/legal/api-terms/",
+      "documentation_url": "https://docs.gitlab.com/security/rate_limits/",
+      "review_date": "2026-12-20",
+      "status": "api_terms_require_review",
+      "standard_allowed": false,
+      "minimum_spacing_ms": 1500,
+      "rate_limit_host": "gitlab.com",
+      "decision": "disabled_by_default_pending_api_terms_review",
       "conditions": [
-        "GitLab APIは文書化されているが、エンジンの実アクセス経路を未検証",
-        "規約頁は取得済み。条項の人間確認が必要"
-      ]
+        "GitLab API Terms §1.3.7 prohibits disseminating performance information (uptime, response time, benchmarks) or competitive analysis",
+        "GitLab API Terms §1.3.10 requires providing a separate EULA between the integrator and end users; review compatibility with AGPL-3.0 self-hosted distribution before enabling",
+        "§1.3.9 prohibits bulk collection/scraping; unauthenticated GET /projects allows 400 req/10 min/IP"
+      ],
+      "access_scope": "documented_api_with_rate_limit",
+      "source_sha256": "585a7996023e97ac3963fac65fc9cfd4ea16cd5d5248027c1680e2166ae1be70"
     },
     "wordnik": {
       "request_url": "https://www.wordnik.com/words/{query}",
@@ -1427,21 +1433,23 @@
       ]
     },
     "hex": {
-      "request_url": "https://hex.pm/api/packages?search={query}",
+      "request_url": "https://hex.pm/api/packages/",
       "access_method": "Documented JSON API",
-      "terms_url": "https://hex.pm/docs/api",
-      "documentation_url": "https://hexdocs.pm/hex_api/",
-      "review_date": "2026-11-05",
-      "status": "documented_api_docs_page_404",
-      "standard_allowed": false,
-      "decision": "disabled_pending_endpoint_or_display_condition_review",
-      "minimum_spacing_ms": 1000,
+      "terms_url": "https://hex.pm/policies/termsofservice",
+      "documentation_url": "https://hexpm.github.io/hexpm/",
+      "review_date": "2026-12-20",
+      "status": "reviewed_allowed_for_scope",
+      "standard_allowed": true,
+      "minimum_spacing_ms": 1100,
       "rate_limit_host": "hex.pm",
+      "decision": "api_allowed_100_per_min_unauthenticated",
       "conditions": [
-        "hex.pm APIはCargo index標準のAPIで広く使われる",
-        "hex.pm/docs/api は2026-11-05に404。公式ドキュメントの所在は要再確認",
-        "識別可能なUser-Agentとレート制限の遵守"
-      ]
+        "Terms of Service permit automated access within published rate limits (100 req/min/IP unauthenticated; 304 responses exempt)",
+        "Identify the client via User-Agent and respect HTTP 429 / rate-limit headers",
+        "Package metadata does not grant additional rights in third-party package contents"
+      ],
+      "access_scope": "documented_api_with_rate_limit",
+      "source_sha256": "759a7009c2d10414092802356c34ccebf85bbd0df3f5f007b05e60edf48dcb12"
     },
     "gitea": {
       "request_url": "https://gitea.com/api/v1/repos/search?q={query}",
@@ -1566,6 +1574,25 @@
         "General terms updated 2026-09-01; verify the operator's specific storage/AI rights before persisting benchmark responses",
         "Official FAQ describes plans with storage rights; product availability alone does not establish this operator's entitlement"
       ]
+    },
+    "egov_laws": {
+      "request_url": "https://laws.e-gov.go.jp/api/2/keyword",
+      "access_method": "Documented keyless JSON API (Digital Agency e-Gov Laws API v2)",
+      "terms_url": "https://laws.e-gov.go.jp/terms",
+      "documentation_url": "https://www.digital.go.jp/resources/open_data/public_data_license_v1.0",
+      "review_date": "2026-12-20",
+      "status": "reviewed_allowed_for_scope",
+      "standard_allowed": true,
+      "minimum_spacing_ms": 1100,
+      "rate_limit_host": "laws.e-gov.go.jp",
+      "decision": "public_data_license_v1_keyless_api",
+      "conditions": [
+        "Public Data License (Version 1.0, CC BY 4.0 compatible) allows commercial and automated reuse with source attribution",
+        "Preserves source_license, source_license_url, and source_attribution metadata per result; avoid heavy burst traffic",
+        "Triggered only on Japanese queries to avoid unnecessary requests"
+      ],
+      "access_scope": "documented_public_government_api",
+      "source_sha256": "6270aac9cd9f0ae8bd76165e08dd0021076522caeec9abb88f670f143b264042"
     }
   },
   "engines": {
@@ -1689,36 +1716,52 @@
       "search_url": "https://hoogle.haskell.org/?hoogle={query}"
     },
     "pub.dev": {
-      "request_url": "https://pub.dev/packages?q={query}&page={pageno}",
-      "access_method": "HTML search (documented API exists)",
-      "terms_url": "https://pub.dev/policies",
-      "documentation_url": "",
-      "review_date": "2026-11-05",
-      "status": "html_scrape_api_migration_candidate",
-      "decision": "provider_review_needed",
-      "conditions": [
-        "pub.devのAPIは文書化されているが、エンジンはHTML検索を使う",
-        "移行候補。HTML経路の許諾は未確認"
-      ],
-      "module": "xpath",
+      "module": "json_engine",
       "base_url": "",
-      "search_url": "https://pub.dev/packages?q={query}&page={pageno}"
+      "search_url": "https://pub.dev/api/search?q={query}&page={pageno}",
+      "request_url": "https://pub.dev/api/search?q={query}&page={pageno}",
+      "access_method": "Documented REST JSON API",
+      "terms_url": "https://pub.dev/help/api",
+      "documentation_url": "https://pub.dev/help/api",
+      "review_date": "2026-12-20",
+      "status": "undocumented_endpoint_disabled",
+      "standard_allowed": false,
+      "minimum_spacing_ms": 1100,
+      "rate_limit_host": "pub.dev",
+      "decision": "disabled_by_default_unsupported_search_endpoint",
+      "conditions": [
+        "pub.dev/help/api explicitly states that endpoints not documented there are not officially supported and may change or be removed without notice",
+        "FAQ directs search implementers to use /api/package-name-completion-data and implement search locally rather than calling /api/search"
+      ],
+      "access_scope": "documented_api_with_rate_limit",
+      "source_sha256": "547ffe762a463da219635a6242b4addf625a56e5a50b6b2e86e8e0a0f9e3896e"
     },
     "rubygems": {
-      "request_url": "https://rubygems.org/search?page={pageno}&query={query}",
-      "access_method": "HTML search (documented API exists)",
-      "terms_url": "https://guides.rubygems.org/rubygems-org-api/",
-      "documentation_url": "",
-      "review_date": "2026-11-05",
-      "status": "html_scrape_api_migration_candidate",
-      "decision": "provider_review_needed",
-      "conditions": [
-        "RubyGems.org APIは文書化されレート制限があるが、エンジンはHTML検索を使う",
-        "移行候補"
-      ],
-      "module": "xpath",
+      "module": "json_engine",
       "base_url": "",
-      "search_url": "https://rubygems.org/search?page={pageno}&query={query}"
+      "search_url": "https://rubygems.org/api/v1/search.json?query={query}&page={pageno}",
+      "request_url": "https://rubygems.org/api/v1/search.json?query={query}&page={pageno}",
+      "access_method": "Documented REST JSON API",
+      "terms_url": "https://rubygems.org/policies/terms-of-service",
+      "documentation_url": "https://guides.rubygems.org/rubygems-org-api/",
+      "review_date": "2026-12-20",
+      "status": "reviewed_allowed_for_scope",
+      "standard_allowed": true,
+      "minimum_spacing_ms": 1100,
+      "rate_limit_host": "rubygems.org",
+      "decision": "documented_api_migrated_from_html_scraper",
+      "conditions": [
+        "Migrated from disabled HTML scraper to the documented RubyGems.org v1 search JSON API (10 req/s/IP guideline)",
+        "Identify the client via User-Agent and honor HTTP 429 / Retry-After",
+        "Gem metadata does not grant additional rights in third-party gem contents"
+      ],
+      "access_scope": "documented_api_with_rate_limit",
+      "source_sha256": "547ffe762a463da219635a6242b4addf625a56e5a50b6b2e86e8e0a0f9e3896e",
+      "evidence_urls": [
+        "https://rubygems.org/policies/acceptable-use",
+        "https://guides.rubygems.org/rubygems-org-api/",
+        "https://guides.rubygems.org/rubygems-org-rate-limits/"
+      ]
     },
     "woxikon.de synonyme": {
       "request_url": "https://synonyme.woxikon.de/synonyme/{query}.php",

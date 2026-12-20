@@ -119,9 +119,9 @@ impl EngineResponse {
         Arc::try_unwrap(self.body).unwrap_or_else(|shared| (*shared).clone())
     }
 
-    /// The body as UTF-8 (lossy, like upstream's response text).
+    /// Decodes the body using the declared or detected charset.
     pub fn text(&self) -> String {
-        String::from_utf8_lossy(&self.body).to_string()
+        crate::fetch::decode_text(&self.body, self.header("content-type").unwrap_or_default())
     }
 
     pub fn json(&self) -> Result<serde_json::Value, EngineError> {
@@ -664,5 +664,39 @@ mod tests {
         let registry = EngineRegistry::from_settings(&settings).expect("registry");
         assert!(registry.get("broken").is_none());
         assert!(registry.failed().iter().any(|(name, _)| name == "broken"));
+    }
+
+    #[test]
+    fn response_text_uses_shift_jis_from_the_content_type() {
+        let body = b"<meta charset=utf-8>\x93\xfa\x96\x7b".to_vec();
+        let mut response = EngineResponse::new(200, "https://example.org", body);
+        response
+            .headers
+            .insert("content-type".into(), "text/html; charset=Shift_JIS".into());
+        assert_eq!(response.text(), "<meta charset=utf-8>日本");
+    }
+
+    #[test]
+    fn response_text_uses_euc_jp_from_meta_charset() {
+        let body = b"<meta charset=euc-jp>\xc6\xfc\xcb\xdc".to_vec();
+        let response = EngineResponse::new(200, "https://example.org", body);
+        assert_eq!(response.text(), "<meta charset=euc-jp>日本");
+    }
+
+    #[test]
+    fn response_text_uses_iso_2022_jp_from_the_content_type() {
+        let body = b"\x1b$BF|K\\\x1b(B".to_vec();
+        let mut response = EngineResponse::new(200, "https://example.org", body);
+        response.headers.insert(
+            "content-type".into(),
+            "text/html; charset=ISO-2022-JP".into(),
+        );
+        assert_eq!(response.text(), "日本");
+    }
+
+    #[test]
+    fn response_text_defaults_to_utf8() {
+        let response = EngineResponse::new(200, "https://example.org", "日本".as_bytes().to_vec());
+        assert_eq!(response.text(), "日本");
     }
 }

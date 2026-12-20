@@ -621,14 +621,20 @@ impl ResultContainer {
         let signals = rank::RankingSignals::new(understanding);
         let now = chrono::Utc::now();
         for (result, ranks) in self.main.iter_mut().zip(&self.source_ranks) {
-            let mut weight = 1.0;
-            for (source, engine) in result.engines.iter().enumerate() {
-                weight *= ranks
-                    .get(source)
-                    .map(|rank| rank.weight)
-                    .unwrap_or_else(|| weight_of(engine));
-            }
-            weight *= result.positions.len() as f64;
+            // Sum per-engine weights so confirming low-weight sources cannot
+            // lower a score and high-weight sources scale linearly instead of
+            // multiplying. Identical to `product * n` when every weight is 1.0.
+            let weight: f64 = result
+                .engines
+                .iter()
+                .enumerate()
+                .map(|(source, engine)| {
+                    ranks
+                        .get(source)
+                        .map(|rank| rank.weight)
+                        .unwrap_or_else(|| weight_of(engine))
+                })
+                .sum();
             let mut score = 0.0;
             for position in &result.positions {
                 match result.priority {
@@ -821,17 +827,27 @@ fn merge_result(origin: &mut SearchResult, other: &SearchResult) {
     if !origin.engines.contains(&other.engine) {
         origin.engines.push(other.engine.clone());
     }
-    if origin.title.is_empty() && !other.title.is_empty() {
+    if (origin.title.is_empty() || origin.title == origin.url) && !other.title.is_empty() {
         origin.title = other.title.clone();
     }
-    if origin.content.len() < other.content.len() {
+    if origin.content.chars().count() < other.content.chars().count() {
         origin.content = other.content.clone();
     }
     if origin.category.is_empty() && !other.category.is_empty() {
         origin.category = other.category.clone();
     }
-    if origin.published_date.is_none() {
-        origin.published_date = other.published_date.clone();
+    let date_parseable = |value: &str| {
+        chrono::DateTime::parse_from_rfc3339(value).is_ok()
+            || chrono::DateTime::parse_from_rfc2822(value).is_ok()
+            || chrono::NaiveDate::parse_from_str(value, "%Y-%m-%d").is_ok()
+    };
+    if origin.published_date.is_none()
+        || (other.published_date.as_deref().is_some_and(date_parseable)
+            && !origin.published_date.as_deref().is_some_and(date_parseable))
+    {
+        if other.published_date.is_some() {
+            origin.published_date = other.published_date.clone();
+        }
     }
     if origin.thumbnail.is_none() {
         origin.thumbnail = other.thumbnail.clone();
@@ -954,9 +970,19 @@ fn distill_transfers(results: &mut Vec<SearchResult>, _query_terms: &[String]) {
                 if title_numbers(&existing.title) != cand_nums {
                     continue; // 数字が違う = 別の記事（版番号・CVE 番号が違う）
                 }
-                // title_dice の検査は不要: ここに来る時点で正規化タイトルは
-                // 文字列として一致しており、空白を含まない正規化済み文字列の
-                // 語集合 Dice は常に 1.0 になる。
+                // Guard against collapsing distinct pages that share a generic
+                // title across hosts (e.g. two vendors' "料金プラン" pages).
+                if let (Some(existing_grams), Some(candidate_grams)) = (
+                    body_grams(&existing.content),
+                    body_grams(&candidate.content),
+                ) {
+                    let overlap = existing_grams.intersection(&candidate_grams).count();
+                    let dice = 2.0 * overlap as f64
+                        / (existing_grams.len() + candidate_grams.len()) as f64;
+                    if dice < 0.2 {
+                        continue;
+                    }
+                }
                 if candidate.score > existing.score {
                     // より強い結果を構造体ごと代表にする。フィールド単位の交換だと
                     // published_date・thumbnail・metadata などが敗者側のまま残る。
@@ -1277,7 +1303,7 @@ fn dedup_key_with(url: &str, strip_variants: bool) -> String {
         Some(port) => format!("{host}:{port}"),
         None => host,
     };
-    let path = parsed.path().trim_end_matches('/');
+    let path = normalize_percent_hex(parsed.path().trim_end_matches('/'));
     let mut serializer = url::form_urlencoded::Serializer::new(String::new());
     for (key, value) in parsed.query_pairs() {
         if is_tracking_param(&key) {
@@ -1301,6 +1327,30 @@ fn dedup_key_with(url: &str, strip_variants: bool) -> String {
             format!("?{query}")
         }
     )
+}
+
+/// Uppercase `%xx` hex escapes so cross-provider Japanese URLs share one dedup key.
+fn normalize_percent_hex(path: &str) -> String {
+    let bytes = path.as_bytes();
+    let mut out = String::with_capacity(path.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && bytes[i + 1].is_ascii_hexdigit()
+            && bytes[i + 2].is_ascii_hexdigit()
+        {
+            out.push('%');
+            out.push(bytes[i + 1].to_ascii_uppercase() as char);
+            out.push(bytes[i + 2].to_ascii_uppercase() as char);
+            i += 3;
+        } else {
+            let ch = path[i..].chars().next().unwrap_or_default();
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    out
 }
 
 fn www_variant_key(url: &str) -> Option<String> {
@@ -2581,5 +2631,52 @@ mod tests {
         let legacy_scores: Vec<f64> = legacy.ordered().iter().map(|r| r.score).collect();
         let explicit_scores: Vec<f64> = explicit.ordered().iter().map(|r| r.score).collect();
         assert_eq!(legacy_scores, explicit_scores);
+    }
+
+    #[test]
+    fn additive_weights_never_lower_a_score_when_a_low_weight_engine_agrees() {
+        let mut single = ResultContainer::new();
+        single.extend(
+            "primary",
+            1.0,
+            vec![result("https://example.com/page", "Page")],
+        );
+        single.close(|_| 1.0, &[], 0.0, "", 0.0);
+
+        let mut agreed = ResultContainer::new();
+        agreed.extend(
+            "primary",
+            1.0,
+            vec![result("https://example.com/page", "Page")],
+        );
+        agreed.extend(
+            "minor",
+            0.2,
+            vec![result("https://example.com/page", "Page")],
+        );
+        agreed.close(|_| 1.0, &[], 0.0, "", 0.0);
+
+        assert!(agreed.ordered()[0].score > single.ordered()[0].score);
+    }
+
+    #[test]
+    fn distill_transfers_keeps_generic_titles_with_divergent_bodies_separate() {
+        let mut a = SearchResult::new("https://vendor-a.test/pricing", "料金プラン");
+        a.content = "あ".repeat(100);
+        let mut b = SearchResult::new("https://vendor-b.test/pricing", "料金プラン");
+        b.content = "い".repeat(100);
+        let mut container = ResultContainer::new();
+        container.extend("e1", 1.0, vec![EngineItem::Result(a)]);
+        container.extend("e2", 1.0, vec![EngineItem::Result(b)]);
+        container.close(|_| 1.0, &[], 0.0, "", 0.0);
+        assert_eq!(container.ordered().len(), 2);
+    }
+
+    #[test]
+    fn dedup_normalizes_percent_hex_case_for_japanese_paths() {
+        assert_eq!(
+            dedup_key("https://example.jp/docs/%e6%9d%b1%e4%ba%ac"),
+            dedup_key("https://example.jp/docs/%E6%9D%B1%E4%BA%AC")
+        );
     }
 }

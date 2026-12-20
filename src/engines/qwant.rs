@@ -23,7 +23,7 @@ const DEFAULTS: EngineDefaults = EngineDefaults {
     paging: true,
     time_range_support: false,
     safesearch: true,
-    language_support: false,
+    language_support: true,
     weight: 1.0,
     timeout: 4.0,
 };
@@ -71,22 +71,21 @@ impl Qwant {
             .to_string()
     }
 
-    /// Upstream's `traits.get_region(searxng_locale, default="en_US")`.
-    ///
-    /// The engine traits table is not available, so the region is derived from
-    /// the locale: `ja-JP` becomes `ja_JP`, a language only locale `en`
-    /// becomes `en_US`.
     fn qwant_locale(query: &Query) -> String {
         let language = locale_language(&query.locale);
-        if language == "all" {
-            return "en_US".to_string();
-        }
-        let region = locale_region(&query.locale);
-        if region == "all" {
-            format!("{language}_US")
+        let language = if language == "all" {
+            query.engine_language()
         } else {
-            format!("{language}_{}", region.to_uppercase())
-        }
+            language
+        };
+        let region = locale_region(&query.locale);
+        let region = match (language.as_str(), region.as_str()) {
+            ("ja", "all") => "JP".to_string(),
+            ("ko", "all") => "KR".to_string(),
+            (_, "all") => "US".to_string(),
+            (_, region) => region.to_ascii_uppercase(),
+        };
+        format!("{language}_{region}")
     }
 }
 
@@ -386,5 +385,28 @@ mod tests {
             engine().parse(&response, &query),
             Err(EngineError::TooManyRequests)
         ));
+    }
+
+    #[test]
+    fn qwant_locales_use_the_request_or_query_language() {
+        let mut query = Query::parse("日本語", &crate::engine::EngineRegistry::default(), &[]);
+        let engine = engine();
+        assert!(engine.meta().language_support);
+        for (locale, expected) in [
+            ("ja", "ja_JP"),
+            ("ko", "ko_KR"),
+            ("en-GB", "en_GB"),
+            ("", "ja_JP"),
+            ("auto", "ja_JP"),
+            ("all", "ja_JP"),
+        ] {
+            query.locale = locale.into();
+            let request = engine.build_request(&query, 1).unwrap();
+            assert!(
+                request.url.contains(&format!("locale={expected}")),
+                "{}",
+                request.url
+            );
+        }
     }
 }

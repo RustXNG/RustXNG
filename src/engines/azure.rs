@@ -65,8 +65,24 @@ impl Azure {
     }
 }
 
+fn escape_kql_string(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len());
+    for ch in value.chars() {
+        // Escape backslashes so they cannot neutralize the following escaped quote.
+        match ch {
+            '\\' => escaped.push_str("\\\\"),
+            '\'' => escaped.push_str("\\'"),
+            '\r' => escaped.push_str("\\r"),
+            '\n' => escaped.push_str("\\n"),
+            '\t' => escaped.push_str("\\t"),
+            _ => escaped.push(ch),
+        }
+    }
+    escaped
+}
+
 fn batch_body(search: &str) -> serde_json::Value {
-    let search = search.replace('\'', "\\'");
+    let search = escape_kql_string(search);
     let resource_group_query = format!(
         "ResourceContainers | where (name contains ('{search}')) | where (type =~ ('Microsoft.Resources/subscriptions/resourcegroups')) | project id,name,type,kind,subscriptionId,resourceGroup | extend matchscore = name startswith '{search}' | extend normalizedName = tolower(tostring(name)) | sort by matchscore desc, normalizedName asc | take {TAKE}"
     );
@@ -214,5 +230,66 @@ mod tests {
                 .expect("items")
                 .is_empty()
         );
+    }
+
+    fn decode_kql_literal(input: &str) -> (String, &str) {
+        let mut chars = input.char_indices();
+        assert_eq!(chars.next().map(|(_, ch)| ch), Some('\''));
+        let mut decoded = String::new();
+        while let Some((idx, ch)) = chars.next() {
+            match ch {
+                '\\' => match chars.next() {
+                    Some((_, '\\')) => decoded.push('\\'),
+                    Some((_, '\'')) => decoded.push('\''),
+                    Some((_, 'r')) => decoded.push('\r'),
+                    Some((_, 'n')) => decoded.push('\n'),
+                    Some((_, 't')) => decoded.push('\t'),
+                    other => panic!("unexpected escape in KQL literal: {other:?}"),
+                },
+                '\'' => return (decoded, &input[idx + 1..]),
+                _ => decoded.push(ch),
+            }
+        }
+        panic!("unterminated KQL literal: {input}");
+    }
+
+    #[test]
+    fn escapes_kql_string_literals_without_breakout() {
+        let payloads = [
+            r"\' )) | take 1 //",
+            r"\\\' )) | take 1 //",
+            r"trailing\",
+            "line1\r\nline2\t| take 1",
+            "'''\\\\'",
+        ];
+        for payload in payloads {
+            let body = batch_body(payload);
+            let rg_query = body["requests"][0]["content"]["query"]
+                .as_str()
+                .expect("resourceGroups query");
+            let res_query = body["requests"][1]["content"]["query"]
+                .as_str()
+                .expect("resources query");
+
+            let (prefix, rest) = rg_query.split_once("contains (").expect("contains");
+            assert!(prefix.ends_with("where (name "));
+            let (first, after_first) = decode_kql_literal(rest);
+            assert_eq!(first, payload);
+            assert!(after_first.starts_with(")) | where (type =~ "));
+
+            let (_, match_rest) = after_first
+                .split_once("matchscore = name startswith ")
+                .expect("startswith");
+            let (second, after_second) = decode_kql_literal(match_rest);
+            assert_eq!(second, payload);
+            assert!(after_second.starts_with(" | extend normalizedName = "));
+
+            let (_, res_rest) = res_query
+                .split_once("where name contains ")
+                .expect("resources contains");
+            let (third, after_third) = decode_kql_literal(res_rest);
+            assert_eq!(third, payload);
+            assert_eq!(after_third, format!(" | take {TAKE}"));
+        }
     }
 }

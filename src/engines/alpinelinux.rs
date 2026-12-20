@@ -63,6 +63,7 @@ impl Engine for AlpineLinux {
             text
         };
         let arch = query_arch.unwrap_or_else(|| "x86_64".to_string());
+        let query = encode(&query);
         // Upstream keeps the "*" wildcards and the arch literal as-is.
         let url = format!("{base}/packages?name=*{query}*&page={pageno}&arch={arch}");
         Ok(EngineRequest::get(url))
@@ -179,5 +180,26 @@ mod tests {
         assert!(request.url.contains("name=*bar*"));
         assert!(request.url.contains("arch=aarch64"));
         assert!(!request.url.contains("aarch64%20"));
+    }
+
+    #[test]
+    fn encodes_query_parameter_metacharacters() {
+        let engine = AlpineLinux::from_config(&EngineConfig::new(
+            "alpinelinux",
+            "alpinelinux",
+            "apk",
+            &["packages", "it"],
+        ))
+        .unwrap();
+        let query = Query::parse(
+            "foo&page=99#frag a+b",
+            &crate::engine::EngineRegistry::default(),
+            &[],
+        );
+        let request = engine.build_request(&query, 1).unwrap();
+        assert_eq!(
+            request.url,
+            "https://pkgs.alpinelinux.org/packages?name=*foo%26page%3D99%23frag%20a%2Bb*&page=1&arch=x86_64"
+        );
     }
 }

@@ -18,7 +18,7 @@ const DEFAULTS: EngineDefaults = EngineDefaults {
     paging: true,
     time_range_support: true,
     safesearch: false,
-    language_support: false,
+    language_support: true,
     weight: 1.0,
     timeout: 4.0,
 };
@@ -46,24 +46,30 @@ impl Swisscows {
 
 /// The locale Swisscows understands for a SearXNG locale (upstream function).
 fn appropriate_locale(locale: &str) -> String {
-    let locale = locale.trim();
-    if locale.is_empty() || locale == "all" {
+    let locale = locale.trim().replace('_', "-");
+    let mut parts = locale.splitn(3, '-');
+    let language = parts.next().unwrap_or_default().to_ascii_lowercase();
+    if matches!(language.as_str(), "" | "all" | "auto") {
         return "en-US".to_string();
     }
-    let parts: Vec<&str> = locale.split('-').collect();
-    let region = parts.get(1).copied().unwrap_or_default();
-    // upstream returns a plain language tag unchanged
-    if parts.len() == 1 || REGIONS.contains(&region) {
-        return locale.to_string();
-    }
-    let upper = parts[0].to_uppercase();
-    if REGIONS.contains(&upper.as_str()) {
-        return format!("{}-{upper}", parts[0]);
-    }
-    SUBTAGS
+    let default_tag = SUBTAGS
         .iter()
-        .find(|(code, _)| *code == parts[0])
-        .map_or_else(|| "en-US".to_string(), |(_, tag)| (*tag).to_string())
+        .find_map(|&(code, tag)| (code == language).then_some(tag));
+    let Some(region) = parts.next() else {
+        return default_tag.map_or(language, str::to_string);
+    };
+    let region = region.to_ascii_uppercase();
+    if REGIONS.contains(&region.as_str()) {
+        return match parts.next() {
+            Some(suffix) => format!("{language}-{region}-{suffix}"),
+            None => format!("{language}-{region}"),
+        };
+    }
+    let upper = language.to_ascii_uppercase();
+    if REGIONS.contains(&upper.as_str()) {
+        return format!("{language}-{upper}");
+    }
+    default_tag.unwrap_or("en-US").to_string()
 }
 
 /// A nonce for one request, derived from the clock and a counter.
@@ -302,5 +308,21 @@ mod tests {
             engine().parse(&broken, &query("rust")),
             Err(EngineError::Parse(_))
         ));
+    }
+
+    #[test]
+    fn supported_locales_are_normalized() {
+        assert!(engine().meta().language_support);
+        for (locale, expected) in [
+            ("ja", "ja-JP"),
+            ("ja-jp", "ja-JP"),
+            ("ja_JP", "ja-JP"),
+            ("en", "en-US"),
+            ("zh", "zh-CN"),
+            ("all", "en-US"),
+            ("auto", "en-US"),
+        ] {
+            assert_eq!(appropriate_locale(locale), expected);
+        }
     }
 }

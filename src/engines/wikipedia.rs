@@ -95,7 +95,7 @@ impl Wikipedia {
 
 impl Wikipedia {
     fn search_text(&self, query: &Query) -> String {
-        let text = without_site_name(&query.query_text());
+        let text = strip_lookup_words(&without_site_name(&query.query_text()));
         let special = match self.mode {
             Mode::Keywords => None,
             Mode::Entities => search_entities(&text),
@@ -103,6 +103,49 @@ impl Wikipedia {
         };
         special.unwrap_or_else(|| search_keywords(&text))
     }
+}
+
+/// Remove boilerplate lookup words ("公式", "ドキュメント", "pricing", ...) when
+/// a subject token remains; price words are stripped only alongside an ASCII brand
+/// so queries like "電気 料金" keep their meaning.
+fn strip_lookup_words(text: &str) -> String {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    if words.len() < 2 {
+        return text.to_string();
+    }
+    let is_doc_noise = |word: &str| {
+        matches!(
+            word.to_lowercase().as_str(),
+            "公式"
+                | "公式サイト"
+                | "ドキュメント"
+                | "使い方"
+                | "official"
+                | "documentation"
+                | "docs"
+        )
+    };
+    let is_price_noise = |word: &str| {
+        matches!(
+            word.to_lowercase().as_str(),
+            "料金" | "価格" | "pricing" | "price"
+        )
+    };
+    let has_ascii_brand = words.iter().any(|word| {
+        word.is_ascii()
+            && word.chars().any(|c| c.is_ascii_alphanumeric())
+            && !is_doc_noise(word)
+            && !is_price_noise(word)
+    });
+    let kept: Vec<&str> = words
+        .iter()
+        .copied()
+        .filter(|word| !(is_doc_noise(word) || (has_ascii_brand && is_price_noise(word))))
+        .collect();
+    if kept.is_empty() || kept.len() == words.len() {
+        return text.to_string();
+    }
+    kept.join(" ")
 }
 
 /// A title as MediaWiki writes it in article URLs (`wfUrlencode`): spaces
@@ -270,5 +313,15 @@ mod tests {
         assert!(request_url("mount fuji", "").starts_with("https://en.wikipedia.org/"));
         // A chosen language still wins.
         assert!(request_url("富士山", "en-US").starts_with("https://en.wikipedia.org/"));
+    }
+
+    #[test]
+    fn lookup_words_are_stripped_only_when_a_subject_remains() {
+        assert_eq!(strip_lookup_words("Stripe 料金"), "Stripe");
+        assert_eq!(strip_lookup_words("AWS pricing"), "AWS");
+        assert_eq!(strip_lookup_words("react 公式 ドキュメント"), "react");
+        assert_eq!(strip_lookup_words("python 入門 公式"), "python 入門");
+        assert_eq!(strip_lookup_words("電気 料金"), "電気 料金");
+        assert_eq!(strip_lookup_words("料金"), "料金");
     }
 }

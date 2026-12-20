@@ -10,3 +10,7 @@ https://www.typescriptlang.org/ko/docs/
 https://www.postgresql.org/docs/current/
 https://docs.kernel.org/translations/ja_JP/
 https://docs.kernel.org/translations/ko_KR/
+https://www.jma.go.jp/
+https://laws.e-gov.go.jp/
+https://ja.react.dev/learn
+https://developer.mozilla.org/ja/docs/Web/JavaScript/

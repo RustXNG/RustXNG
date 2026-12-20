@@ -822,7 +822,29 @@ impl Searcher {
             .enumerate()
             .map(|(index, name)| (name, index))
             .collect();
-        engines.sort_by_key(|engine| position.get(engine.name()).copied().unwrap_or(usize::MAX));
+        // Group healthy engines by coarse score band so minor latency jitter
+        // cannot erase language or intent preference while degraded/suspended
+        // engines still fall behind.
+        engines.sort_by_cached_key(|engine| {
+            let score = self
+                .states
+                .routing_score(engine.name(), &self.settings.search);
+            let band = if score <= 0.0 {
+                0
+            } else {
+                ((score * 10.0).ceil() as u8).clamp(1, 10)
+            };
+            let matches_intent = engine.categories().iter().any(|category| {
+                preferred.contains(&crate::categories::normalize(category).as_str())
+            });
+            let pos = position.get(engine.name()).copied().unwrap_or(usize::MAX);
+            (
+                std::cmp::Reverse(band),
+                prefer_language && !engine.language_support(),
+                !matches_intent,
+                pos,
+            )
+        });
     }
 
     /// Compare a bounded sample of organic hits. Raw relevance is independent
@@ -1475,7 +1497,7 @@ impl Searcher {
         response
     }
 
-    /// Start the official-site lookup for the articles Wikipedia returned.
+    /// Start the official-site lookup for Wikipedia articles or Wikidata entities.
     fn start_official_lookup(
         &self,
         request: &SearchRequest,
@@ -1484,7 +1506,10 @@ impl Searcher {
     ) {
         if !self.settings.search.official_sites
             || !request.is_general_search()
-            || outcome.engine != "wikipedia"
+            || !matches!(
+                outcome.engine.as_str(),
+                "wikipedia" | "wikipedia entities" | "wikipedia any words" | "wikidata"
+            )
             || !tasks.is_empty()
         {
             return;
@@ -1492,15 +1517,26 @@ impl Searcher {
         let Ok(items) = &outcome.items else {
             return;
         };
-        let articles: Vec<crate::official::Article> = items
+        let is_wikidata = outcome.engine == "wikidata";
+        let targets: Vec<crate::official::Target> = items
             .iter()
             .filter_map(|item| match item {
-                EngineItem::Result(result) => crate::official::article_of(&result.url),
+                EngineItem::Result(result) if is_wikidata => {
+                    crate::official::entity_id_of(&result.url).map(|id| {
+                        crate::official::Target::Entity {
+                            id,
+                            label: result.title.clone(),
+                        }
+                    })
+                }
+                EngineItem::Result(result) => {
+                    crate::official::article_of(&result.url).map(crate::official::Target::Article)
+                }
                 _ => None,
             })
             .take(crate::official::MAX_ARTICLES)
             .collect();
-        if articles.is_empty() {
+        if targets.is_empty() {
             return;
         }
         let network = Arc::clone(&self.network);
@@ -1509,11 +1545,11 @@ impl Searcher {
         let cache = Arc::clone(&self.cache);
         let reader = self.page_reader.clone();
         tasks.spawn(async move {
-            crate::official::lookup_cached(
+            crate::official::lookup_targets_cached(
                 &network,
                 &cache,
                 &reader,
-                &articles,
+                &targets,
                 &kinds,
                 OFFICIAL_SITE_BUDGET,
                 &locale,
@@ -1760,10 +1796,17 @@ impl Searcher {
             let Some((index, outcome)) = next else {
                 break;
             };
-            if outcome.elapsed > Duration::ZERO {
+            let has_results = outcome.items.as_ref().is_ok_and(|items| {
+                items
+                    .iter()
+                    .any(|item| matches!(item, EngineItem::Result(_)))
+            });
+            // Only non-empty answers advance the grace window; errors and empty
+            // responses must not keep resetting the timer.
+            if has_results && outcome.elapsed > Duration::ZERO {
                 last_answer = Some(Instant::now());
             }
-            let answered = outcome.items.is_ok();
+            let answered = has_results;
             start_official(&outcome);
             done[index] = Some(outcome);
             if answered {
@@ -1833,6 +1876,25 @@ impl Searcher {
                 .filter(|item| matches!(item, EngineItem::Result(_)))
         };
         if outcomes.clone().flat_map(result_items).take(target).count() < target {
+            return false;
+        }
+
+        // Single-host Wikimedia sources alone should not cut off slower web engines.
+        let mut saw_non_wiki = false;
+        let mut saw_wiki = false;
+        for outcome in outcomes.clone() {
+            if result_items(outcome).next().is_some() {
+                if matches!(
+                    outcome.engine.as_str(),
+                    "wikipedia" | "wikipedia entities" | "wikipedia any words" | "wikidata"
+                ) {
+                    saw_wiki = true;
+                } else {
+                    saw_non_wiki = true;
+                }
+            }
+        }
+        if request.is_general_search() && saw_wiki && !saw_non_wiki {
             return false;
         }
 
@@ -3458,6 +3520,23 @@ mod orchestration_tests {
         let mut tasks = tokio::task::JoinSet::new();
         searcher.start_official_lookup(&request, &outcome, &mut tasks);
         assert!(tasks.is_empty());
+
+        let wd_outcome = EngineOutcome {
+            engine: "wikidata".to_string(),
+            weight: 1.0,
+            items: Ok(vec![EngineItem::Result(SearchResult::new(
+                "https://www.wikidata.org/wiki/Q10185",
+                "Example",
+            ))]),
+            elapsed: Duration::ZERO,
+            suspended: false,
+            reason: None,
+        };
+        let general_req = SearchRequest::new(query("example", &searcher.registry));
+        let mut wd_tasks = tokio::task::JoinSet::new();
+        searcher.start_official_lookup(&general_req, &wd_outcome, &mut wd_tasks);
+        assert_eq!(wd_tasks.len(), 1);
+        drop(wd_tasks);
     }
 
     #[test]

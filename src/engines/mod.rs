@@ -64,6 +64,7 @@ pub mod duckduckgo_definitions;
 pub mod duckduckgo_extra;
 pub mod duden;
 pub mod ebay;
+pub mod egov_laws;
 pub mod elasticsearch;
 pub mod emojipedia;
 pub mod europepmc;
@@ -279,6 +280,7 @@ pub fn build(config: &EngineConfig) -> Result<EngineHandle, String> {
         "europepmc" => europepmc::EuropePmc::from_config(config)?,
         "geizhals" => geizhals::Geizhals::from_config(config)?,
         "gitea" => gitea::Gitea::from_config(config)?,
+        "egov_laws" => egov_laws::EgovLaws::from_config(config)?,
         "hex" => hex::Hex::from_config(config)?,
         "openalex" => openalex::OpenAlex::from_config(config)?,
         "pkg_go_dev" => pkg_go_dev::PkgGoDev::from_config(config)?,

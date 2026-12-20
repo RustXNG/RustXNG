@@ -356,6 +356,9 @@ struct EngineState {
     /// Number of consecutive hard-block suspensions, the backoff ladder
     /// position. Reset by a successful request.
     suspension_streak: u64,
+    /// True after a timeout until a success arrives, so routing keeps a
+    /// latency penalty while the adaptive cutoff relearns from the full budget.
+    timed_out_recently: bool,
     circuit: Circuit,
     stats: EngineStats,
 }
@@ -558,6 +561,9 @@ impl EngineStates {
                 // An engine that usually answers near the whole-search budget
                 // is slow even when it never fails.
                 score -= 0.3 * (ewma / settings.timeout_limit.max(0.1)).min(1.0);
+            } else if state.timed_out_recently {
+                // Do not reward an engine whose latency EWMA was cleared by a timeout.
+                score -= 0.3;
             }
             score.clamp(0.0, 1.0)
         })
@@ -627,6 +633,7 @@ impl EngineStates {
         observe_circuit(state, false, true, settings, generation);
         state.consecutive_failures = 0;
         state.suspension_streak = 0;
+        state.timed_out_recently = false;
         if results == 0 {
             state.empty_streak += 1;
             if settings.empty_result_limit > 0 && state.empty_streak >= settings.empty_result_limit
@@ -695,8 +702,10 @@ impl EngineStates {
         if kind == FailureKind::Timeout {
             state.stats.timeouts += 1;
             // A stale fast sample can cut off every subsequent response.
-            // Relearn latency with the configured budget on the next run.
+            // Relearn latency with the configured budget on the next run,
+            // while keeping a routing penalty via `timed_out_recently`.
             state.stats.latency_ewma = 0.0;
+            state.timed_out_recently = true;
         }
         if kind == FailureKind::Http {
             state.stats.http_errors += 1;
@@ -1612,5 +1621,18 @@ mod tests {
 
         let names = vec!["eng".to_string(), "other".to_string()];
         assert_eq!(states.rank_engines(&names, &settings), ["other", "eng"]);
+    }
+
+    #[test]
+    fn timeout_keeps_a_routing_penalty_after_clearing_latency_ewma() {
+        let states = EngineStates::new();
+        let settings = Search::default();
+        states.record_success("slow", 3, Duration::from_millis(2_500), &settings);
+        let before = states.routing_score("slow", &settings);
+        states.record_failure("slow", FailureKind::Timeout, &settings);
+        assert_eq!(states.latency_ewma("slow"), 0.0);
+        assert!(states.routing_score("slow", &settings) < before);
+        states.record_success("slow", 3, Duration::from_millis(200), &settings);
+        assert!(states.routing_score("slow", &settings) > before);
     }
 }
