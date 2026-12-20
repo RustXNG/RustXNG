@@ -178,6 +178,48 @@ mod tests {
     }
 
     #[test]
+    fn highlighted_query_terms_keep_the_snippet_spacing() {
+        // Snippet markup as served for "tokio runtime"; the second snippet is shortened.
+        let html = r#"
+        <div id="links">
+          <div class="result results_links results_links_deep web-result ">
+            <h2 class="result__title"><a rel="nofollow" class="result__a" href="https://docs.rs/tokio/latest/tokio/runtime/">tokio::runtime - Rust - Docs.rs</a></h2>
+            <a class="result__snippet" href="https://docs.rs/tokio/latest/tokio/runtime/">The <b>Tokio</b> <b>runtime</b>. Unlike other Rust programs, asynchronous applications require <b>runtime</b> support.</a>
+          </div>
+          <div class="result results_links results_links_deep web-result ">
+            <h2 class="result__title"><a rel="nofollow" class="result__a" href="https://github.com/tokio-rs/tokio/releases">Releases · tokio-rs/tokio · GitHub</a></h2>
+            <a class="result__snippet" href="https://github.com/tokio-rs/tokio/releases">A <b>runtime</b> for writing reliable asynchronous applications with Rust. - Releases · <b>tokio</b>-rs/<b>tokio</b></a>
+          </div>
+        </div>"#;
+        let response = EngineResponse::new(200, BASE_URL, html.as_bytes().to_vec());
+        let engine = DuckDuckGo::from_config(&EngineConfig::new(
+            "duckduckgo",
+            "duckduckgo",
+            "ddg",
+            &["general"],
+        ))
+        .unwrap();
+        let query = Query::parse("rust", &crate::engine::EngineRegistry::default(), &[]);
+        let items = engine.parse(&response, &query).unwrap();
+        let contents: Vec<&str> = items
+            .iter()
+            .filter_map(|item| match item {
+                EngineItem::Result(result) => Some(result.content.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            contents,
+            [
+                "The Tokio runtime. Unlike other Rust programs, asynchronous applications \
+                 require runtime support.",
+                "A runtime for writing reliable asynchronous applications with Rust. \
+                 - Releases · tokio-rs/tokio",
+            ]
+        );
+    }
+
+    #[test]
     fn captcha_pages_are_detected() {
         let body = "<html><body>Unfortunately, bots use DuckDuckGo too. anomaly</body></html>";
         let response = EngineResponse::new(200, BASE_URL, body.as_bytes().to_vec());
