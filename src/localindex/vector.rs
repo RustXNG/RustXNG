@@ -586,6 +586,11 @@ pub(super) struct CachedVectors {
 }
 
 impl LocalIndex {
+    /// Returns whether a vector sidecar file exists for this index.
+    pub fn has_vectors(&self) -> bool {
+        open_regular(&self.path.join(VECTORS_FILE)).is_ok()
+    }
+
     /// The current vectors, reread only after the file was replaced.
     fn vectors(&self) -> Result<Option<Arc<VectorStore>>, String> {
         let mut cached = self.vectors.lock().map_err(|_| "vector cache poisoned")?;

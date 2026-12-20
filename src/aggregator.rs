@@ -347,16 +347,29 @@ struct IndexFailure {
     message: String,
 }
 
-/// Query a local index off the async workers and give up at the deadline.
-async fn bounded_index_search(
-    index: &Arc<LocalIndex>,
+struct IndexQuery {
     text: String,
     loose: bool,
     include_domains: Vec<String>,
     exclude_domains: Vec<String>,
     window: std::ops::Range<usize>,
+    hybrid_query: Option<(Vec<f32>, f32)>,
+}
+
+/// Query a local index off the async workers and give up at the deadline.
+async fn bounded_index_search(
+    index: &Arc<LocalIndex>,
+    query: IndexQuery,
     deadline: Instant,
-) -> Result<Vec<Hit>, IndexFailure> {
+) -> (bool, Result<Vec<Hit>, IndexFailure>) {
+    let IndexQuery {
+        text,
+        loose,
+        include_domains,
+        exclude_domains,
+        window,
+        hybrid_query,
+    } = query;
     let index = Arc::clone(index);
     let expires = tokio::time::Instant::from_std(deadline + INDEX_GRACE);
     let permit =
@@ -365,23 +378,32 @@ async fn bounded_index_search(
         {
             Ok(Ok(permit)) => permit,
             Ok(Err(error)) => {
-                return Err(IndexFailure {
-                    kind: FailureKind::Other,
-                    message: error.to_string(),
-                });
+                return (
+                    false,
+                    Err(IndexFailure {
+                        kind: FailureKind::Other,
+                        message: error.to_string(),
+                    }),
+                );
             }
             Err(_) => {
-                return Err(IndexFailure {
-                    kind: FailureKind::Timeout,
-                    message: "local search timed out waiting for capacity".to_string(),
-                });
+                return (
+                    false,
+                    Err(IndexFailure {
+                        kind: FailureKind::Timeout,
+                        message: "local search timed out waiting for capacity".to_string(),
+                    }),
+                );
             }
         };
     if tokio::time::Instant::now() >= expires {
-        return Err(IndexFailure {
-            kind: FailureKind::Timeout,
-            message: "local search timed out waiting for capacity".to_string(),
-        });
+        return (
+            false,
+            Err(IndexFailure {
+                kind: FailureKind::Timeout,
+                message: "local search timed out waiting for capacity".to_string(),
+            }),
+        );
     }
     let task = tokio::task::spawn_blocking(move || {
         let _permit = permit;
@@ -392,22 +414,47 @@ async fn bounded_index_search(
         } else {
             end
         };
-        index.search_range(&text, start..end, &include_domains, &exclude_domains, loose)
+        if let Some((query_vec, alpha)) = hybrid_query
+            && start == 0
+            && include_domains.is_empty()
+            && exclude_domains.is_empty()
+            && index.has_vectors()
+        {
+            match index.search_hybrid_vector(&text, Some(&query_vec), end, alpha) {
+                Ok(hits) => return (true, Ok(hits)),
+                Err(error) => {
+                    tracing::warn!(%error, "hybrid vector search failed; falling back to BM25");
+                }
+            }
+        }
+        (
+            false,
+            index.search_range(&text, start..end, &include_domains, &exclude_domains, loose),
+        )
     });
     match tokio::time::timeout_at(expires, task).await {
-        Ok(Ok(Ok(hits))) => Ok(hits),
-        Ok(Ok(Err(message))) => Err(IndexFailure {
-            kind: FailureKind::Other,
-            message,
-        }),
-        Ok(Err(error)) => Err(IndexFailure {
-            kind: FailureKind::Other,
-            message: format!("local search task failed: {error}"),
-        }),
-        Err(_) => Err(IndexFailure {
-            kind: FailureKind::Timeout,
-            message: "local search timed out".to_string(),
-        }),
+        Ok(Ok((hybrid_rrf, Ok(hits)))) => (hybrid_rrf, Ok(hits)),
+        Ok(Ok((hybrid_rrf, Err(message)))) => (
+            hybrid_rrf,
+            Err(IndexFailure {
+                kind: FailureKind::Other,
+                message,
+            }),
+        ),
+        Ok(Err(error)) => (
+            false,
+            Err(IndexFailure {
+                kind: FailureKind::Other,
+                message: format!("local search task failed: {error}"),
+            }),
+        ),
+        Err(_) => (
+            false,
+            Err(IndexFailure {
+                kind: FailureKind::Timeout,
+                message: "local search timed out".to_string(),
+            }),
+        ),
     }
 }
 
@@ -490,10 +537,12 @@ fn cap_per_host(hits: Vec<Hit>, max: usize) -> Vec<Hit> {
 struct IndexAnswer {
     elapsed: Duration,
     more: bool,
+    hybrid_rrf: bool,
     hits: Result<Vec<Hit>, IndexFailure>,
 }
 
-type IndexTasks = tokio::task::JoinSet<(&'static str, Duration, Result<Vec<Hit>, IndexFailure>)>;
+type IndexTasks =
+    tokio::task::JoinSet<(&'static str, Duration, bool, Result<Vec<Hit>, IndexFailure>)>;
 
 /// Wait for the index searches. The map keeps the merge order fixed.
 async fn collect_index_answers(
@@ -503,7 +552,7 @@ async fn collect_index_answers(
 ) -> BTreeMap<&'static str, IndexAnswer> {
     let mut answers = BTreeMap::new();
     while let Some(joined) = tasks.join_next().await {
-        let Ok((source, elapsed, mut hits)) = joined else {
+        let Ok((source, elapsed, hybrid_rrf, mut hits)) = joined else {
             continue;
         };
         let mut more = false;
@@ -519,6 +568,7 @@ async fn collect_index_answers(
             IndexAnswer {
                 elapsed,
                 more,
+                hybrid_rrf,
                 hits,
             },
         );
@@ -709,11 +759,20 @@ impl Searcher {
         close: impl FnOnce(&mut ResultContainer),
     ) -> bool {
         let settings = &self.settings.search;
-        if !answers
-            .values()
-            .flat_map(|answer| answer.hits.iter().flatten())
-            .any(|hit| f64::from(hit.score) >= settings.local_first_min_score)
-        {
+        let has_score = answers.values().any(|answer| {
+            let Ok(hits) = &answer.hits else {
+                return false;
+            };
+            if answer.hybrid_rrf {
+                // RRF scores max out around 1/(RRF_K+1) (~0.016), below BM25 thresholds.
+                hits.iter()
+                    .any(|hit| hit.score > 0.0 && hit.semantic.is_none_or(|sim| sim >= 0.0))
+            } else {
+                hits.iter()
+                    .any(|hit| f64::from(hit.score) >= settings.local_first_min_score)
+            }
+        });
+        if !has_score {
             return false;
         }
         let mut local = self.result_container(request);
@@ -1129,6 +1188,34 @@ impl Searcher {
         } else {
             deadline
         };
+        let use_sidecar = !self.settings.search.embedding_url.is_empty()
+            && self.settings.search.embedding_weight > 0.0
+            && local_start == 0
+            && request.include_domains.is_empty()
+            && request.exclude_domains.is_empty()
+            && (local_index.as_ref().is_some_and(|i| i.has_vectors())
+                || wiki_index.as_ref().is_some_and(|i| i.has_vectors()));
+        let hybrid_query = if use_sidecar {
+            let alpha = (self.settings.search.embedding_weight
+                / (1.0 + self.settings.search.embedding_weight))
+                .clamp(0.0, 1.0) as f32;
+            match self
+                .embed(&[request.query.query_text()], index_deadline)
+                .await
+            {
+                Ok(mut vectors) if vectors.len() == 1 => Some((vectors.swap_remove(0), alpha)),
+                Ok(_) => {
+                    tracing::debug!("hybrid query embedding skipped: unexpected vector count");
+                    None
+                }
+                Err(error) => {
+                    tracing::debug!("hybrid query embedding skipped: {error}");
+                    None
+                }
+            }
+        } else {
+            None
+        };
         let mut index_tasks = IndexTasks::new();
         for (source, index, loose) in [
             ("local_index", local_index, false),
@@ -1144,19 +1231,23 @@ impl Searcher {
                 };
                 let include_domains = request.include_domains.clone();
                 let exclude_domains = request.exclude_domains.clone();
+                let hybrid_query = hybrid_query.clone();
                 index_tasks.spawn(async move {
                     let started = Instant::now();
-                    let hits = bounded_index_search(
+                    let (hybrid_rrf, hits) = bounded_index_search(
                         &index,
-                        text,
-                        loose,
-                        include_domains,
-                        exclude_domains,
-                        local_start..local_end,
+                        IndexQuery {
+                            text,
+                            loose,
+                            include_domains,
+                            exclude_domains,
+                            window: local_start..local_end,
+                            hybrid_query,
+                        },
                         index_deadline,
                     )
                     .await;
-                    (source, started.elapsed(), hits)
+                    (source, started.elapsed(), hybrid_rrf, hits)
                 });
             }
         }
@@ -2104,6 +2195,7 @@ impl Searcher {
         let topk = hits.len().min(settings.embedding_topk);
         if settings.embedding_url.is_empty()
             || topk == 0
+            || hits.iter().any(|hit| hit.semantic.is_some())
             || deadline.saturating_duration_since(Instant::now()).is_zero()
         {
             return;
@@ -2746,27 +2838,35 @@ mod orchestration_tests {
         let deadline = Instant::now() - INDEX_GRACE + Duration::from_millis(20);
         let error = bounded_index_search(
             &searcher.local_index.get().unwrap(),
-            "needle".into(),
-            false,
-            Vec::new(),
-            Vec::new(),
-            0..LOCAL_PAGE_SIZE,
+            IndexQuery {
+                text: "needle".into(),
+                loose: false,
+                include_domains: Vec::new(),
+                exclude_domains: Vec::new(),
+                window: 0..LOCAL_PAGE_SIZE,
+                hybrid_query: None,
+            },
             deadline,
         )
         .await
+        .1
         .unwrap_err();
         assert_eq!(error.kind, FailureKind::Timeout);
         drop(occupied);
         let hits = bounded_index_search(
             &searcher.local_index.get().unwrap(),
-            "needle".into(),
-            false,
-            Vec::new(),
-            Vec::new(),
-            0..LOCAL_PAGE_SIZE,
+            IndexQuery {
+                text: "needle".into(),
+                loose: false,
+                include_domains: Vec::new(),
+                exclude_domains: Vec::new(),
+                window: 0..LOCAL_PAGE_SIZE,
+                hybrid_query: None,
+            },
             Instant::now() + Duration::from_secs(1),
         )
         .await
+        .1
         .map_err(|error| error.message)
         .unwrap();
         assert_eq!(hits.len(), 1);
@@ -4737,5 +4837,51 @@ mod tests {
         assert!((dot(&[1.0f32, 0.0], &[0.0f32, 1.0])).abs() < 1e-6);
         assert_eq!(dot(&[], &[1.0]), 0.0);
         assert_eq!(dot(&[1.0f32], &[1.0, 0.0]), 0.0);
+    }
+
+    #[test]
+    fn local_answers_suffice_accepts_positive_hybrid_rrf_scores() {
+        let mut settings = Settings::default();
+        settings.search.local_first_min_results = 1;
+        settings.search.local_first_min_score = 1.0;
+        let searcher = Searcher::new(settings).unwrap();
+        let request = SearchRequest::new(Query::parse("rust", &EngineRegistry::default(), &[]));
+        let make_answers = |hybrid_rrf, score, semantic| {
+            let mut answers = BTreeMap::new();
+            answers.insert(
+                "local_index",
+                IndexAnswer {
+                    elapsed: Duration::from_millis(1),
+                    more: false,
+                    hybrid_rrf,
+                    hits: Ok(vec![Hit {
+                        url: "https://example.test/rust".into(),
+                        title: "Rust".into(),
+                        snippet: "Systems programming".into(),
+                        score,
+                        semantic,
+                    }]),
+                },
+            );
+            answers
+        };
+        let close = |container: &mut ResultContainer| {
+            container.close(|_| 1.0, &[], 0.0, "", 0.0);
+        };
+        assert!(!searcher.local_answers_suffice(
+            &make_answers(false, 0.015, None),
+            &request,
+            close
+        ));
+        assert!(searcher.local_answers_suffice(
+            &make_answers(true, 0.015, Some(0.4)),
+            &request,
+            close
+        ));
+        assert!(!searcher.local_answers_suffice(
+            &make_answers(true, 0.015, Some(-0.1)),
+            &request,
+            close
+        ));
     }
 }

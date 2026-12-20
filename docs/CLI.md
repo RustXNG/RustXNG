@@ -133,7 +133,7 @@ rustxng-wikidump --index DIR --base-url URL [--parallel 3] [--max-chars 800]
 
 `--base-url` is a Wikimedia dump directory (for example
 `https://ftp.acc.umu.se/mirror/wikimedia.org/dumps/enwiki/20261001/`). It lists
-the multistream part files with `curl`, downloads `--parallel` (1–4) at a time,
+the multistream part files in process over HTTP and libbzip2, downloads `--parallel` (1–4) at a time,
 and indexes article lead sections of at least `--min-bytes` bytes, at most
 `--max-chars` characters each. Exit codes: 0 success, 1 runtime failure,
 2 usage error.
