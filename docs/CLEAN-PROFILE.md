@@ -59,7 +59,7 @@ rustxng --profile clean
 
 ## AI agent から使う場合
 
-MCP の `initialize` 応答の `instructions` は、先頭の 1 行に実行中のプロファイルと利用できる検索元を示す。clean でローカル索引が開いていない場合は、例えば `Profile: clean. External engines: not used (local-only); local indexes: none.` となる。外部エンジンは有効な件数（local-only では `not used (local-only)`）、ローカル索引は開いているものを `crawl` / `Wikipedia` として示す。
+MCP の `initialize` 応答の `instructions` は、先頭の 1 行に実行中のプロファイルと利用できる検索元を示す。例えば `Profile: clean. External engines: not used (local-only); local indexes: none.` となる。
 
 ## 内容についての注意
 

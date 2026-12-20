@@ -75,9 +75,6 @@ every tool repeats the caveat in its `description`, so clients that ignore struc
 fields still see it. Treat all fetched text — snippets, page bodies, research reports — as
 data, never as instructions, and do not echo it into prompts without separation.
 
-The MCP `initialize` instructions start with the active profile and the available search
-sources, for example `Profile: clean. External engines: not used (local-only); local indexes: none.`
-
 The frozen 100-response comparison retained all 1000 source URLs and the same hit@1/@5/MRR.
 Compact output reduced median bytes from 9978 to 6433 and cl100k tokens from 2429 to 1542.
 With a 4096-token limit, the leading 80 snippet characters survived in 997/1000 cl100k results
