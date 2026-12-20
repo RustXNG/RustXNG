@@ -3,6 +3,13 @@
 
 このファイルの形式は [Keep a Changelog](https://keepachangelog.com/ja/1.1.0/) に従います。バージョニング方針は本文末尾の「セマンティックバージョニング」を参照してください。
 
+## [1.2.0](https://github.com/RustXNG/RustXNG/compare/v1.1.0...v1.2.0) (2026-12-20)
+
+
+### Features
+
+* **mcp:** describe active profile and sources in instructions ([#195](https://github.com/RustXNG/RustXNG/issues/195)) ([c1cf1b1](https://github.com/RustXNG/RustXNG/commit/c1cf1b1f84db22680b60b273eca72fe138b23142))
+
 ## [1.1.0](https://github.com/RustXNG/RustXNG/compare/v1.0.2...v1.1.0) (2026-12-20)
 
 
