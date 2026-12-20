@@ -116,7 +116,13 @@ fn strip_lookup_words(text: &str) -> String {
     let is_doc_noise = |word: &str| {
         matches!(
             word.to_lowercase().as_str(),
-            "公式" | "公式サイト" | "ドキュメント" | "使い方" | "official" | "documentation" | "docs"
+            "公式"
+                | "公式サイト"
+                | "ドキュメント"
+                | "使い方"
+                | "official"
+                | "documentation"
+                | "docs"
         )
     };
     let is_price_noise = |word: &str| {

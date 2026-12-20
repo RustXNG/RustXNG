@@ -1174,8 +1174,6 @@ const DOCUMENTED_API_SUFFIXES: &[&str] = &[
     "laws.e-gov.go.jp",
     "hex.pm",
     "rubygems.org",
-    "pub.dev",
-    "gitlab.com",
 ];
 
 /// Whether the URL points at a host with a published API policy.

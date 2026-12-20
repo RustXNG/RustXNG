@@ -62,10 +62,7 @@ impl Engine for GitLab {
     }
 
     fn build_request(&self, query: &Query, pageno: u32) -> Result<EngineRequest, EngineError> {
-        let mut pairs = vec![
-            ("search", query.query_text()),
-            ("page", pageno.to_string()),
-        ];
+        let mut pairs = vec![("search", query.query_text()), ("page", pageno.to_string())];
         if let Some(order_by) = self.meta.opt_str("order_by") {
             pairs.push(("order_by", order_by.to_string()));
         } else {

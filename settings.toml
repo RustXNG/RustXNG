@@ -565,6 +565,7 @@ paging = true
 [[engines]]
 name = "pub.dev"
 engine = "json_engine"
+disabled = true # /api/search is not listed as officially supported on pub.dev/help/api.
 shortcut = "pd"
 categories = ["packages", "it"]
 paging = true
@@ -1057,6 +1058,7 @@ paging = true
 [[engines]]
 name = "gitlab"
 engine = "gitlab"
+disabled = true # GitLab API Terms §1.3.7 (no benchmarks/uptime) and §1.3.10 (separate EULA) require review.
 shortcut = "gl"
 categories = ["it", "repos"]
 paging = true

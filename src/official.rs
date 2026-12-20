@@ -625,6 +625,9 @@ mod tests {
             }
         ]}});
         let found = parse_targets(&json, &targets, &[Kind::Site]);
-        assert_eq!(found, vec![(1, Kind::Site, "https://example.co.jp/".into())]);
+        assert_eq!(
+            found,
+            vec![(1, Kind::Site, "https://example.co.jp/".into())]
+        );
     }
 }

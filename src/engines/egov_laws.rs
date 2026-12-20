@@ -166,7 +166,10 @@ mod tests {
         let en = Query::parse("rust async runtime", &EngineRegistry::default(), &[]);
         assert!(engine.is_applicable(&ja));
         assert!(!engine.is_applicable(&en));
-        assert_eq!(strip_egov_selector("個人情報保護法 e-Gov"), "個人情報保護法");
+        assert_eq!(
+            strip_egov_selector("個人情報保護法 e-Gov"),
+            "個人情報保護法"
+        );
         assert_eq!(strip_egov_selector("e-Gov 法令検索"), "e-Gov 法令検索");
     }
 

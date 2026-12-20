@@ -25,7 +25,10 @@ pub fn query_terms(text: &str) -> Vec<String> {
             continue;
         }
         let is_short_tech = word.is_ascii()
-            && matches!(word, "go" | "js" | "ts" | "jr" | "ai" | "ml" | "db" | "ui" | "os");
+            && matches!(
+                word,
+                "go" | "js" | "ts" | "jr" | "ai" | "ml" | "db" | "ui" | "os"
+            );
         if word.chars().count() >= 3 || is_short_tech {
             terms.push(word.to_string());
         }
@@ -147,12 +150,9 @@ pub(crate) fn relevance(url: &str, title: &str, content: &str, terms: &[String])
     } else {
         0.0
     };
-    let raw = (0.62 * heading_coverage
-        + 0.30 * body_coverage
-        + depth_bonus
-        + id_bonus
-        + pricing_bonus)
-        .min(1.0);
+    let raw =
+        (0.62 * heading_coverage + 0.30 * body_coverage + depth_bonus + id_bonus + pricing_bonus)
+            .min(1.0);
     // In mixed-script queries (e.g. CJK boilerplate + Latin product name), a page
     // matching zero Latin terms is almost always a generic stop-word hit.
     let ascii_terms: Vec<&String> = terms.iter().filter(|t| t.is_ascii()).collect();
@@ -247,7 +247,11 @@ fn text_match(title: &str, content: &str, terms: &[String], signals: &RankingSig
     let snippet: String = content.chars().take(600).collect::<String>().to_lowercase();
     let coverage = |term: &str| {
         let heading = if matches_term(&title, term) { 0.7 } else { 0.0 };
-        let body = if matches_term(&snippet, term) { 0.3 } else { 0.0 };
+        let body = if matches_term(&snippet, term) {
+            0.3
+        } else {
+            0.0
+        };
         heading + body
     };
     let base = terms.iter().map(|term| coverage(term)).sum::<f64>() / terms.len().max(1) as f64;

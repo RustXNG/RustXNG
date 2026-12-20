@@ -826,7 +826,9 @@ impl Searcher {
         // cannot erase language or intent preference while degraded/suspended
         // engines still fall behind.
         engines.sort_by_cached_key(|engine| {
-            let score = self.states.routing_score(engine.name(), &self.settings.search);
+            let score = self
+                .states
+                .routing_score(engine.name(), &self.settings.search);
             let band = if score <= 0.0 {
                 0
             } else {
@@ -1794,10 +1796,11 @@ impl Searcher {
             let Some((index, outcome)) = next else {
                 break;
             };
-            let has_results = outcome
-                .items
-                .as_ref()
-                .is_ok_and(|items| items.iter().any(|item| matches!(item, EngineItem::Result(_))));
+            let has_results = outcome.items.as_ref().is_ok_and(|items| {
+                items
+                    .iter()
+                    .any(|item| matches!(item, EngineItem::Result(_)))
+            });
             // Only non-empty answers advance the grace window; errors and empty
             // responses must not keep resetting the timer.
             if has_results && outcome.elapsed > Duration::ZERO {

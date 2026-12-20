@@ -222,7 +222,7 @@
       ],
       "access_scope": "documented_api_with_conditions",
       "review_scope": "Documented search/metadata retrieval and bounded operational caching; operator quotas, content licences and deployment-specific restrictions remain conditions. No blanket storage, commercial-reuse or training licence.",
-      "source_sha256": "d44acfb7300ceef625a12f21bb23bc0d75f2e2aa0af7d4fce167caab9beaf36e",
+      "source_sha256": "7e893f29ff04fa20b48d33c0d4e7ffa6535d798c0ef835aae1806beea637affb",
       "authentication": "No credentials sent by this search adapter",
       "quota": "Endpoint limits can change; obey delay and rate-reduction responses",
       "retention_and_redistribution": "Content-license conditions apply to cached and republished text; generally CC BY-SA 4.0 with project and imported-content exceptions",
@@ -250,7 +250,7 @@
       ],
       "access_scope": "documented_api_with_conditions",
       "review_scope": "Documented search/metadata retrieval and bounded operational caching; operator quotas, content licences and deployment-specific restrictions remain conditions. No blanket storage, commercial-reuse or training licence.",
-      "source_sha256": "d44acfb7300ceef625a12f21bb23bc0d75f2e2aa0af7d4fce167caab9beaf36e"
+      "source_sha256": "7e893f29ff04fa20b48d33c0d4e7ffa6535d798c0ef835aae1806beea637affb"
     },
     "wikipedia_any": {
       "request_url": "https://{language}.wikipedia.org/w/api.php (any-words variant)",
@@ -269,7 +269,7 @@
       ],
       "access_scope": "documented_api_with_conditions",
       "review_scope": "Documented search/metadata retrieval and bounded operational caching; operator quotas, content licences and deployment-specific restrictions remain conditions. No blanket storage, commercial-reuse or training licence.",
-      "source_sha256": "d44acfb7300ceef625a12f21bb23bc0d75f2e2aa0af7d4fce167caab9beaf36e"
+      "source_sha256": "7e893f29ff04fa20b48d33c0d4e7ffa6535d798c0ef835aae1806beea637affb"
     },
     "wikidata": {
       "request_url": "https://www.wikidata.org/w/api.php",
@@ -1129,21 +1129,21 @@
     "gitlab": {
       "request_url": "https://gitlab.com/api/v4/projects",
       "access_method": "Documented REST JSON API v4",
-      "terms_url": "https://about.gitlab.com/terms/",
+      "terms_url": "https://handbook.gitlab.com/handbook/legal/api-terms/",
       "documentation_url": "https://docs.gitlab.com/security/rate_limits/",
       "review_date": "2026-12-20",
-      "status": "reviewed_allowed_for_scope",
-      "standard_allowed": true,
+      "status": "api_terms_require_review",
+      "standard_allowed": false,
       "minimum_spacing_ms": 1500,
       "rate_limit_host": "gitlab.com",
-      "decision": "api_allowed_400_per_10min_unauthenticated",
+      "decision": "disabled_by_default_pending_api_terms_review",
       "conditions": [
-        "GitLab.com unauthenticated GET /projects allows 400 req/10 min per IP (HTTP 429 on breach)",
-        "Identify the client via User-Agent and respect 429/backoff; do not bypass rate limits",
-        "Repository metadata does not grant additional rights in third-party repository contents"
+        "GitLab API Terms §1.3.7 prohibits disseminating performance information (uptime, response time, benchmarks) or competitive analysis",
+        "GitLab API Terms §1.3.10 requires providing a separate EULA between the integrator and end users; review compatibility with AGPL-3.0 self-hosted distribution before enabling",
+        "§1.3.9 prohibits bulk collection/scraping; unauthenticated GET /projects allows 400 req/10 min/IP"
       ],
       "access_scope": "documented_api_with_rate_limit",
-      "source_sha256": "431d49d457411e5acb5e1cec36cfd01e57f3018f828516021e125df606dd7f70"
+      "source_sha256": "585a7996023e97ac3963fac65fc9cfd4ea16cd5d5248027c1680e2166ae1be70"
     },
     "wordnik": {
       "request_url": "https://www.wordnik.com/words/{query}",
@@ -1436,7 +1436,7 @@
       "request_url": "https://hex.pm/api/packages/",
       "access_method": "Documented JSON API",
       "terms_url": "https://hex.pm/policies/termsofservice",
-      "documentation_url": "https://github.com/hexpm/specifications/blob/main/http_api.md",
+      "documentation_url": "https://hexpm.github.io/hexpm/",
       "review_date": "2026-12-20",
       "status": "reviewed_allowed_for_scope",
       "standard_allowed": true,
@@ -1592,7 +1592,7 @@
         "Triggered only on Japanese queries to avoid unnecessary requests"
       ],
       "access_scope": "documented_public_government_api",
-      "source_sha256": "ffb1226fa852f2e69801dfc10b1652f5d0afa2f238a5b64b4c7b2fb170195faf"
+      "source_sha256": "6270aac9cd9f0ae8bd76165e08dd0021076522caeec9abb88f670f143b264042"
     }
   },
   "engines": {
@@ -1724,15 +1724,14 @@
       "terms_url": "https://pub.dev/help/api",
       "documentation_url": "https://pub.dev/help/api",
       "review_date": "2026-12-20",
-      "status": "reviewed_allowed_for_scope",
-      "standard_allowed": true,
+      "status": "undocumented_endpoint_disabled",
+      "standard_allowed": false,
       "minimum_spacing_ms": 1100,
       "rate_limit_host": "pub.dev",
-      "decision": "documented_api_migrated_from_html_scraper",
+      "decision": "disabled_by_default_unsupported_search_endpoint",
       "conditions": [
-        "Migrated from disabled HTML scraper to the documented pub.dev REST search API",
-        "Identify the client via User-Agent, respect caching and rate spacing (>= 1100 ms)",
-        "Package names/links do not grant additional rights in third-party package contents"
+        "pub.dev/help/api explicitly states that endpoints not documented there are not officially supported and may change or be removed without notice",
+        "FAQ directs search implementers to use /api/package-name-completion-data and implement search locally rather than calling /api/search"
       ],
       "access_scope": "documented_api_with_rate_limit",
       "source_sha256": "547ffe762a463da219635a6242b4addf625a56e5a50b6b2e86e8e0a0f9e3896e"
@@ -1743,7 +1742,7 @@
       "search_url": "https://rubygems.org/api/v1/search.json?query={query}&page={pageno}",
       "request_url": "https://rubygems.org/api/v1/search.json?query={query}&page={pageno}",
       "access_method": "Documented REST JSON API",
-      "terms_url": "https://guides.rubygems.org/rubygems-org-rate-limits/",
+      "terms_url": "https://rubygems.org/policies/terms-of-service",
       "documentation_url": "https://guides.rubygems.org/rubygems-org-api/",
       "review_date": "2026-12-20",
       "status": "reviewed_allowed_for_scope",
@@ -1757,7 +1756,12 @@
         "Gem metadata does not grant additional rights in third-party gem contents"
       ],
       "access_scope": "documented_api_with_rate_limit",
-      "source_sha256": "547ffe762a463da219635a6242b4addf625a56e5a50b6b2e86e8e0a0f9e3896e"
+      "source_sha256": "547ffe762a463da219635a6242b4addf625a56e5a50b6b2e86e8e0a0f9e3896e",
+      "evidence_urls": [
+        "https://rubygems.org/policies/acceptable-use",
+        "https://guides.rubygems.org/rubygems-org-api/",
+        "https://guides.rubygems.org/rubygems-org-rate-limits/"
+      ]
     },
     "woxikon.de synonyme": {
       "request_url": "https://synonyme.woxikon.de/synonyme/{query}.php",

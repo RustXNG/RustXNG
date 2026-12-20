@@ -972,9 +972,10 @@ fn distill_transfers(results: &mut Vec<SearchResult>, _query_terms: &[String]) {
                 }
                 // Guard against collapsing distinct pages that share a generic
                 // title across hosts (e.g. two vendors' "料金プラン" pages).
-                if let (Some(existing_grams), Some(candidate_grams)) =
-                    (body_grams(&existing.content), body_grams(&candidate.content))
-                {
+                if let (Some(existing_grams), Some(candidate_grams)) = (
+                    body_grams(&existing.content),
+                    body_grams(&candidate.content),
+                ) {
                     let overlap = existing_grams.intersection(&candidate_grams).count();
                     let dice = 2.0 * overlap as f64
                         / (existing_grams.len() + candidate_grams.len()) as f64;
