@@ -357,11 +357,13 @@ class RustXngServer:
             encoding="utf-8",
         )
         self.log = workdir / "rustxng-server.log"
-        self.process = subprocess.Popen(
-            [str(binary), "--config", str(settings),
-             "--bind", "127.0.0.1", "--port", str(self.port)],
-            stdout=subprocess.DEVNULL, stderr=open(self.log, "wb"), env=clean_env(),
-        )
+        # Close the parent handle once Popen duplicates it for the child process.
+        with open(self.log, "wb") as log_file:
+            self.process = subprocess.Popen(
+                [str(binary), "--config", str(settings),
+                 "--bind", "127.0.0.1", "--port", str(self.port)],
+                stdout=subprocess.DEVNULL, stderr=log_file, env=clean_env(),
+            )
         self.base = f"http://127.0.0.1:{self.port}"
         deadline = time.monotonic() + 30.0
         while time.monotonic() < deadline:
