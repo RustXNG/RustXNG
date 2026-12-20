@@ -8,7 +8,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use serde::Deserialize;
 use serde_json::json;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 use super::AcceptLanguage;
 use super::direct::{MAX_BODY_BYTES, is_fetchable};
@@ -17,7 +17,16 @@ use crate::network::{CappedReadError, read_capped_body};
 const RENDER_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_REQUESTS: usize = 64;
 const MAX_RESOURCE_BYTES: usize = 16 * 1024 * 1024;
+// Room for the JSON keys around a worst-case base64 payload.
+const PROTOCOL_ENVELOPE_BYTES: usize = 256;
 static RENDERERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+
+fn renderer_line_cap(max_bytes: usize) -> usize {
+    max_bytes
+        .div_ceil(3)
+        .saturating_mul(4)
+        .saturating_add(PROTOCOL_ENVELOPE_BYTES)
+}
 
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
@@ -107,7 +116,8 @@ async fn run(
         .map_err(|error| format!("cannot start page renderer: {error}"))?;
     let mut input = child.stdin.take().ok_or("page renderer has no stdin")?;
     let output = child.stdout.take().ok_or("page renderer has no stdout")?;
-    let mut lines = BufReader::new(output.take((max_bytes * 2) as u64)).lines();
+    let mut lines = BufReader::new(output);
+    let line_cap = renderer_line_cap(max_bytes);
     let rendering = async {
         write_message(
             &mut input,
@@ -118,10 +128,8 @@ async fn run(
         let mut requests = 0;
         let mut remaining = MAX_RESOURCE_BYTES;
         let rendered = loop {
-            let line = lines
-                .next_line()
-                .await
-                .map_err(|error| format!("cannot read page renderer: {error}"))?
+            let line = read_protocol_line(&mut lines, line_cap)
+                .await?
                 .ok_or("page renderer exited without HTML")?;
             let message: Message = serde_json::from_str(&line)
                 .map_err(|_| "invalid page renderer response".to_string())?;
@@ -129,7 +137,8 @@ async fn run(
                 Message::Fetch { id, url, method } => {
                     requests += 1;
                     if requests > MAX_REQUESTS {
-                        return Err("page rendering exceeds 64 resource requests".into());
+                        write_message(&mut input, &resource_limit_reply(id)).await?;
+                        continue;
                     }
                     let (status, headers, body) =
                         resource(&client, &url, &method, remaining, &language).await?;
@@ -199,6 +208,59 @@ async fn run(
     result
 }
 
+fn resource_limit_reply(id: u64) -> serde_json::Value {
+    json!({"id": id, "status": 204, "headers": {}, "body": ""})
+}
+
+fn decode_protocol_line(mut line: Vec<u8>) -> Result<String, String> {
+    if line.last() == Some(&b'\n') {
+        line.pop();
+        if line.last() == Some(&b'\r') {
+            line.pop();
+        }
+    }
+    String::from_utf8(line).map_err(|_| "page renderer response is not UTF-8".to_string())
+}
+
+async fn read_protocol_line<R>(reader: &mut R, max_bytes: usize) -> Result<Option<String>, String>
+where
+    R: AsyncBufRead + Unpin,
+{
+    let mut line = Vec::new();
+    loop {
+        let available = reader
+            .fill_buf()
+            .await
+            .map_err(|error| format!("cannot read page renderer: {error}"))?;
+        if available.is_empty() {
+            return if line.is_empty() {
+                Ok(None)
+            } else {
+                decode_protocol_line(line).map(Some)
+            };
+        }
+        let room = max_bytes.saturating_add(1).saturating_sub(line.len());
+        if room == 0 {
+            return Err(format!(
+                "page renderer response exceeds the {max_bytes} byte line limit"
+            ));
+        }
+        let scan = available.len().min(room);
+        let newline = available[..scan].iter().position(|byte| *byte == b'\n');
+        let take = newline.map_or(scan, |index| index + 1);
+        line.extend_from_slice(&available[..take]);
+        reader.consume(take);
+        if newline.is_some() {
+            return decode_protocol_line(line).map(Some);
+        }
+        if line.len() > max_bytes {
+            return Err(format!(
+                "page renderer response exceeds the {max_bytes} byte line limit"
+            ));
+        }
+    }
+}
+
 async fn write_message(
     input: &mut tokio::process::ChildStdin,
     message: &serde_json::Value,
@@ -232,9 +294,6 @@ async fn resource(
         .send()
         .await
         .map_err(|error| format!("rendering resource could not be fetched: {error}"))?;
-    if response.url() != &url {
-        return Err("redirected rendering resources are not supported".into());
-    }
     let status = response.status().as_u16();
     let headers = response
         .headers()
@@ -328,5 +387,97 @@ mod tests {
             ]
         );
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn resource_redirects_are_followed_inside_the_validated_policy() {
+        let app = Router::new()
+            .route("/resource", get(|| async { "redirected text" }))
+            .route(
+                "/jump",
+                get(|| async { axum::response::Redirect::temporary("/resource") }),
+            )
+            .route(
+                "/private-jump",
+                get(|| async { axum::response::Redirect::temporary("http://127.0.0.1/") }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let (client, _) = super::super::direct::public_client(
+            &crate::settings::Outgoing::default(),
+            &[("example.test".into(), address)],
+        )
+        .unwrap();
+        let language = AcceptLanguage::default();
+        let jump = format!("http://example.test:{}/jump", address.port());
+        let (status, _, body) = resource(&client, &jump, "GET", 1024, &language)
+            .await
+            .unwrap();
+        assert_eq!(status, 200);
+        assert_eq!(body.as_slice(), b"redirected text".as_slice());
+        let private = format!("http://example.test:{}/private-jump", address.port());
+        assert!(
+            resource(&client, &private, "GET", 1024, &language)
+                .await
+                .is_err()
+        );
+        server.abort();
+    }
+
+    #[test]
+    fn line_cap_accepts_a_full_base64_html_envelope() {
+        for size in [1, 2, 3, 1024] {
+            let body = STANDARD.encode(vec![b'x'; size]);
+            let line = serde_json::to_string(&serde_json::json!({
+                "type": "html",
+                "body": body,
+            }))
+            .unwrap();
+            assert!(
+                line.len() <= renderer_line_cap(size),
+                "size {size}: {} > {}",
+                line.len(),
+                renderer_line_cap(size)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn protocol_line_limit_applies_per_line_not_to_the_whole_stream() {
+        let cap = renderer_line_cap(3);
+        let fetch = format!(
+            "{{\"type\":\"fetch\",\"id\":1,\"url\":\"{}\",\"method\":\"GET\"}}",
+            "/".repeat(180)
+        );
+        let html = serde_json::json!({"type": "html", "body": "eA"}).to_string();
+        assert!(fetch.len() < cap && html.len() < cap);
+        let input = format!("{fetch}\n{fetch}\n{html}\n");
+        assert!(input.len() > cap);
+        let mut reader = BufReader::new(input.as_bytes());
+        for expected in [fetch.as_str(), fetch.as_str(), html.as_str()] {
+            assert_eq!(
+                read_protocol_line(&mut reader, cap).await.unwrap(),
+                Some(expected.to_string())
+            );
+        }
+        assert_eq!(read_protocol_line(&mut reader, cap).await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn an_overlong_protocol_line_is_rejected() {
+        let cap = renderer_line_cap(3);
+        let input = vec![b'x'; cap + 2];
+        let mut reader = BufReader::new(input.as_slice());
+        let error = read_protocol_line(&mut reader, cap).await.unwrap_err();
+        assert!(error.contains("byte line limit"), "{error}");
+    }
+
+    #[test]
+    fn the_resource_limit_reply_is_empty_but_successful() {
+        assert_eq!(
+            resource_limit_reply(65),
+            serde_json::json!({"id": 65, "status": 204, "headers": {}, "body": ""})
+        );
     }
 }

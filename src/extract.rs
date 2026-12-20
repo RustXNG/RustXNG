@@ -344,7 +344,12 @@ pub struct Record {
 /// otherwise — a prose page without semantic containers may still carry site
 /// chrome in its text. A page with neither a title nor readable text yields
 /// no record at all: an empty record would look like a match.
-fn document_record(url: &str, document: &Html, budget: &ExtractionBudget) -> Vec<Record> {
+fn document_record(
+    url: &str,
+    document: &Html,
+    budget: &ExtractionBudget,
+    text_chars: usize,
+) -> Vec<Record> {
     let mut fields = std::collections::BTreeMap::new();
     if let Some(title) = document
         .select(&Selector::parse("title").expect("static selector"))
@@ -356,7 +361,7 @@ fn document_record(url: &str, document: &Html, budget: &ExtractionBudget) -> Vec
             fields.insert("title".to_string(), title);
         }
     }
-    let text = crate::content::main_text(document);
+    let text = crate::content::main_text_limited(document, text_chars);
     let text = text.trim();
     if text.is_empty() && fields.is_empty() {
         return Vec::new();
@@ -584,6 +589,10 @@ fn jsonld_record(
     })
 }
 
+fn jsonld_parse_error(index: usize, error: &serde_json::Error) -> String {
+    format!("script[{index}]: invalid JSON-LD ({error})")
+}
+
 /// Up to `limit` objects of `<script type="application/ld+json">` elements.
 fn jsonld_records(document: &Html, limit: usize, budget: &ExtractionBudget) -> Vec<Record> {
     let Ok(selector) = Selector::parse(r#"script[type="application/ld+json"]"#) else {
@@ -595,8 +604,12 @@ fn jsonld_records(document: &Html, limit: usize, budget: &ExtractionBudget) -> V
             break;
         }
         let raw = element.text().collect::<String>();
-        let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) else {
-            continue;
+        let value = match serde_json::from_str::<serde_json::Value>(&raw) {
+            Ok(value) => value,
+            Err(error) => {
+                tracing::debug!("{}", jsonld_parse_error(index, &error));
+                continue;
+            }
         };
         // A graph container holds several records; anything else is one record.
         if let Some(graph) = value.get("@graph").and_then(|g| g.as_array()) {
@@ -730,8 +743,28 @@ pub fn records_from_document(url: &str, document: &Html, limit: usize) -> Vec<Re
     bounded_records(url, document, limit).0
 }
 
+/// [`records_from_document`] with a caller-selected prose fallback text limit.
+/// The record field-size cap still applies.
+pub fn records_from_document_with_text_limit(
+    url: &str,
+    document: &Html,
+    limit: usize,
+    text_chars: usize,
+) -> Vec<Record> {
+    bounded_records_with_text_limit(url, document, limit, text_chars).0
+}
+
 /// [`records_from_document`], and whether a size bound left something out.
 fn bounded_records(url: &str, document: &Html, limit: usize) -> (Vec<Record>, bool) {
+    bounded_records_with_text_limit(url, document, limit, MAX_FIELD_CHARS)
+}
+
+fn bounded_records_with_text_limit(
+    url: &str,
+    document: &Html,
+    limit: usize,
+    text_chars: usize,
+) -> (Vec<Record>, bool) {
     let budget = ExtractionBudget::new();
     // Every format the page carries is kept, not just the first that
     // answers: a page may publish JSON-LD *and* a spec table, and each
@@ -740,7 +773,7 @@ fn bounded_records(url: &str, document: &Html, limit: usize) -> (Vec<Record>, bo
     records.extend(definition_records(document, limit - records.len(), &budget));
     records.extend(table_records(document, limit - records.len(), &budget));
     if records.is_empty() {
-        records = document_record(url, document, &budget);
+        records = document_record(url, document, &budget, text_chars);
         records.truncate(limit);
     }
     (records, budget.clipped.get())
@@ -753,6 +786,18 @@ pub async fn extract(
     limit: usize,
     language: &crate::fetch::AcceptLanguage,
 ) -> Result<ExtractReport, String> {
+    extract_with_text_limit(reader, url, limit, MAX_FIELD_CHARS, language).await
+}
+
+/// [`extract`] with a caller-selected prose fallback text limit.
+/// The record field-size cap still applies.
+pub async fn extract_with_text_limit(
+    reader: &PageReader,
+    url: &str,
+    limit: usize,
+    text_chars: usize,
+    language: &crate::fetch::AcceptLanguage,
+) -> Result<ExtractReport, String> {
     let limit = limit.clamp(1, MAX_RECORDS);
     let started = std::time::Instant::now();
     let (text, final_url) = body_resolved(reader, url, language).await?;
@@ -760,7 +805,8 @@ pub async fn extract(
         let document = parse_html(&text)?;
         // One record past the caller's limit is the truncation probe: it tells
         // the report whether the page held more than was asked for.
-        let (mut records, clipped) = bounded_records(&final_url, &document, limit + 1);
+        let (mut records, clipped) =
+            bounded_records_with_text_limit(&final_url, &document, limit + 1, text_chars);
         let truncated = clipped || records.len() > limit;
         records.truncate(limit);
         Ok::<_, String>((final_url, records, truncated))
@@ -788,7 +834,12 @@ mod tests {
              filesystem paths with semantics appropriate for different operating \
              systems.</p></main></body></html>",
         );
-        let records = document_record("https://example.test/", &html, &ExtractionBudget::new());
+        let records = document_record(
+            "https://example.test/",
+            &html,
+            &ExtractionBudget::new(),
+            MAX_FIELD_CHARS,
+        );
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].source, "document");
         assert_eq!(
@@ -808,7 +859,9 @@ mod tests {
     fn a_page_without_text_or_title_yields_no_record() {
         let html = Html::parse_document("<html><body><nav></nav></body></html>");
         let budget = ExtractionBudget::new();
-        assert!(document_record("https://example.test/", &html, &budget).is_empty());
+        assert!(
+            document_record("https://example.test/", &html, &budget, MAX_FIELD_CHARS).is_empty()
+        );
     }
 
     #[test]
@@ -1032,6 +1085,30 @@ mod tests {
         assert_eq!(
             records[0].fields.get("price").map(String::as_str),
             Some("3")
+        );
+    }
+
+    #[test]
+    fn invalid_jsonld_is_reported_with_its_script_path() {
+        let error = serde_json::from_str::<serde_json::Value>("{not json}").unwrap_err();
+        let report = jsonld_parse_error(3, &error);
+        assert!(
+            report.starts_with("script[3]: invalid JSON-LD ("),
+            "{report}"
+        );
+        assert!(report.ends_with(')'), "{report}");
+    }
+
+    #[test]
+    fn the_document_fallback_honors_a_caller_text_limit() {
+        let html = Html::parse_document(
+            "<html><body><main><p>abcdefghijklmnopqrstuvwxyz</p></main></body></html>",
+        );
+        let records = records_from_document_with_text_limit("https://example.test/", &html, 1, 10);
+        assert_eq!(records.len(), 1);
+        assert_eq!(
+            records[0].fields.get("text").map(String::as_str),
+            Some("abcdefghij…")
         );
     }
 

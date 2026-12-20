@@ -148,24 +148,45 @@ impl Kind {
 /// The kinds a query asks for, most wanted first. The official website is
 /// always included; a repository or paper only when the query names one.
 pub fn kinds_for(query: &str) -> Vec<Kind> {
-    let words: Vec<String> = query
-        .to_lowercase()
-        .split(|c: char| c.is_whitespace() || c == ',')
-        .map(str::to_string)
-        .collect();
-    let has = |names: &[&str]| words.iter().any(|word| names.contains(&word.as_str()));
+    let lower = query.to_lowercase();
+    // Use ASCII-only word boundaries so Japanese/Korean compounds like "tokioのgithub" match.
+    let has_ascii = |name: &str| {
+        let mut from = 0;
+        while let Some(offset) = lower[from..].find(name) {
+            let start = from + offset;
+            let end = start + name.len();
+            let left_ok = lower[..start]
+                .chars()
+                .next_back()
+                .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_');
+            let right_ok = lower[end..]
+                .chars()
+                .next()
+                .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_');
+            if left_ok && right_ok {
+                return true;
+            }
+            from = end;
+        }
+        false
+    };
+    let has_sub = |names: &[&str]| names.iter().any(|name| lower.contains(name));
     let mut kinds = Vec::new();
-    if has(&[
+    if [
         "github",
         "gitlab",
         "codeberg",
         "repo",
         "repository",
         "source",
-    ]) {
+    ]
+    .into_iter()
+    .any(has_ascii)
+        || has_sub(&["リポジトリ", "ソースコード", "깃허브", "저장소"])
+    {
         kinds.push(Kind::Repository);
     }
-    if has(&["arxiv", "paper", "論文"]) {
+    if ["arxiv", "paper"].into_iter().any(has_ascii) || has_sub(&["論文", "논문"]) {
         kinds.push(Kind::Paper);
     }
     kinds.push(Kind::Site);
@@ -254,7 +275,7 @@ fn sparql_for_targets(targets: &[Target], kinds: &[Kind]) -> String {
         ),
     };
     format!(
-        "SELECT ?article ?kind ?value WHERE {{ {selector} {} }} LIMIT 60",
+        "SELECT ?article ?kind ?value WHERE {{ {selector} {} }} ORDER BY ?article ?kind ?value LIMIT 60",
         branches.join(" UNION ")
     )
 }
@@ -617,6 +638,7 @@ mod tests {
         assert!(query.contains("<https://ja.wikipedia.org/wiki/%E6%B0%97%E8%B1%A1%E5%BA%81>"));
         assert!(query.contains("<http://www.wikidata.org/entity/Q12345>"));
         assert!(query.contains("BIND(?item AS ?article)"));
+        assert!(query.contains("ORDER BY ?article ?kind ?value LIMIT 60"));
         let json = serde_json::json!({"results": {"bindings": [
             {
                 "article": {"value": "https://www.wikidata.org/entity/Q12345"},
@@ -629,5 +651,23 @@ mod tests {
             found,
             vec![(1, Kind::Site, "https://example.co.jp/".into())]
         );
+    }
+
+    #[test]
+    fn kinds_for_matches_cjk_and_compound_repository_terms() {
+        assert_eq!(
+            kinds_for("tokioのgithub"),
+            vec![Kind::Repository, Kind::Site]
+        );
+        assert_eq!(
+            kinds_for("Rustソースコード"),
+            vec![Kind::Repository, Kind::Site]
+        );
+        assert_eq!(
+            kinds_for("러스트 저장소"),
+            vec![Kind::Repository, Kind::Site]
+        );
+        assert_eq!(kinds_for("Transformer論文"), vec![Kind::Paper, Kind::Site]);
+        assert_eq!(kinds_for("rust official site"), vec![Kind::Site]);
     }
 }

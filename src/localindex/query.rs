@@ -209,12 +209,19 @@ impl Terms {
         match script {
             Script::Hiragana if JA_PARTICLES.contains(&text) => self.end_piece(),
             Script::Hiragana if !self.piece.is_empty() => {
+                // Re-check stripped stems so chained particles like については do not glue onto nouns.
                 let stem = JA_ENDINGS
                     .iter()
                     .find_map(|ending| text.strip_suffix(ending));
-                self.piece.push_str(stem.unwrap_or(text));
-                if stem.is_some() {
-                    self.end_piece();
+                if let Some(stem) = stem {
+                    if stem.is_empty() || JA_PARTICLES.contains(&stem) {
+                        self.end_piece();
+                    } else {
+                        self.piece.push_str(stem);
+                        self.end_piece();
+                    }
+                } else {
+                    self.piece.push_str(text);
                 }
             }
             Script::Hangul if KO_PARTICLES.contains(&text) || CJK_STOP_TERMS.contains(&text) => {
@@ -287,6 +294,7 @@ mod tests {
         for (query, expected) in [
             ("Rustの所有権", &["rust", "所有権"][..]),
             ("所有権と借用の違いは何ですか", &["所有権", "借用", "違い"]),
+            ("資料については確認する", &["資料", "確認"]),
             ("Rustの使い方を教えてください", &["rust", "使い方"]),
             ("読み込みを高速化する", &["読み込み", "高速化"]),
             ("ひらがな", &["ひらがな"]),

@@ -1,6 +1,6 @@
 //! Build a local search index of Wikipedia from the official dump.
 //!
-//! The dump is streamed: `curl` downloads one part, `bzip2` unpacks it, and the
+//! The dump is streamed: HTTP downloads one part, `bzip2` unpacks it, and the
 //! pages are indexed as they pass by. Nothing but the index is written to disk.
 //! Wikimedia publishes the dumps for exactly this kind of reuse; the text is
 //! CC BY-SA, so keep the attribution when showing results.
@@ -11,7 +11,7 @@
 //!     --parallel 3
 //! ```
 //!
-//! Needs `curl` and `bzip2` on the PATH. A run can be stopped and started
+//! Needs `bzip2` on the PATH. A run can be stopped and started
 //! again: finished parts are listed in `<index>/parts-done.txt` and skipped.
 
 use std::collections::VecDeque;
@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use rustxng::localindex::{LocalIndex, Page};
 use rustxng::wikitext;
@@ -86,26 +86,23 @@ fn user_agent() -> String {
 const LISTING_MAX_BYTES: u64 = 8 * 1024 * 1024;
 const STDERR_MAX_BYTES: u64 = 8 * 1024;
 
-fn curl_command(url: &str, max_seconds: &str) -> Command {
-    let mut curl = Command::new("curl");
-    curl.args([
-        "-q",
-        "-sS",
-        "--fail",
-        "--connect-timeout",
-        "10",
-        "--max-time",
-        max_seconds,
-        "--speed-limit",
-        "1",
-        "--speed-time",
-        "30",
-        "-A",
-        &user_agent(),
-        "--",
-        url,
-    ]);
-    curl
+/// One HTTP GET of `url` with the dump mirrors' connect and total deadlines.
+fn fetch(url: &str, max_seconds: u64) -> Result<reqwest::blocking::Response, String> {
+    let client = reqwest::blocking::Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(max_seconds))
+        .user_agent(user_agent())
+        .build()
+        .map_err(|error| format!("download client: {error}"))?;
+    let response = client
+        .get(url)
+        .send()
+        .map_err(|error| format!("{url}: {error}"))?;
+    let status = response.status();
+    if !status.is_success() {
+        return Err(format!("{url}: HTTP {status}"));
+    }
+    Ok(response)
 }
 
 struct DumpChild {
@@ -160,23 +157,15 @@ impl Drop for DumpChild {
 
 /// The multistream part files listed on a dump page, in listing order.
 fn list_parts(base_url: &str) -> Result<Vec<String>, String> {
-    let mut curl = DumpChild::spawn(&mut curl_command(base_url, "60"))
-        .map_err(|error| format!("curl: {error}"))?;
-    let stdout = curl.child.stdout.take().ok_or("curl produced no output")?;
+    let response = fetch(base_url, 60)?;
     let mut listing = Vec::new();
-    stdout
+    response
         .take(LISTING_MAX_BYTES + 1)
         .read_to_end(&mut listing)
         .map_err(|error| format!("listing {base_url}: {error}"))?;
     if listing.len() as u64 > LISTING_MAX_BYTES {
         return Err(format!(
             "listing {base_url} exceeds the download size limit"
-        ));
-    }
-    let (status, diagnostic) = curl.wait().map_err(|error| format!("curl: {error}"))?;
-    if !status.success() {
-        return Err(format!(
-            "listing {base_url} failed ({status}): {diagnostic}"
         ));
     }
     let page = String::from_utf8_lossy(&listing);
@@ -421,12 +410,19 @@ fn index_part(
     indexed: &AtomicU64,
 ) -> Result<u64, String> {
     let url = format!("{}{}", options.base_url, name);
-    let mut curl = DumpChild::spawn(&mut curl_command(&url, "7200"))
-        .map_err(|error| format!("curl: {error}"))?;
-    let curl_out = curl.child.stdout.take().ok_or("curl produced no output")?;
-    let mut bzip = DumpChild::spawn(Command::new("bzip2").arg("-dc").stdin(curl_out))
+    let response = fetch(&url, 7200)?;
+    let mut bzip = DumpChild::spawn(Command::new("bzip2").arg("-dc"))
         .map_err(|error| format!("bzip2: {error}"))?;
     let unpacked = bzip.child.stdout.take().ok_or("bzip2 produced no output")?;
+    // The response body feeds bzip2 on a worker thread; the scanner drains
+    // bzip2's stdout so neither pipe fills up and blocks the other.
+    let mut bzip_stdin = bzip.child.stdin.take().ok_or("bzip2 has no stdin")?;
+    let writer = std::thread::spawn(move || {
+        let mut response = response;
+        let result = io::copy(&mut response, &mut bzip_stdin);
+        drop(bzip_stdin);
+        result
+    });
     let mut scanner = Scanner {
         wiki: options.wiki.clone(),
         max_chars: options.max_chars,
@@ -436,24 +432,24 @@ fn index_part(
     let mut articles = Vec::new();
     let mut batch_bytes = 0usize;
     let mut count = 0_u64;
-    scanner
-        .run(BufReader::with_capacity(1 << 20, unpacked), |article| {
-            batch_bytes = batch_bytes.saturating_add(article_footprint(&article));
-            articles.push(article);
-            if batch_is_full(articles.len(), batch_bytes) {
-                batch_bytes = 0;
-                count += flush_articles(index, &options.wiki, &mut articles, indexed)
-                    .map_err(std::io::Error::other)?;
-            }
-            Ok(())
-        })
-        .map_err(|error| format!("{name}: read: {error}"))?;
+    let scan_result = scanner.run(BufReader::with_capacity(1 << 20, unpacked), |article| {
+        batch_bytes = batch_bytes.saturating_add(article_footprint(&article));
+        articles.push(article);
+        if batch_is_full(articles.len(), batch_bytes) {
+            batch_bytes = 0;
+            count += flush_articles(index, &options.wiki, &mut articles, indexed)
+                .map_err(std::io::Error::other)?;
+        }
+        Ok(())
+    });
     let (bzip_status, bzip_error) = bzip.wait().map_err(|error| format!("bzip2: {error}"))?;
-    let (curl_status, curl_error) = curl.wait().map_err(|error| format!("curl: {error}"))?;
-    if !curl_status.success() || !bzip_status.success() {
-        return Err(format!(
-            "{name}: download or unpack failed (curl {curl_status}: {curl_error}; bzip2 {bzip_status}: {bzip_error})"
-        ));
+    let copy_result = writer
+        .join()
+        .map_err(|_| format!("{name}: download thread panicked"))?;
+    scan_result.map_err(|error| format!("{name}: read: {error}"))?;
+    copy_result.map_err(|error| format!("{name}: download failed: {error}"))?;
+    if !bzip_status.success() {
+        return Err(format!("{name}: download or unpack failed: {bzip_error}"));
     }
     if scanner.seen_pages == 0 {
         return Err(format!("{name}: no pages found in the stream"));
@@ -649,21 +645,6 @@ mod tests {
     use super::*;
 
     const DUMP: &str = "<mediawiki>\n  <page>\n    <title>Ada Lovelace</title>\n    <ns>0</ns>\n    <id>1</id>\n    <revision>\n      <text bytes=\"2000\" xml:space=\"preserve\">'''Ada Lovelace''' was an English mathematician and writer, chiefly known for her work on the Analytical Engine.&lt;ref&gt;x&lt;/ref&gt;\n== Life ==\nShe was born in London in 1815 and worked with Charles Babbage on early computing machines.</text>\n    </revision>\n  </page>\n  <page>\n    <title>Ada (redirect)</title>\n    <ns>0</ns>\n    <redirect title=\"Ada Lovelace\" />\n    <revision>\n      <text bytes=\"2000\" xml:space=\"preserve\">#REDIRECT [[Ada Lovelace]]</text>\n    </revision>\n  </page>\n  <page>\n    <title>Talk:Ada Lovelace</title>\n    <ns>1</ns>\n    <revision>\n      <text bytes=\"2000\" xml:space=\"preserve\">A discussion page with enough words to be long enough for the filter, definitely.</text>\n    </revision>\n  </page>\n  <page>\n    <title>Stub</title>\n    <ns>0</ns>\n    <revision>\n      <text bytes=\"300\" xml:space=\"preserve\">Tiny.</text>\n    </revision>\n  </page>\n</mediawiki>\n";
-
-    #[test]
-    fn curl_sets_connect_stall_and_overall_deadlines() {
-        for seconds in ["60", "7200"] {
-            let command = curl_command("https://example.test", seconds);
-            let args: Vec<_> = command.get_args().collect();
-            assert!(
-                args.windows(2)
-                    .any(|pair| pair == ["--connect-timeout", "10"])
-            );
-            assert!(args.windows(2).any(|pair| pair == ["--max-time", seconds]));
-            assert!(args.windows(2).any(|pair| pair == ["--speed-limit", "1"]));
-            assert!(args.windows(2).any(|pair| pair == ["--speed-time", "30"]));
-        }
-    }
 
     #[cfg(unix)]
     #[test]

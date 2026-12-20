@@ -51,6 +51,15 @@ pub fn query_terms(text: &str) -> Vec<String> {
     }
     terms.sort();
     terms.dedup();
+    // Preserve lone CJK queries (e.g. "鉄", "雪") so they do not score zero relevance.
+    if terms.is_empty() {
+        for ch in lower.chars() {
+            if !ch.is_ascii() && ch.is_alphanumeric() {
+                terms.push(ch.to_string());
+                break;
+            }
+        }
+    }
     terms
 }
 
@@ -242,12 +251,10 @@ impl<'a> RankingSignals<'a> {
 
 /// Title and snippet coverage plus at most 0.2 for focus terms and 0.15
 /// each for equivalent concepts and balanced coverage of subquestions.
-fn text_match(title: &str, content: &str, terms: &[String], signals: &RankingSignals) -> f64 {
-    let title = title.to_lowercase();
-    let snippet: String = content.chars().take(600).collect::<String>().to_lowercase();
+fn text_match(title: &str, snippet: &str, terms: &[String], signals: &RankingSignals) -> f64 {
     let coverage = |term: &str| {
-        let heading = if matches_term(&title, term) { 0.7 } else { 0.0 };
-        let body = if matches_term(&snippet, term) {
+        let heading = if matches_term(title, term) { 0.7 } else { 0.0 };
+        let body = if matches_term(snippet, term) {
             0.3
         } else {
             0.0
@@ -260,8 +267,8 @@ fn text_match(title: &str, content: &str, terms: &[String], signals: &RankingSig
     // covered question so repeated evidence for one cannot cover another.
     let hints = &signals.hints;
     let evidence = |term: &str| {
-        0.7 * f64::from(contains_concept(&title, term))
-            + 0.3 * f64::from(contains_concept(&snippet, term))
+        0.7 * f64::from(contains_concept(title, term))
+            + 0.3 * f64::from(contains_concept(snippet, term))
     };
     // A focus match on "AI" in "email" would outweigh a real synonym.
     let bonus = signals
@@ -355,16 +362,9 @@ fn stuffed(text: &str) -> bool {
     false
 }
 
-fn spam_penalty(result: &SearchResult) -> f64 {
-    let title = result.title.to_lowercase();
-    let snippet = result
-        .content
-        .chars()
-        .take(600)
-        .collect::<String>()
-        .to_lowercase();
-    let content = stuffed(&title) || stuffed(&snippet);
-    let domain = host_of(&result.url).is_some_and(|host| {
+fn spam_penalty(title: &str, snippet: &str, url: &str) -> f64 {
+    let content = stuffed(title) || stuffed(snippet);
+    let domain = host_of(url).is_some_and(|host| {
         host.split('.')
             .any(|label| !label.starts_with("xn--") && stuffed(label))
     });
@@ -456,11 +456,18 @@ pub(super) fn score_candidate(
             consensus_weight * consensus(result.engines.len()) * normalized_rrf(&result.positions);
     }
     if text_weight > 0.0 {
-        score.text_match = text_weight * text_match(&result.title, &result.content, terms, signals);
+        let title_lower = result.title.to_lowercase();
+        let snippet_lower: String = result
+            .content
+            .chars()
+            .take(600)
+            .collect::<String>()
+            .to_lowercase();
+        score.text_match = text_weight * text_match(&title_lower, &snippet_lower, terms, signals);
         let recency_weight = if signals.recent { 1.0 } else { 0.5 };
         score.freshness =
             recency_weight * score.text_match * freshness(result.published_date.as_deref(), now);
-        score.spam_penalty = text_weight * spam_penalty(result);
+        score.spam_penalty = text_weight * spam_penalty(&title_lower, &snippet_lower, &result.url);
     }
     if authority_weight > 0.0 {
         score.authority = authority_weight * (authority(query, &result.url) - 0.5);
@@ -784,6 +791,7 @@ pub(crate) fn wikipedia_language_penalty(query: &str, url: &str) -> f64 {
     let matches = match query_language(query) {
         "ja" => matches!(subdomain, "ja"),
         "ko" => matches!(subdomain, "ko"),
+        "zh" => matches!(subdomain, "zh"),
         _ => matches!(subdomain, "en" | "simple"),
     };
     if matches { 0.0 } else { -0.45 }
@@ -1224,19 +1232,29 @@ mod tests {
 
     #[test]
     fn stuffing_is_bounded_and_requires_repeated_whole_words() {
+        let penalty = |hit: &SearchResult| {
+            let title = hit.title.to_lowercase();
+            let snippet = hit
+                .content
+                .chars()
+                .take(600)
+                .collect::<String>()
+                .to_lowercase();
+            spam_penalty(&title, &snippet, &hit.url)
+        };
         let mut hit = SearchResult::new(
             "https://a.test/free-free-free-free",
             "free free free software",
         );
-        assert_eq!(spam_penalty(&hit), 0.0);
+        assert_eq!(penalty(&hit), 0.0);
         hit.title = "Free! FREE-free free".into();
-        assert_eq!(spam_penalty(&hit), 1.0);
+        assert_eq!(penalty(&hit), 1.0);
         hit.url = "https://free-free-free-free.test/".into();
-        assert_eq!(spam_penalty(&hit), 1.5);
+        assert_eq!(penalty(&hit), 1.5);
         hit.title.clear();
-        assert_eq!(spam_penalty(&hit), 0.5);
+        assert_eq!(penalty(&hit), 0.5);
         hit.content = "無料版 ".repeat(10);
-        assert_eq!(spam_penalty(&hit), 1.5);
+        assert_eq!(penalty(&hit), 1.5);
     }
 
     #[test]
@@ -1702,7 +1720,11 @@ mod tests {
     fn alias_credit_is_capped_per_concept_and_obeys_snippet_limit() {
         let query = QueryUnderstanding::analyze("ai");
         let signals = RankingSignals::new(Some(&query));
-        let score = |title, body| text_match(title, body, &[], &signals);
+        let score = |title: &str, body: &str| {
+            let title_lower = title.to_lowercase();
+            let snippet_lower: String = body.chars().take(600).collect::<String>().to_lowercase();
+            text_match(&title_lower, &snippet_lower, &[], &signals)
+        };
         assert_eq!(score("Email", "html"), 0.0);
         assert_eq!(score("人工知能", ""), score("人工知能 인공지능", ""));
         assert_eq!(score("", "Artificial intelligence"), 0.15 * 0.3);
@@ -1714,7 +1736,7 @@ mod tests {
         let terms = query_terms("async runtime tutorial");
         let signals = RankingSignals::default();
         let titled = text_match(
-            "Async runtime tutorial",
+            "async runtime tutorial",
             "how to use the runtime",
             &terms,
             &signals,
@@ -1974,5 +1996,26 @@ mod tests {
         let rfc = relevance("https://example.com/rfc9110", "x", "x", &["rfc9110".into()]);
         let no_rfc = relevance("https://example.com/other", "x", "x", &["rfc9110".into()]);
         assert!(rfc > no_rfc + 0.2);
+    }
+
+    #[test]
+    fn single_cjk_query_and_simplified_chinese_wikipedia_are_scored() {
+        assert_eq!(query_terms("鉄"), vec!["鉄".to_string()]);
+        assert!(
+            relevance(
+                "https://ja.wikipedia.org/wiki/鉄",
+                "鉄 - Wikipedia",
+                "鉄は元素",
+                &query_terms("鉄"),
+            ) > 0.0
+        );
+        assert_eq!(
+            wikipedia_language_penalty("什么是向量检索", "https://zh.wikipedia.org/wiki/向量"),
+            0.0
+        );
+        assert!(
+            wikipedia_language_penalty("什么是向量检索", "https://en.wikipedia.org/wiki/Vector")
+                < 0.0
+        );
     }
 }
