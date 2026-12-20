@@ -78,6 +78,12 @@ pub(crate) fn relevance(url: &str, title: &str, content: &str, terms: &[String])
         .filter(|term| body.contains(term.as_str()))
         .count();
     let body_coverage = body_hits as f64 / terms.len() as f64;
+    // Do not award depth credit to pages matching zero query terms.
+    let depth_bonus = if heading_hits == 0 && body_hits == 0 {
+        0.0
+    } else {
+        depth_bonus
+    };
     // An identifier in the query (rfc 9110, oauth 6749, python 3.12) is the most
     // discriminating token there is: when the URL carries it, the page really is
     // the one being asked for.
@@ -90,13 +96,66 @@ pub(crate) fn relevance(url: &str, title: &str, content: &str, terms: &[String])
     } else {
         0.0
     };
-    (0.62 * heading_coverage + 0.30 * body_coverage + depth_bonus + id_bonus).min(1.0)
+    let raw = (0.62 * heading_coverage + 0.30 * body_coverage + depth_bonus + id_bonus).min(1.0);
+    // In mixed-script queries (e.g. CJK boilerplate + Latin product name), a page
+    // matching zero Latin terms is almost always a generic stop-word hit.
+    let ascii_terms: Vec<&String> = terms.iter().filter(|t| t.is_ascii()).collect();
+    let has_non_ascii = terms.len() > ascii_terms.len();
+    let mixed_script_miss = has_non_ascii
+        && !ascii_terms.is_empty()
+        && ascii_terms
+            .iter()
+            .all(|t| !heading.contains(t.as_str()) && !body.contains(t.as_str()));
+    if mixed_script_miss { raw * 0.15 } else { raw }
 }
 
 /// Relevance of one result to the query terms, for callers outside this
 /// module (the site-scoped second pass picks a site's best page with this).
 pub fn relevance_score(result: &SearchResult, terms: &[String]) -> f64 {
     relevance(&result.url, &result.title, &result.content, terms)
+}
+
+/// Drop MDN-only results whose URL, title, and snippet match no content terms
+/// (or no ASCII terms in a mixed-script query).
+pub(super) fn is_unmatched_mdn_result(result: &SearchResult, terms: &[String]) -> bool {
+    if result.engines.len() != 1 || !result.engines[0].eq_ignore_ascii_case("mdn") {
+        return false;
+    }
+    let content_terms: Vec<&str> = terms
+        .iter()
+        .map(String::as_str)
+        .filter(|term| *term != "mdn")
+        .collect();
+    if content_terms.is_empty() {
+        return false;
+    }
+    let decoded_url = percent_encoding::percent_decode_str(&result.url)
+        .decode_utf8_lossy()
+        .to_lowercase();
+    let heading = format!("{decoded_url} {}", result.title.to_lowercase());
+    let body: String = result
+        .content
+        .chars()
+        .take(600)
+        .collect::<String>()
+        .to_lowercase();
+    let matches_any = content_terms
+        .iter()
+        .any(|term| heading.contains(term) || body.contains(term));
+    if !matches_any {
+        return true;
+    }
+    let ascii_terms: Vec<&str> = content_terms
+        .iter()
+        .copied()
+        .filter(|term| term.is_ascii())
+        .collect();
+    let has_non_ascii = content_terms.len() > ascii_terms.len();
+    has_non_ascii
+        && !ascii_terms.is_empty()
+        && ascii_terms
+            .iter()
+            .all(|term| !heading.contains(term) && !body.contains(term))
 }
 
 /// Prepared once per result set. Explicit years do not imply a preference
@@ -528,6 +587,75 @@ const AUTHORITIES: &[Authority] = &[
         canonical: &["cloud.google.com"],
     },
     Authority {
+        names: &["azure"],
+        canonical: &["learn.microsoft.com", "azure.microsoft.com"],
+    },
+    Authority {
+        names: &["openai"],
+        canonical: &["openai.com", "platform.openai.com"],
+    },
+    Authority {
+        names: &["anthropic", "claude"],
+        canonical: &[
+            "anthropic.com",
+            "claude.com",
+            "docs.anthropic.com",
+            "docs.claude.com",
+        ],
+    },
+    Authority {
+        names: &["cloudflare"],
+        canonical: &["cloudflare.com", "developers.cloudflare.com"],
+    },
+    // Require doc-specific phrases so repository queries keep github.com neutral.
+    Authority {
+        names: &[
+            "github actions",
+            "github docs",
+            "github workflow",
+            "github pages",
+            "github packages",
+            "github copilot",
+        ],
+        canonical: &["docs.github.com"],
+    },
+    Authority {
+        names: &["gitlab"],
+        canonical: &["docs.gitlab.com", "gitlab.com"],
+    },
+    Authority {
+        names: &["stripe"],
+        canonical: &["stripe.com", "docs.stripe.com"],
+    },
+    Authority {
+        names: &["vercel"],
+        canonical: &["vercel.com"],
+    },
+    Authority {
+        names: &["supabase"],
+        canonical: &["supabase.com"],
+    },
+    Authority {
+        names: &["netlify"],
+        canonical: &["netlify.com", "docs.netlify.com"],
+    },
+    Authority {
+        names: &["datadog"],
+        canonical: &["datadoghq.com", "docs.datadoghq.com"],
+    },
+    Authority {
+        names: &["sentry"],
+        canonical: &["sentry.io", "docs.sentry.io"],
+    },
+    Authority {
+        names: &["next.js", "nextjs"],
+        canonical: &["nextjs.org"],
+    },
+    Authority {
+        names: &["deno"],
+        canonical: &["deno.com", "docs.deno.com", "deno.land"],
+    },
+    Authority {
         names: &["cppreference"],
         canonical: &["en.cppreference.com", "cppreference.com"],
     },
@@ -601,8 +729,9 @@ pub(crate) fn wikipedia_language_penalty(query: &str, url: &str) -> f64 {
 
 /// Language codes that documentation sites put in their URLs.
 const PAGE_LANGUAGES: &[&str] = &[
-    "ar", "cs", "de", "en", "es", "fa", "fr", "he", "hu", "id", "it", "ja", "ko", "nl", "pl", "pt",
-    "ru", "sv", "th", "tr", "uk", "vi", "zh",
+    "ar", "bg", "bn", "ca", "cs", "da", "de", "el", "en", "es", "et", "fa", "fi", "fr", "he", "hi",
+    "hr", "hu", "id", "it", "ja", "ko", "lt", "lv", "ms", "nb", "nl", "no", "pl", "pt", "ro", "ru",
+    "sk", "sl", "sr", "sv", "ta", "th", "tr", "uk", "ur", "vi", "zh",
 ];
 
 /// The language a URL marks its page as being in, if any: a leading path
@@ -627,6 +756,10 @@ pub fn page_language(url: &str) -> Option<&'static str> {
         {
             return None;
         }
+        // GitHub and similar doc sites use /cn/ for Simplified Chinese.
+        if language == "cn" {
+            return Some("zh");
+        }
         PAGE_LANGUAGES
             .iter()
             .find(|known| **known == language)
@@ -646,8 +779,10 @@ pub fn page_language(url: &str) -> Option<&'static str> {
     }
     let labels: Vec<&str> = host.split('.').collect();
     if labels.len() >= 3 {
-        // "id." and "it." are more often services than languages.
-        if let Some(found) = code(labels[0]).filter(|code| !matches!(*code, "id" | "it")) {
+        // Skip short ambiguous subdomains that commonly identify services rather than locales.
+        if let Some(found) =
+            code(labels[0]).filter(|code| !matches!(*code, "hi" | "id" | "it" | "no"))
+        {
             return Some(found);
         }
     }
@@ -1278,6 +1413,15 @@ mod tests {
         assert_eq!(page_language("https://docs.python.org/3/library/"), None);
         assert_eq!(page_language("https://example.org/de-facto-standard"), None);
         assert_eq!(page_language("https://id.atlassian.com/login"), None);
+        assert_eq!(page_language("https://no.example.com/status"), None);
+        assert_eq!(
+            page_language("https://fastapi.tiangolo.com/hi/"),
+            Some("hi")
+        );
+        assert_eq!(
+            page_language("https://docs.github.com/cn/enterprise-server@3.2/actions"),
+            Some("zh")
+        );
         assert_eq!(page_language("https://ja.wikipedia.org/wiki/X"), None);
     }
 
@@ -1570,5 +1714,112 @@ mod tests {
         assert_eq!(authority("some random topic", "https://example.com/"), 0.5);
         // a mirror of an unnamed site is still demoted
         assert_eq!(authority("some docs", "https://docker-docs.uclv.cu/x"), 0.2);
+        // pricing/doc vendors lift official hosts while keeping bare github repo queries neutral
+        assert!(authority("openai api pricing", "https://openai.com/api/pricing") > 0.8);
+        assert!(authority("openai api pricing", "https://vercel.com/ai-gateway") < 0.5);
+        assert!(authority("anthropic claude api pricing", "https://anthropic.com/api") > 0.8);
+        assert!(authority("cloudflare workers 料金", "https://www.cloudflare.com/") > 0.8);
+        assert_eq!(
+            authority(
+                "github actions workflow syntax",
+                "https://docs.github.com/actions/reference/workflow-syntax"
+            ),
+            1.0
+        );
+        assert_eq!(
+            authority("some repo github", "https://github.com/example/repo"),
+            0.5
+        );
+    }
+
+    #[test]
+    fn relevance_suppresses_zero_hits_and_mixed_script_boilerplate() {
+        let ja_terms = query_terms("Cloudflare Workers 料金 プラン");
+        assert_eq!(
+            relevance(
+                "https://example.org/deep/unrelated/page",
+                "Unrelated",
+                "nothing matches",
+                &ja_terms
+            ),
+            0.0
+        );
+        let boilerplate = relevance(
+            "https://developer.mozilla.org/ja/docs/Web/CSS/Layout_cookbook",
+            "CSS レイアウト プラン",
+            "料金とプランの説明",
+            &ja_terms,
+        );
+        let targeted = relevance(
+            "https://www.cloudflare.com/ja-jp/plans/developer-platform/",
+            "Cloudflare Workers プラン",
+            "Cloudflare Workers の料金プラン",
+            &ja_terms,
+        );
+        assert!(boilerplate < 0.2, "got {boilerplate}");
+        assert!(targeted > 0.8, "got {targeted}");
+    }
+
+    #[test]
+    fn unmatched_mdn_filter_drops_noise_and_keeps_relevant_hits() {
+        let make = |engines: &[&str], url: &str, title: &str, content: &str| SearchResult {
+            url: url.to_string(),
+            title: title.to_string(),
+            content: content.to_string(),
+            engines: engines.iter().map(|s| (*s).to_string()).collect(),
+            ..SearchResult::default()
+        };
+        let cf_terms = query_terms("Cloudflare Workers 料金 プラン");
+        let mdn_noise = make(
+            &["mdn"],
+            "https://developer.mozilla.org/ja/docs/Web/CSS/Layout_cookbook",
+            "CSS レイアウト料理帳",
+            "プランと料金の例",
+        );
+        assert!(is_unmatched_mdn_result(&mdn_noise, &cf_terms));
+
+        let mdn_zero = make(
+            &["mdn"],
+            "https://developer.mozilla.org/ja/docs/Learn/Express",
+            "Express チュートリアル",
+            "本番環境への展開",
+        );
+        assert!(is_unmatched_mdn_result(&mdn_zero, &cf_terms));
+
+        // Multi-engine consensus and non-MDN results are never dropped.
+        let consensus = make(
+            &["mdn", "mwmbl"],
+            "https://developer.mozilla.org/ja/docs/Web/CSS/Layout_cookbook",
+            "CSS レイアウト料理帳",
+            "プランと料金の例",
+        );
+        assert!(!is_unmatched_mdn_result(&consensus, &cf_terms));
+        let other = make(
+            &["wikipedia"],
+            "https://ja.wikipedia.org/wiki/Docker",
+            "Docker",
+            "コンテナ技術",
+        );
+        assert!(!is_unmatched_mdn_result(&other, &cf_terms));
+
+        // Matching ASCII terms and site-selector-only queries stay intact.
+        let fetch_terms = query_terms("fetch API 使い方");
+        let mdn_hit = make(
+            &["mdn"],
+            "https://developer.mozilla.org/ja/docs/Web/API/Fetch_API",
+            "Fetch API",
+            "リソースを取得する API",
+        );
+        assert!(!is_unmatched_mdn_result(&mdn_hit, &fetch_terms));
+
+        let selector_only = query_terms("mdn 配列");
+        let mdn_array = make(
+            &["mdn"],
+            "https://developer.mozilla.org/ja/docs/Web/JavaScript/Reference/Global_Objects/Array",
+            "Array",
+            "配列オブジェクト",
+        );
+        assert!(!is_unmatched_mdn_result(&mdn_array, &selector_only));
+        assert!(!is_unmatched_mdn_result(&mdn_noise, &[]));
     }
 }

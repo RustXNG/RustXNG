@@ -652,6 +652,9 @@ impl ResultContainer {
             explain(result, breakdown);
         }
 
+        self.main
+            .retain(|result| !rank::is_unmatched_mdn_result(result, query_terms));
+
         // --- near-duplicate consolidation ---
         // The URL key absorbs AMP, mobile and print copies, but the same
         // article published under two paths of one host (a re-published

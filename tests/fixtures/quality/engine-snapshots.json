@@ -26,7 +26,7 @@
   "note": "Measured with the pre-change configuration: the shipped relevance and authority terms, URL-only deduplication, and the two new ranking terms at 0. Update together with the test.",
   "hit@1": 48,
   "hit@5": 58,
-  "mrr@10": 0.5749520320948894
+  "mrr@10": 0.5752136752136754
  },
  "queries": [
   {
