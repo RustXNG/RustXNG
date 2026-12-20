@@ -293,7 +293,13 @@ async fn resource(
         .apply(client.request(method, url.clone()))
         .send()
         .await
-        .map_err(|error| format!("rendering resource could not be fetched: {error}"))?;
+        .map_err(|error| {
+            if let Some(source) = std::error::Error::source(&error) {
+                format!("rendering resource could not be fetched: {error}: {source}")
+            } else {
+                format!("rendering resource could not be fetched: {error}")
+            }
+        })?;
     let status = response.status().as_u16();
     let headers = response
         .headers()
@@ -417,10 +423,12 @@ mod tests {
         assert_eq!(status, 200);
         assert_eq!(body.as_slice(), b"redirected text".as_slice());
         let private = format!("http://example.test:{}/private-jump", address.port());
+        let error = resource(&client, &private, "GET", 1024, &language)
+            .await
+            .unwrap_err();
         assert!(
-            resource(&client, &private, "GET", 1024, &language)
-                .await
-                .is_err()
+            error.contains("redirect to a non-public address"),
+            "{error}"
         );
         server.abort();
     }
