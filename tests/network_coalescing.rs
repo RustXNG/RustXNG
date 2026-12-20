@@ -137,15 +137,19 @@ async fn a_cancelled_leader_releases_the_request_for_a_waiter() {
     let count = calls.clone();
     let arrived = Arc::new(tokio::sync::Notify::new());
     let arrival = arrived.clone();
+    let release = Arc::new(tokio::sync::Notify::new());
+    let release_first = release.clone();
     let (url, server) = serve(Router::new().route(
         "/",
         get(move || {
             let count = count.clone();
             let arrival = arrival.clone();
+            let release_first = release_first.clone();
             async move {
-                arrival.notify_one();
-                count.fetch_add(1, Ordering::Relaxed);
-                tokio::time::sleep(Duration::from_millis(100)).await;
+                if count.fetch_add(1, Ordering::Relaxed) == 0 {
+                    arrival.notify_one();
+                    release_first.notified().await;
+                }
                 "result"
             }
         }),
@@ -164,7 +168,7 @@ async fn a_cancelled_leader_releases_the_request_for_a_waiter() {
     let mut waiter = std::pin::pin!(fetch());
     {
         let leader = std::pin::pin!(fetch());
-        // Cancel on upstream arrival: a short timeout can expire before the request is sent.
+        // Hold the first response open until the leader is dropped to avoid timing races.
         tokio::select! {
             biased;
             _ = leader => panic!("leader finished before cancellation"),
@@ -173,6 +177,7 @@ async fn a_cancelled_leader_releases_the_request_for_a_waiter() {
         }
     }
     assert_eq!(waiter.await.unwrap().text(), "result");
+    release.notify_one();
     assert_eq!(calls.load(Ordering::Relaxed), 2);
     server.abort();
 }
