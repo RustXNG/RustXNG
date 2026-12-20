@@ -11,7 +11,7 @@ RUN cargo build --release --locked
 # Runtime stage
 FROM debian:bookworm-slim
 RUN apt-get update \
-    && apt-get install --no-install-recommends -y ca-certificates curl bzip2 poppler-utils poppler-data \
+    && apt-get install --no-install-recommends -y ca-certificates poppler-utils poppler-data \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --system --uid 10001 --create-home searxng
 WORKDIR /app

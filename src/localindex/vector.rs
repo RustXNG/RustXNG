@@ -477,8 +477,27 @@ fn normalized(vector: &[f32]) -> Option<Vec<f32>> {
     })
 }
 
-/// Dot product in independent lanes, which the compiler can vectorize.
+/// Dot product using runtime-dispatched SIMD with an 8-lane scalar fallback.
 fn dot(left: &[f32], right: &[f32]) -> f32 {
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    {
+        if is_x86_feature_detected!("avx2") {
+            // SAFETY: runtime check confirms AVX2 support; slices are read only within min len.
+            return unsafe { dot_avx2(left, right) };
+        }
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        if std::arch::is_aarch64_feature_detected!("neon") {
+            // SAFETY: runtime check confirms NEON support; slices are read only within min len.
+            return unsafe { dot_neon(left, right) };
+        }
+    }
+    dot_scalar(left, right)
+}
+
+/// Scalar 8-lane dot product preserving lane accumulation order.
+fn dot_scalar(left: &[f32], right: &[f32]) -> f32 {
     const LANES: usize = 8;
     let mut sums = [0.0_f32; LANES];
     let (left, left_tail) = left.as_chunks::<LANES>();
@@ -492,6 +511,73 @@ fn dot(left: &[f32], right: &[f32]) -> f32 {
     sums.iter().sum::<f32>() + tail
 }
 
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[target_feature(enable = "avx2")]
+unsafe fn dot_avx2(left: &[f32], right: &[f32]) -> f32 {
+    #[cfg(target_arch = "x86")]
+    use std::arch::x86::*;
+    #[cfg(target_arch = "x86_64")]
+    use std::arch::x86_64::*;
+
+    const LANES: usize = 8;
+    let len = left.len().min(right.len());
+    let chunks = len / LANES;
+    // SAFETY: AVX2 is guaranteed by target_feature and pointer reads stay within `len`.
+    unsafe {
+        let mut acc = _mm256_setzero_ps();
+        let mut i = 0;
+        for _ in 0..chunks {
+            let a = _mm256_loadu_ps(left.as_ptr().add(i));
+            let b = _mm256_loadu_ps(right.as_ptr().add(i));
+            // Keep mul + add separate so rounding matches dot_scalar bit-for-bit.
+            acc = _mm256_add_ps(acc, _mm256_mul_ps(a, b));
+            i += LANES;
+        }
+        let mut sums = [0.0_f32; LANES];
+        _mm256_storeu_ps(sums.as_mut_ptr(), acc);
+        let tail: f32 = left[i..len]
+            .iter()
+            .zip(&right[i..len])
+            .map(|(a, b)| a * b)
+            .sum();
+        sums.iter().sum::<f32>() + tail
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon")]
+unsafe fn dot_neon(left: &[f32], right: &[f32]) -> f32 {
+    use std::arch::aarch64::*;
+
+    const LANES: usize = 8;
+    let len = left.len().min(right.len());
+    let chunks = len / LANES;
+    // SAFETY: NEON is guaranteed by target_feature and pointer reads stay within `len`.
+    unsafe {
+        let mut acc_lo = vdupq_n_f32(0.0);
+        let mut acc_hi = vdupq_n_f32(0.0);
+        let mut i = 0;
+        for _ in 0..chunks {
+            let a_lo = vld1q_f32(left.as_ptr().add(i));
+            let b_lo = vld1q_f32(right.as_ptr().add(i));
+            let a_hi = vld1q_f32(left.as_ptr().add(i + 4));
+            let b_hi = vld1q_f32(right.as_ptr().add(i + 4));
+            acc_lo = vaddq_f32(acc_lo, vmulq_f32(a_lo, b_lo));
+            acc_hi = vaddq_f32(acc_hi, vmulq_f32(a_hi, b_hi));
+            i += LANES;
+        }
+        let mut sums = [0.0_f32; LANES];
+        vst1q_f32(sums.as_mut_ptr(), acc_lo);
+        vst1q_f32(sums.as_mut_ptr().add(4), acc_hi);
+        let tail: f32 = left[i..len]
+            .iter()
+            .zip(&right[i..len])
+            .map(|(a, b)| a * b)
+            .sum();
+        sums.iter().sum::<f32>() + tail
+    }
+}
+
 /// Vectors loaded from a file with this modification time and size.
 pub(super) struct CachedVectors {
     modified: Option<SystemTime>,
@@ -500,6 +586,11 @@ pub(super) struct CachedVectors {
 }
 
 impl LocalIndex {
+    /// Returns whether a vector sidecar file exists for this index.
+    pub fn has_vectors(&self) -> bool {
+        open_regular(&self.path.join(VECTORS_FILE)).is_ok()
+    }
+
     /// The current vectors, reread only after the file was replaced.
     fn vectors(&self) -> Result<Option<Arc<VectorStore>>, String> {
         let mut cached = self.vectors.lock().map_err(|_| "vector cache poisoned")?;
@@ -705,6 +796,25 @@ mod tests {
         for length in [1, 7, 8, 9, 19] {
             let ones = vec![1.0; length];
             assert_eq!(dot(&ones, &ones), length as f32);
+        }
+    }
+
+    #[test]
+    fn dot_simd_matches_scalar_across_lengths() {
+        for length in [0, 1, 7, 8, 9, 15, 16, 17, 127, 384, 768] {
+            let a: Vec<f32> = (0..length)
+                .map(|i| ((i % 13) as f32 - 6.0) * 0.25)
+                .collect();
+            let b: Vec<f32> = (0..length)
+                .map(|i| ((i % 17) as f32 - 8.0) * 0.125)
+                .collect();
+            let got = dot(&a, &b);
+            let want = dot_scalar(&a, &b);
+            assert_eq!(
+                got.to_bits(),
+                want.to_bits(),
+                "len={length}: {got} != {want}"
+            );
         }
     }
 

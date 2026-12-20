@@ -90,7 +90,7 @@ struct Claim {
     cluster: usize,
     terms: BTreeSet<String>,
     numbers: BTreeMap<String, BTreeSet<String>>,
-    dates: BTreeSet<String>,
+    dates: BTreeMap<String, BTreeSet<String>>,
     polarity: Polarity,
 }
 
@@ -303,15 +303,14 @@ fn pair_conflicts(a: &Claim, b: &Claim, topic_terms: &[String]) -> Vec<EvidenceC
         });
     }
 
-    let (dates_a, dates_b) = (&a.dates, &b.dates);
-    if !dates_a.is_empty() && !dates_b.is_empty() && dates_a != dates_b {
+    if let Some((role, dates_a, dates_b)) = first_date_discrepancy(&a.dates, &b.dates) {
         out.push(EvidenceConflict {
             conflict_kind: ConflictKind::DateDiscrepancy,
             topic_terms: topic_terms.to_vec(),
             claim_a: a.excerpt.clone(),
             claim_b: b.excerpt.clone(),
             summary: format!(
-                "Date discrepancy on [{label}]: {} mentions {dates_a:?}, {} mentions {dates_b:?}",
+                "Date discrepancy ({role}) on [{label}]: {} mentions {dates_a:?}, {} mentions {dates_b:?}",
                 a.excerpt.source_id, b.excerpt.source_id
             ),
         });
@@ -380,12 +379,16 @@ fn numeric_mentions(text: &str) -> BTreeMap<String, BTreeSet<String>> {
 }
 
 /// First unit (alphabetical order) whose value set differs between the two
-/// claims.
+/// claims. The unitless bucket (`""`) is skipped: bare numbers in unrelated
+/// claims ("3 releases" vs "5 pages") are not a discrepancy.
 fn first_numeric_discrepancy<'a>(
     a: &'a BTreeMap<String, BTreeSet<String>>,
     b: &'a BTreeMap<String, BTreeSet<String>>,
 ) -> Option<(&'a str, &'a BTreeSet<String>, &'a BTreeSet<String>)> {
     a.iter().find_map(|(unit, values_a)| {
+        if unit.is_empty() {
+            return None;
+        }
         let values_b = b.get(unit)?;
         (values_a != values_b).then_some((unit.as_str(), values_a, values_b))
     })
@@ -443,14 +446,82 @@ fn normalize_unit(raw: &str) -> String {
     }
 }
 
-/// Explicit years and ISO dates in a claim.
-fn date_tokens(text: &str) -> BTreeSet<String> {
-    date_regex()
-        .find_iter(text)
-        .map(|m| m.as_str().to_string())
-        .chain(year_mentions(text).map(|m| m.as_str().to_string()))
-        .collect()
+/// Explicit years and ISO dates in a claim, grouped by lifecycle role
+/// (`released`, `updated`, ...). Dates with no known role word before them
+/// land in the `""` bucket, which is never compared.
+fn date_tokens(text: &str) -> BTreeMap<String, BTreeSet<String>> {
+    fn push(out: &mut BTreeMap<String, BTreeSet<String>>, text: &str, m: regex::Match<'_>) {
+        let role = date_role(&text[..m.start()]);
+        out.entry(role).or_default().insert(m.as_str().to_string());
+    }
+    let mut out = BTreeMap::new();
+    for m in date_regex().find_iter(text) {
+        push(&mut out, text, m);
+    }
+    for m in year_mentions(text) {
+        push(&mut out, text, m);
+    }
+    out
 }
+
+/// First role (alphabetical order) whose date set differs between the two
+/// claims. Only roles named by both claims are compared, so a benign
+/// lifecycle pair ("released 2024" vs "updated 2025") is not a contradiction.
+fn first_date_discrepancy<'a>(
+    a: &'a BTreeMap<String, BTreeSet<String>>,
+    b: &'a BTreeMap<String, BTreeSet<String>>,
+) -> Option<(&'a str, &'a BTreeSet<String>, &'a BTreeSet<String>)> {
+    a.iter().find_map(|(role, dates_a)| {
+        if role.is_empty() {
+            return None;
+        }
+        let dates_b = b.get(role)?;
+        (dates_a != dates_b).then_some((role.as_str(), dates_a, dates_b))
+    })
+}
+
+/// Lifecycle role of a date: the nearest role keyword in the ~32 chars
+/// before it, canonicalized (`published` -> `released`); empty when none.
+fn date_role(before: &str) -> String {
+    let window: String = before
+        .chars()
+        .rev()
+        .take(32)
+        .collect::<String>()
+        .chars()
+        .rev()
+        .collect();
+    let lower = window.to_lowercase();
+    let mut best: Option<(usize, &str)> = None;
+    for &(marker, role) in DATE_ROLE_MARKERS {
+        if let Some(pos) = lower.rfind(marker) {
+            if best.is_none_or(|(best_pos, _)| pos >= best_pos) {
+                best = Some((pos, role));
+            }
+        }
+    }
+    best.map_or(String::new(), |(_, role)| role.to_string())
+}
+
+/// Role keywords mapped to their canonical role; the keyword closest to the
+/// date wins.
+const DATE_ROLE_MARKERS: &[(&str, &str)] = &[
+    ("released", "released"),
+    ("release", "released"),
+    ("launched", "released"),
+    ("announced", "released"),
+    ("published", "released"),
+    ("shipped", "released"),
+    ("debuted", "released"),
+    ("updated", "updated"),
+    ("modified", "updated"),
+    ("revised", "updated"),
+    ("created", "created"),
+    ("founded", "created"),
+    ("リリース", "released"),
+    ("公開", "released"),
+    ("更新", "updated"),
+];
 
 /// Year matches that are not part of a longer digit run such as `200000`.
 fn year_mentions(text: &str) -> impl Iterator<Item = regex::Match<'_>> {
@@ -568,4 +639,153 @@ fn unit_regex() -> &'static Regex {
         )
         .expect("static regex")
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::evidence::{SourceTimestamps, evaluate_independence, extract_paragraphs};
+
+    fn doc(id: &str, url: &str, text: &str) -> SourceDocument {
+        SourceDocument {
+            id: id.to_string(),
+            url: url.to_string(),
+            canonical_url: None,
+            title: format!("title of {id}"),
+            text: text.to_string(),
+            timestamps: SourceTimestamps::default(),
+            merged_sources: Vec::new(),
+        }
+    }
+
+    fn conflicts_of(docs: &[SourceDocument]) -> Vec<EvidenceConflict> {
+        let mut paragraphs = Vec::new();
+        for d in docs {
+            paragraphs.extend(extract_paragraphs(d));
+        }
+        let independence = evaluate_independence(docs);
+        compare_and_detect_conflicts(docs, &paragraphs, &independence).1
+    }
+
+    #[test]
+    fn unitless_numbers_are_never_compared_across_claims() {
+        let a = numeric_mentions("The product X shipped 3 releases in total.");
+        let b = numeric_mentions("The product X shipped 5 pages of notes.");
+        assert!(a.contains_key("") && b.contains_key(""));
+        assert!(first_numeric_discrepancy(&a, &b).is_none());
+    }
+
+    #[test]
+    fn same_unit_numbers_conflict_only_on_value() {
+        let a = numeric_mentions("The product X latency is 12 ms under load.");
+        let b = numeric_mentions("The product X latency is 85 ms under load.");
+        let (unit, values_a, values_b) =
+            first_numeric_discrepancy(&a, &b).expect("same-unit values differ");
+        assert_eq!(unit, "ms");
+        assert!(values_a.contains("12") && values_b.contains("85"));
+
+        let c = numeric_mentions("The product X capacity is 1,234.50 gb today.");
+        let d = numeric_mentions("The product X capacity is 1234.5 gb today.");
+        assert!(first_numeric_discrepancy(&c, &d).is_none());
+    }
+
+    #[test]
+    fn unitless_numeric_claims_produce_no_conflict_end_to_end() {
+        let docs = [
+            doc(
+                "a",
+                "https://a-docs.com/x",
+                "The product X shipped 3 releases in total.",
+            ),
+            doc(
+                "b",
+                "https://b-forum.net/x",
+                "The product X shipped 5 pages of notes.",
+            ),
+        ];
+        let conflicts = conflicts_of(&docs);
+        assert!(
+            !conflicts
+                .iter()
+                .any(|c| c.conflict_kind == ConflictKind::NumericDiscrepancy),
+            "{conflicts:?}"
+        );
+    }
+
+    #[test]
+    fn same_unit_numeric_claims_conflict_end_to_end() {
+        let docs = [
+            doc(
+                "a",
+                "https://a-docs.com/x",
+                "The product X latency is 12 ms under load. The product X documentation covers installation steps for servers.",
+            ),
+            doc(
+                "b",
+                "https://b-forum.net/x",
+                "The product X latency is 85 ms under load. Independent product X benchmarks show steady trends across regions.",
+            ),
+        ];
+        let conflicts = conflicts_of(&docs);
+        assert_eq!(conflicts.len(), 1, "{conflicts:?}");
+        assert_eq!(conflicts[0].conflict_kind, ConflictKind::NumericDiscrepancy);
+    }
+
+    #[test]
+    fn date_conflicts_require_a_shared_lifecycle_role() {
+        let released_a = date_tokens("Product X was released in 2021.");
+        let released_b = date_tokens("Product X was released in 2024.");
+        assert!(first_date_discrepancy(&released_a, &released_b).is_some());
+
+        let updated = date_tokens("Product X was updated in 2025.");
+        assert!(first_date_discrepancy(&released_b, &updated).is_none());
+
+        let roleless_a = date_tokens("The widget event happened in 2021.");
+        let roleless_b = date_tokens("The widget event happened in 2024.");
+        assert!(first_date_discrepancy(&roleless_a, &roleless_b).is_none());
+    }
+
+    #[test]
+    fn same_role_dates_with_different_values_conflict_end_to_end() {
+        let docs = [
+            doc(
+                "a",
+                "https://a-history.com/x",
+                "Product X was released in 2021 for everyone. The product X team described the launch as a major milestone.",
+            ),
+            doc(
+                "b",
+                "https://b-history.net/x",
+                "Product X was released in 2024 for everyone. Editors at the tech desk noted the product X announcement arrived late.",
+            ),
+        ];
+        let conflicts = conflicts_of(&docs);
+        assert_eq!(conflicts.len(), 1, "{conflicts:?}");
+        assert_eq!(conflicts[0].conflict_kind, ConflictKind::DateDiscrepancy);
+        assert!(conflicts[0].summary.contains("2021"));
+        assert!(conflicts[0].summary.contains("2024"));
+    }
+
+    #[test]
+    fn different_role_lifecycle_dates_do_not_conflict_end_to_end() {
+        let docs = [
+            doc(
+                "a",
+                "https://a-history.com/x",
+                "Product X was released in 2024 for everyone. The product X team described the launch as a major milestone.",
+            ),
+            doc(
+                "b",
+                "https://b-history.net/x",
+                "Product X was updated in 2025 for everyone. Editors at the tech desk noted the product X announcement arrived late.",
+            ),
+        ];
+        let conflicts = conflicts_of(&docs);
+        assert!(
+            !conflicts
+                .iter()
+                .any(|c| c.conflict_kind == ConflictKind::DateDiscrepancy),
+            "{conflicts:?}"
+        );
+    }
 }

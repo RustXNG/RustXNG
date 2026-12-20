@@ -61,9 +61,14 @@ pub struct ExtractParams {
     pub url: Option<String>,
     /// Most records to return; clamped to [`MAX_RECORDS`].
     pub limit: Option<usize>,
+    /// Maximum prose characters kept in the document fallback record.
+    pub text_limit: Option<usize>,
     /// Explicit Accept-Language preference for the page fetch.
     pub accept_language: Option<String>,
 }
+
+/// Hard ceiling for caller-supplied `/extract` prose fallback limits.
+const MAX_EXTRACT_TEXT_LIMIT: usize = 200_000;
 
 /// A JSON error, matching the shape the rest of the API uses. Client
 /// errors are input problems (`validation`); upstream fetch failures are
@@ -177,7 +182,21 @@ pub async fn extract(
     let Some(_permit) = admit(&EXTRACT_REQUESTS, PERMIT_WAIT).await else {
         return error(StatusCode::SERVICE_UNAVAILABLE, "the server is too busy");
     };
-    match crate::extract::extract(&state.searcher.page_reader, &url, limit, &language).await {
+    let result = match params.text_limit {
+        Some(text_limit) => {
+            let clamped = text_limit.clamp(1, MAX_EXTRACT_TEXT_LIMIT);
+            crate::extract::extract_with_text_limit(
+                &state.searcher.page_reader,
+                &url,
+                limit,
+                clamped,
+                &language,
+            )
+            .await
+        }
+        None => crate::extract::extract(&state.searcher.page_reader, &url, limit, &language).await,
+    };
+    match result {
         Ok(report) => Json(report).into_response(),
         Err(message) => error(StatusCode::BAD_GATEWAY, &message),
     }
@@ -258,5 +277,19 @@ mod tests {
             truncated: false,
         };
         assert!(serde_json::to_value(&extract).unwrap()["records"].is_array());
+    }
+
+    #[test]
+    fn extract_params_accepts_optional_text_limit() {
+        let parse = |query: &str| {
+            let uri = format!("/extract?{query}").parse().unwrap();
+            Query::<ExtractParams>::try_from_uri(&uri).map(|Query(params)| params.text_limit)
+        };
+        assert_eq!(parse("url=https://example.com/").unwrap(), None);
+        assert_eq!(
+            parse("url=https://example.com/&text_limit=12000").unwrap(),
+            Some(12_000)
+        );
+        assert!(parse("url=https://example.com/&text_limit=abc").is_err());
     }
 }
