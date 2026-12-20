@@ -141,6 +141,11 @@ pub struct Settings {
     /// Accepted for compatibility with SearXNG configs.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub doi_resolvers: Option<toml::Table>,
+    /// The built-in profile this configuration was loaded from. Not a
+    /// settings file field: `--profile` / `RUSTXNG_PROFILE` selects it, and a
+    /// user file only layers on top of it.
+    #[serde(skip)]
+    pub profile: Profile,
 }
 
 impl Default for Settings {
@@ -161,6 +166,7 @@ impl Default for Settings {
             mcp: McpSettings::default(),
             categories_as_tabs: Vec::new(),
             doi_resolvers: None,
+            profile: Profile::Standard,
         }
     }
 }
@@ -1255,6 +1261,7 @@ impl Settings {
                 None => Settings::defaults(),
             },
         };
+        settings.profile = profile;
         settings.apply_env();
         settings.validate()?;
         Ok(settings)

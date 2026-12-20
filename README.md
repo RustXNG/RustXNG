@@ -174,6 +174,8 @@ Four read-only tools are exposed:
 | `scrape_page` | Markdown, metadata, links, records, and fingerprint for a URL returned by `search`. |
 | `research` | Multi-query search and page reading with deduplication; `depth >= 2` includes evidence entries. |
 
+The MCP `initialize` instructions start with the active profile and the search sources that can actually answer, for example `Profile: clean. External engines: not used (local-only); local indexes: none.`
+
 <details>
 <summary>HTTP transport, token budgets, and safety limits</summary>
 

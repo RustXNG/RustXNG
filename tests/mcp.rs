@@ -998,6 +998,12 @@ fn the_binary_serves_mcp_on_stdio() {
     let initialized = receive();
     assert_eq!(initialized["id"], 1);
     assert_eq!(initialized["result"]["serverInfo"]["name"], "rustxng");
+    let instructions = initialized["result"]["instructions"].as_str().unwrap();
+    assert!(
+        instructions.starts_with("Profile: standard. External engines: "),
+        "{instructions}"
+    );
+    assert!(instructions.contains("; local indexes: "), "{instructions}");
     send(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
     send(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}));
     let listed = receive();
