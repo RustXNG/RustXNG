@@ -210,11 +210,13 @@ impl Plugin for TimeZone {
             .copied()
             .collect::<Vec<_>>()
             .join("");
-        let offset_minutes = TIME_ZONES
-            .iter()
-            .find(|(name, _)| *name == place)
-            .map(|(_, offset)| *offset)
-            .unwrap_or(0);
+        let offset_minutes = if place.is_empty() {
+            0
+        } else if let Some((_, offset)) = TIME_ZONES.iter().find(|(name, _)| *name == place) {
+            *offset
+        } else {
+            return;
+        };
         let Some(offset) = FixedOffset::east_opt(offset_minutes * 60) else {
             return;
         };
@@ -647,5 +649,42 @@ mod tests {
         let mut result = SearchResult::new("https://doi.org/10.1000/182", "paper");
         OaDoiRewrite.on_result(&mut result, &context("x"));
         assert_eq!(result.url, "https://oadoi.org/10.1000/182");
+    }
+
+    #[test]
+    fn time_zone_skips_unknown_places_and_defaults_bare_queries_to_utc() {
+        for q in [
+            "rust async time complexity",
+            "what time is it in tokyo",
+            "time in san francisco",
+            "world clock app",
+            "now playing movies",
+        ] {
+            let mut response = empty_response(q);
+            TimeZone.post_search(&mut response, &context(q));
+            assert!(
+                response.answers.is_empty(),
+                "expected no answer for {q:?}, got {:?}",
+                response.answers
+            );
+        }
+
+        for (q, expected) in [
+            ("time", "(UTC+00:00) in UTC"),
+            ("now", "(UTC+00:00) in UTC"),
+            ("clock", "(UTC+00:00) in UTC"),
+            ("time utc", "(UTC+00:00) in utc"),
+            ("time tokyo", "(UTC+09:00) in tokyo"),
+            ("time in new york", "(UTC-05:00) in newyork"),
+        ] {
+            let mut response = empty_response(q);
+            TimeZone.post_search(&mut response, &context(q));
+            assert_eq!(response.answers.len(), 1, "expected one answer for {q:?}");
+            assert!(
+                response.answers[0].contains(expected),
+                "expected {expected:?} in {:?} for {q:?}",
+                response.answers[0]
+            );
+        }
     }
 }
