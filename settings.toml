@@ -1515,6 +1515,16 @@ disabled = true
 # api_key = ""
 # results_per_page = 10  # 1-100
 
+# TinySearch (TinyFish) requires api_key here or TINYFISH_API_KEY.
+# Explicit opt-in. Paging (1-11) and time ranges; US/English results.
+[[engines]]
+name = "tinysearch"
+engine = "tinysearch"
+shortcut = "tiny"
+categories = ["general", "web"]
+disabled = true
+# api_key = ""
+
 [[engines]]
 name = "exaapi"
 engine = "exaapi"

@@ -144,8 +144,8 @@ Hacker News（Algolia）と Europe PMC も、自動利用についての規定�
 
 ## 全設定エントリの台帳
 
-[機械可読CSV](providers.csv)は同梱設定の全180エントリ（設定上有効38、無効142）を列挙します。[一次資料の確認記録](provider-policy.json)から、
-接続方式・規約URL・確認日・判断を載せます。**180件中53件は `unreviewed` のまま**で、すべて既定無効です。その他の無効な検索元には制限・登録条件などの確認記録があります。有効38件の条件付き確認と、無効な検索元の調査記録は区別します。
+[機械可読CSV](providers.csv)は同梱設定の全181エントリ（設定上有効38、無効143）を列挙します。[一次資料の確認記録](provider-policy.json)から、
+接続方式・規約URL・確認日・判断を載せます。**181件中53件は `unreviewed` のまま**で、すべて既定無効です。その他の無効な検索元には制限・登録条件などの確認記録があります。有効38件の条件付き確認と、無効な検索元の調査記録は区別します。
 
 自動取得を拒否する、検索に失敗し続ける、設定されたXPathを解釈できない、または未確認のまま放置されていた既定無効エントリと専用アダプター（57モジュール・75エントリ）を同梱設定から削除しました。
 
@@ -195,4 +195,19 @@ with query-relevant Highlights as result snippets, falling back to descriptions
 when Highlights are absent. Pagination, language, safe-search, and time-range
 filters are not advertised. This optional adapter does not enable Context in
 Standard, Clean, or Full by default. API access does not grant rights to
+third-party source content; operators remain responsible for their use.
+
+## Optional TinySearch engine
+
+`tinysearch` is disabled in the shipped profiles. To enable it explicitly, set
+`TINYFISH_API_KEY` (or the engine's `api_key`) and `disabled = false` in its
+`[[engines]]` entry.
+
+The engine uses the authenticated [TinySearch API](https://docs.tinyfish.ai/tinysearch/api/search),
+TinyFish's web search API for agents. Results use the API's snippets and, when present,
+its publication dates. Paging maps pages 1–11 to the API's `page` 0–10, and time ranges map to
+`recency_minutes`. Location and language are not sent, so results default to US/English;
+language and safe-search filters are not advertised. Queries longer than 2,000 characters are cut
+to the API's limit. Requests send `X-TF-Client-Name: rustxng`. This optional adapter does not
+enable TinySearch in Standard, Clean, or Full by default. API access does not grant rights to
 third-party source content; operators remain responsible for their use.
