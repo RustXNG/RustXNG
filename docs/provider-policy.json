@@ -1605,6 +1605,18 @@
       "conditions": [
         "Requires a Context.dev key and account credits. No claim of permission to redistribute third-party content; operator must review applicable terms."
       ]
+    },
+    "tinysearch": {
+      "review_date": "2026-12-22",
+      "standard_allowed": false,
+      "request_url": "https://api.search.tinyfish.ai",
+      "access_method": "Authenticated JSON API with X-API-Key header",
+      "documentation_url": "https://docs.tinyfish.ai/tinysearch/api/search",
+      "status": "optional_api_key_required",
+      "decision": "disabled_by_default_requires_explicit_opt_in",
+      "conditions": [
+        "Requires a TinyFish API key. No claim of permission to redistribute third-party content; operator must review applicable terms."
+      ]
     }
   },
   "engines": {

@@ -165,6 +165,7 @@ pub mod sqlite;
 pub mod stackexchange;
 pub mod steam;
 pub mod swisscows;
+pub mod tinysearch;
 pub mod tokyotoshokan;
 pub mod tootfinder;
 pub mod torznab;
@@ -260,6 +261,7 @@ pub fn build(config: &EngineConfig) -> Result<EngineHandle, String> {
         "bpb" => bpb::Bpb::from_config(config)?,
         "braveapi" => braveapi::BraveApi::from_config(config)?,
         "context_dev" => context_dev::ContextDev::from_config(config)?,
+        "tinysearch" => tinysearch::TinySearch::from_config(config)?,
         "cachy_os" => cachy_os::CachyOs::from_config(config)?,
         "ccc_media" => ccc_media::CccMedia::from_config(config)?,
         "cinii" => cinii::Cinii::from_config(config)?,

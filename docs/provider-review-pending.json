@@ -536,6 +536,11 @@
       "module": "context_dev",
       "base_url": "",
       "search_url": ""
+    },
+    "tinysearch": {
+      "module": "tinysearch",
+      "base_url": "",
+      "search_url": ""
     }
   }
 }

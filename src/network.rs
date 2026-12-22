@@ -1151,6 +1151,7 @@ const DOCUMENTED_API_SUFFIXES: &[&str] = &[
     "wiktionary.org",
     "api.github.com",
     "api.context.dev",
+    "api.search.tinyfish.ai",
     "crates.io",
     "pypi.org",
     "registry.npmjs.org",

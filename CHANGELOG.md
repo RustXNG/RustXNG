@@ -3,6 +3,13 @@
 
 このファイルの形式は [Keep a Changelog](https://keepachangelog.com/ja/1.1.0/) に従います。バージョニング方針は本文末尾の「セマンティックバージョニング」を参照してください。
 
+## [1.3.0](https://github.com/RustXNG/RustXNG/compare/v1.2.0...v1.3.0) (2026-12-22)
+
+
+### Features
+
+* **engines:** add optional Context.dev search engine ([#198](https://github.com/RustXNG/RustXNG/issues/198)) ([2760a0f](https://github.com/RustXNG/RustXNG/commit/2760a0f495de4da7b590361c4c4190ac88d5be0b))
+
 ## [1.2.0](https://github.com/RustXNG/RustXNG/compare/v1.1.0...v1.2.0) (2026-12-20)
 
 
