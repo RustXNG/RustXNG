@@ -1765,8 +1765,8 @@ impl Settings {
             }
         }
         let loopback = matches!(
-            self.server.bind_address.as_str(),
-            "127.0.0.1" | "localhost" | "::1"
+            self.server.bind_address.trim(),
+            "127.0.0.1" | "localhost" | "::1" | "[::1]"
         );
         if !loopback && !self.server.limiter.is_enabled() {
             warnings.push(
@@ -1851,10 +1851,15 @@ impl Settings {
     /// The base URL of absolute links, without a trailing slash.
     pub fn base_url(&self) -> String {
         let base = self.server.base_url.clone().unwrap_or_else(|| {
-            let host = if self.server.bind_address == "0.0.0.0" {
-                "localhost"
-            } else {
-                self.server.bind_address.as_str()
+            let bind = self.server.bind_address.trim();
+            let unbracketed = bind
+                .strip_prefix('[')
+                .and_then(|rest| rest.strip_suffix(']'))
+                .unwrap_or(bind);
+            let host = match unbracketed {
+                "0.0.0.0" | "::" => "localhost".to_string(),
+                other if other.parse::<std::net::Ipv6Addr>().is_ok() => format!("[{other}]"),
+                other => other.to_string(),
             };
             format!("http://{host}:{}", self.server.port)
         });
@@ -3227,5 +3232,39 @@ engines:
         clone.shortcut = settings.engines[0].shortcut.clone();
         settings.engines.push(clone);
         assert!(settings.validate().is_err());
+    }
+
+    #[test]
+    fn base_url_formats_ipv6_and_wildcard_bind_addresses() {
+        for (bind, expected) in [
+            ("127.0.0.1", "http://127.0.0.1:29483"),
+            ("0.0.0.0", "http://localhost:29483"),
+            ("::1", "http://[::1]:29483"),
+            ("[::1]", "http://[::1]:29483"),
+            ("::", "http://localhost:29483"),
+            ("[::]", "http://localhost:29483"),
+        ] {
+            let mut settings = Settings::defaults();
+            settings.server.base_url = None;
+            settings.server.bind_address = bind.to_string();
+            settings.server.port = 29483;
+            assert_eq!(settings.base_url(), expected, "bind_address = {bind:?}");
+            assert!(
+                url::Url::parse(&settings.base_url()).is_ok(),
+                "base_url must be a valid URL for {bind:?}"
+            );
+        }
+
+        for loopback in ["::1", "[::1]"] {
+            let mut settings = Settings::defaults();
+            settings.server.bind_address = loopback.to_string();
+            assert!(
+                !settings
+                    .warnings()
+                    .iter()
+                    .any(|w| w.contains("not loopback")),
+                "{loopback:?} should be recognized as loopback"
+            );
+        }
     }
 }

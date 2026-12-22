@@ -152,6 +152,9 @@ fn parse_args() -> Result<Option<Args>, String> {
                 args.profile = Some(Profile::parse(&other["--profile=".len()..])?);
             }
             "-b" | "--bind" => args.bind = Some(argv.next().ok_or("--bind needs an address")?),
+            other if other.starts_with("--bind=") => {
+                args.bind = Some(other["--bind=".len()..].to_string());
+            }
             "-p" | "--port" => {
                 let value = argv.next().ok_or("--port needs a number")?;
                 args.port = Some(value.parse().map_err(|_| "--port needs a number")?);
@@ -747,9 +750,21 @@ fn apply_listener(
         settings.server.port = port;
     }
     let (bind, port) = (&settings.server.bind_address, settings.server.port);
-    format!("{bind}:{port}")
-        .parse()
-        .map_err(|error| format!("invalid listen address {bind}:{port}: {error}"))
+    let trimmed = bind.trim();
+    let ip = if let Some(inner) = trimmed
+        .strip_prefix('[')
+        .and_then(|rest| rest.strip_suffix(']'))
+    {
+        inner
+            .parse::<std::net::Ipv6Addr>()
+            .map(IpAddr::V6)
+            .map_err(|error| format!("invalid listen address {bind}:{port}: {error}"))?
+    } else {
+        trimmed
+            .parse::<IpAddr>()
+            .map_err(|error| format!("invalid listen address {bind}:{port}: {error}"))?
+    };
+    Ok(SocketAddr::new(ip, port))
 }
 
 /// Seconds since the epoch.
@@ -1158,5 +1173,30 @@ mod tests {
             answer.contains("first") && answer.contains("last"),
             "{answer}"
         );
+    }
+
+    #[test]
+    fn apply_listener_accepts_ipv4_and_ipv6_addresses() {
+        for (bind, expected) in [
+            ("127.0.0.1", "127.0.0.1:29483"),
+            ("0.0.0.0", "0.0.0.0:29483"),
+            ("::1", "[::1]:29483"),
+            ("[::1]", "[::1]:29483"),
+            ("::", "[::]:29483"),
+            ("[::]", "[::]:29483"),
+        ] {
+            let mut settings = Settings::defaults();
+            let addr = apply_listener(&mut settings, Some(bind.to_string()), Some(29483))
+                .unwrap_or_else(|error| panic!("bind {bind:?} should parse: {error}"));
+            assert_eq!(addr, expected.parse::<SocketAddr>().unwrap());
+        }
+
+        for invalid in ["[127.0.0.1]", "not-an-ip", ""] {
+            let mut settings = Settings::defaults();
+            assert!(
+                apply_listener(&mut settings, Some(invalid.to_string()), Some(29483)).is_err(),
+                "bind {invalid:?} should be rejected"
+            );
+        }
     }
 }
