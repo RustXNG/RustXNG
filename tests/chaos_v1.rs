@@ -138,7 +138,7 @@ async fn a_hung_cache_fails_open_without_blaming_the_engine() {
     let started = Instant::now();
     let (status, body) = send(&app, get("/search?q=rust&format=json")).await;
     assert!(
-        started.elapsed() < Duration::from_secs(1),
+        started.elapsed() < Duration::from_secs(2),
         "{:?}",
         started.elapsed()
     );

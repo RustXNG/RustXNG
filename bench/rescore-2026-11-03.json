@@ -2,7 +2,7 @@
   "format_version": 1,
   "metric": "legacy-version-tolerant-structured-url-prefix-v2",
   "matcher_sha256": "6293482445a2c6974322e3c203b46903632db28521c90bb145495c08d9742033",
-  "gold_file": "bench/quality-questions.json",
+  "gold_file": "bench/quality-questions-100.json",
   "gold_sha256": "b3cda086dd3497764243068f615f0ffb0ee9130e7421df9d417a47033ced214c",
   "limitations": [
     "No new requests; these are historical observations, not current defaults.",

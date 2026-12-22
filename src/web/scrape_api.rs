@@ -38,8 +38,63 @@ use crate::research::{MAX_TOKENS, MIN_TOKENS};
 /// Characters of `markdown` (and `raw`) when the caller does not ask for a
 /// number — the same default MCP `read_page` uses.
 const DEFAULT_CHARS: usize = 4_000;
-/// Most characters `max_chars` may ask for — the `read_page` cap.
-const MAX_CHARS: usize = 20_000;
+
+/// Most combined `markdown`/`raw` bytes one `POST /scrape` buffers across its
+/// results, preventing repeated or large URLs from amplifying memory use.
+const MAX_BATCH_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
+
+/// Copies a string up to `max_bytes` on a UTF-8 boundary, reporting truncation.
+fn prefix_bytes(text: &str, max_bytes: usize) -> (String, bool) {
+    if text.len() <= max_bytes {
+        return (text.to_string(), false);
+    }
+    let mut end = max_bytes;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    (text[..end].to_string(), true)
+}
+
+/// Clones `source` (already stripped of `markdown`/`raw`) and attaches up to
+/// `remaining` bytes from `bodies`.
+fn clone_within_budget(
+    source: &ScrapeResult,
+    markdown: Option<&str>,
+    raw: Option<&str>,
+    remaining: &mut usize,
+    batch_truncated: &mut bool,
+) -> ScrapeResult {
+    let mut result = source.clone();
+    if let Some(markdown) = markdown {
+        let (kept, cut) = prefix_bytes(markdown, *remaining);
+        *remaining = remaining.saturating_sub(kept.len());
+        if cut {
+            result.truncated = true;
+            *batch_truncated = true;
+        }
+        result.markdown = Some(kept);
+    }
+    if let Some(raw) = raw {
+        let (kept, cut) = prefix_bytes(raw, *remaining);
+        *remaining = remaining.saturating_sub(kept.len());
+        if cut {
+            result.truncated = true;
+            *batch_truncated = true;
+        }
+        result.raw = Some(kept);
+    }
+    result
+}
+
+/// Resolves `max_chars` without an arbitrary cap; `0` means no extra limit
+/// beyond the fetch body and Markdown byte bounds.
+fn resolve_max_chars(requested: Option<usize>) -> usize {
+    match requested {
+        None => DEFAULT_CHARS,
+        Some(0) => usize::MAX,
+        Some(limit) => limit,
+    }
+}
 /// Most URLs one `POST /scrape` accepts: a batch is bounded work.
 const MAX_BATCH_URLS: usize = 16;
 /// Pages of one batch fetched at the same time, like the renderer pool.
@@ -921,7 +976,7 @@ pub struct ScrapeParams {
     pub url: Option<String>,
     /// Comma-separated output formats; `markdown` when absent.
     pub formats: Option<String>,
-    /// Most characters of `markdown`/`raw`; clamped to `MAX_CHARS`.
+    /// Most characters of `markdown`/`raw`; `0` disables the character cap.
     pub max_chars: Option<usize>,
     /// Flag: present and not an explicit off value enables `fingerprint`.
     pub include_fingerprint: Option<String>,
@@ -982,10 +1037,7 @@ pub async fn scrape(
     };
     let options = ScrapeOptions {
         formats,
-        max_chars: params
-            .max_chars
-            .unwrap_or(DEFAULT_CHARS)
-            .clamp(1, MAX_CHARS),
+        max_chars: resolve_max_chars(params.max_chars),
         include_fingerprint: flag_enabled(&params.include_fingerprint),
         chunking: Chunking::new(params.chunk_tokens, params.chunk_overlap, tokenizer),
     };
@@ -1037,7 +1089,7 @@ pub struct BatchRequest {
     /// Output formats; `["markdown"]` when absent.
     #[serde(default)]
     pub formats: Vec<String>,
-    /// Most characters of `markdown`/`raw` per page.
+    /// Most characters of `markdown`/`raw` per page; `0` disables the cap.
     #[serde(default)]
     pub max_chars: Option<usize>,
     /// Include the content fingerprint of each page.
@@ -1137,10 +1189,7 @@ pub async fn scrape_batch(
     };
     let options = ScrapeOptions {
         formats,
-        max_chars: request
-            .max_chars
-            .unwrap_or(DEFAULT_CHARS)
-            .clamp(1, MAX_CHARS),
+        max_chars: resolve_max_chars(request.max_chars),
         include_fingerprint: request.include_fingerprint,
         chunking: Chunking::new(request.chunk_tokens, request.chunk_overlap, tokenizer),
     };
@@ -1210,29 +1259,51 @@ pub async fn scrape_batch(
     // slots stay None and are reported as errors below. Repeated URLs take
     // the result their first occurrence fetched.
     drop(pending);
+    // Move large bodies out before cloning metadata across duplicate URL slots.
+    let bodies: Vec<(Option<String>, Option<String>)> = slots
+        .iter_mut()
+        .map(|slot| match slot {
+            Some(result) => (result.markdown.take(), result.raw.take()),
+            None => (None, None),
+        })
+        .collect();
+    let mut remaining_bytes = MAX_BATCH_OUTPUT_BYTES;
+    let mut batch_truncated = false;
     let results = request
         .urls
         .iter()
         .enumerate()
-        .map(|(index, url)| match slots[canonical[index]].clone() {
-            Some(result) => result,
-            None => ScrapeResult::failed(
-                // Report the URL as it was fetched — trimmed — and no
-                // elapsed time: a slot the deadline dropped never ran.
-                url.trim(),
-                format!(
-                    "the batch did not finish within {}s",
-                    BATCH_DEADLINE.as_secs()
+        .map(|(index, url)| {
+            let slot = canonical[index];
+            match &slots[slot] {
+                Some(result) => {
+                    let (markdown, raw) = &bodies[slot];
+                    clone_within_budget(
+                        result,
+                        markdown.as_deref(),
+                        raw.as_deref(),
+                        &mut remaining_bytes,
+                        &mut batch_truncated,
+                    )
+                }
+                None => ScrapeResult::failed(
+                    // Report the URL as it was fetched — trimmed — and no
+                    // elapsed time: a slot the deadline dropped never ran.
+                    url.trim(),
+                    format!(
+                        "the batch did not finish within {}s",
+                        BATCH_DEADLINE.as_secs()
+                    ),
+                    Instant::now(),
                 ),
-                Instant::now(),
-            ),
+            }
         })
         .collect();
     let elapsed_ms = started.elapsed().as_millis() as u64;
     budgeted_response(results, 0, budget, options.chunking, move |results, cut| {
         BatchReport {
             results,
-            truncated_by_budget: cut,
+            truncated_by_budget: cut || batch_truncated,
             elapsed_ms,
         }
     })
@@ -1359,5 +1430,30 @@ mod tests {
         ] {
             assert!(value.get(absent).is_none(), "{absent} must be skipped");
         }
+    }
+
+    #[test]
+    fn batch_clone_enforces_aggregate_byte_budget() {
+        let source = ScrapeResult {
+            url: "https://example.test/big".into(),
+            status: "ok",
+            ..ScrapeResult::default()
+        };
+        let mut remaining = 10;
+        let mut batch_truncated = false;
+        let first = clone_within_budget(
+            &source,
+            Some("あいうえお"),
+            Some("abcdef"),
+            &mut remaining,
+            &mut batch_truncated,
+        );
+        assert!(batch_truncated);
+        assert!(first.truncated);
+        // Must cut on a UTF-8 character boundary (9 bytes = 3 chars of 3 bytes),
+        // leaving 1 byte for `raw`.
+        assert_eq!(first.markdown.as_deref(), Some("あいう"));
+        assert_eq!(first.raw.as_deref(), Some("a"));
+        assert_eq!(remaining, 0);
     }
 }

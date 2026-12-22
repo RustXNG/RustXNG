@@ -552,6 +552,45 @@ async fn max_chars_bounds_the_markdown_and_marks_truncated() {
 }
 
 #[tokio::test]
+async fn scrape_allows_pages_beyond_20k_chars_and_zero_disables_the_cap() {
+    let body = format!(
+        "<!doctype html><html><body><main><p>{}</p></main></body></html>",
+        "x".repeat(25_000)
+    );
+    let body_for_route = body.clone();
+    let router = axum::Router::new().route(
+        "/long",
+        axum::routing::get(move || {
+            let html = body_for_route.clone();
+            async move { ([(axum::http::header::CONTENT_TYPE, "text/html")], html) }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, router).await.unwrap();
+    });
+    let app = scrape_app(address);
+    let url = page_url(address, "/long");
+
+    let (status, default_json) = get_uri(&app, &format!("/scrape?url={}", encoded(&url))).await;
+    assert_eq!(status, StatusCode::OK, "{default_json}");
+    assert_eq!(default_json["truncated"], serde_json::json!(true));
+    assert!(default_json["markdown"].as_str().unwrap().chars().count() <= 4_001);
+
+    for query in ["max_chars=30000", "max_chars=0"] {
+        let (status, json) = get_uri(&app, &format!("/scrape?url={}&{query}", encoded(&url))).await;
+        assert_eq!(status, StatusCode::OK, "{query}: {json}");
+        assert_eq!(json["truncated"], serde_json::json!(false), "{query}");
+        assert_eq!(
+            json["markdown"].as_str().unwrap().chars().count(),
+            25_000,
+            "{query}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_batch_reports_each_url_on_its_own() {
     let (address, _) = start_fixture().await;
     let app = scrape_app(address);

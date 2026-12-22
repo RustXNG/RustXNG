@@ -60,8 +60,16 @@ pub fn router(state: AppState) -> Router {
     }
     let searcher = state.searcher.clone();
     let pages = Arc::new(searcher.page_reader.clone());
+    // MCP 2026-07-28 removes sessions, so each HTTP request builds a fresh
+    // server. Share one bounded URL ring across stateless requests only;
+    // sessionful clients stay isolated. For multi-user deployments, configure
+    // `mcp.auth_token` because stateless callers share this ring.
+    let stateless_seen = Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new()));
     let service = StreamableHttpService::new(
-        move || Ok(McpServer::with_page_reader(searcher.clone(), pages.clone())),
+        move || {
+            Ok(McpServer::with_page_reader(searcher.clone(), pages.clone())
+                .with_stateless_seen(stateless_seen.clone()))
+        },
         Arc::new(BoundedSessions::default()),
         config,
     );
@@ -344,5 +352,224 @@ mod tests {
             state.searcher.metrics.snapshot().response_4xx,
             before.response_4xx + 1
         );
+    }
+
+    async fn parse_sse_json(response: Response) -> serde_json::Value {
+        let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        let text = String::from_utf8_lossy(&bytes);
+        if let Some(line) = text.lines().find_map(|line| {
+            line.strip_prefix("data: ")
+                .filter(|data| !data.trim().is_empty())
+        }) {
+            return serde_json::from_str(line)
+                .unwrap_or_else(|err| panic!("invalid SSE JSON ({err}): {text}"));
+        }
+        serde_json::from_slice(&bytes).unwrap_or_else(|err| {
+            panic!("invalid MCP response body ({err}): {text}");
+        })
+    }
+
+    async fn call_stateless_2026(
+        app: &Router,
+        method: &str,
+        tool_name: Option<&str>,
+        mut params: serde_json::Value,
+    ) -> serde_json::Value {
+        params.as_object_mut().unwrap().insert(
+            "_meta".into(),
+            serde_json::json!({
+                "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                "io.modelcontextprotocol/clientCapabilities": {},
+                "io.modelcontextprotocol/clientInfo": { "name": "test", "version": "0" }
+            }),
+        );
+        let body = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": method,
+            "params": params
+        });
+        let mut request = axum::http::Request::builder()
+            .method("POST")
+            .uri(PATH)
+            .header("host", "127.0.0.1:29483")
+            .header("content-type", "application/json")
+            .header("accept", "application/json, text/event-stream")
+            .header("mcp-protocol-version", "2026-07-28")
+            .header("mcp-method", method);
+        if let Some(name) = tool_name {
+            request = request.header("mcp-name", name);
+        }
+        let response = app
+            .clone()
+            .oneshot(
+                request
+                    .body(Body::from(serde_json::to_vec(&body).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert!(response.status().is_success(), "{}", response.status());
+        parse_sse_json(response).await
+    }
+
+    async fn call_session_tool(
+        app: &Router,
+        session_id: &str,
+        method: &str,
+        params: serde_json::Value,
+    ) -> serde_json::Value {
+        let body = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": method,
+            "params": params
+        });
+        let response = app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri(PATH)
+                    .header("host", "127.0.0.1:29483")
+                    .header("content-type", "application/json")
+                    .header("accept", "application/json, text/event-stream")
+                    .header("mcp-protocol-version", "2025-06-18")
+                    .header("mcp-session-id", session_id)
+                    .body(Body::from(serde_json::to_vec(&body).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert!(response.status().is_success(), "{}", response.status());
+        parse_sse_json(response).await
+    }
+
+    #[tokio::test]
+    async fn stateless_2026_requests_remember_search_urls_without_leaking_to_sessions() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let engine_router = axum::Router::new().route(
+            "/api/v1/search/",
+            axum::routing::get(|| async {
+                (
+                    [(axum::http::header::CONTENT_TYPE, "application/json")],
+                    r#"[{"url":"https://example.test/tokio","title":[{"value":"Tokio docs"}],"extract":[{"value":"Async runtime."}]}]"#,
+                )
+            }),
+        );
+        let server_task = tokio::spawn(async move {
+            axum::serve(listener, engine_router).await.unwrap();
+        });
+
+        let mut settings = test_settings();
+        settings.profile = crate::settings::Profile::Standard;
+        settings.search.official_sites = false;
+        settings.search.site_scoped_retry = false;
+        let mut engine = crate::settings::EngineConfig::new("mwmbl", "mwmbl", "mwm", &["general"]);
+        engine.base_url = Some(format!("http://{address}/api/v1"));
+        engine.disabled = Some(false);
+        settings.engines = vec![engine];
+        let (app, _) = test_app(settings);
+
+        let search_reply = call_stateless_2026(
+            &app,
+            "tools/call",
+            Some("search"),
+            serde_json::json!({
+                "name": "search",
+                "arguments": { "query": "tokio", "limit": 1 }
+            }),
+        )
+        .await;
+        let url = search_reply["result"]["structuredContent"]["results"][0]["url"]
+            .as_str()
+            .unwrap_or_else(|| panic!("missing search url in {search_reply}"))
+            .to_string();
+        assert_eq!(url, "https://example.test/tokio");
+
+        // A second stateless 2026-07-28 call accepts the URL returned above
+        // (it passes the URL check and fails only on the unroutable fetch).
+        let read_reply = call_stateless_2026(
+            &app,
+            "tools/call",
+            Some("read_page"),
+            serde_json::json!({
+                "name": "read_page",
+                "arguments": { "url": url }
+            }),
+        )
+        .await;
+        let read_text = read_reply["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(
+            !read_text.contains("only reads URLs"),
+            "stateless 2026-07-28 call should remember search URL: {read_text}"
+        );
+
+        let scrape_reply = call_stateless_2026(
+            &app,
+            "tools/call",
+            Some("scrape_page"),
+            serde_json::json!({
+                "name": "scrape_page",
+                "arguments": { "url": url }
+            }),
+        )
+        .await;
+        let scrape_text = scrape_reply["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap();
+        assert!(
+            !scrape_text.contains("only reads URLs"),
+            "stateless 2026-07-28 scrape_page should remember search URL: {scrape_text}"
+        );
+
+        // An unreturned URL is still refused on 2026-07-28.
+        let unreturned = call_stateless_2026(
+            &app,
+            "tools/call",
+            Some("read_page"),
+            serde_json::json!({
+                "name": "read_page",
+                "arguments": { "url": "https://example.test/never-returned" }
+            }),
+        )
+        .await;
+        let unreturned_text = unreturned["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(
+            unreturned_text.contains("only reads URLs"),
+            "{unreturned_text}"
+        );
+
+        // Legacy sessionful clients stay isolated from stateless URL memory.
+        let init = initialize(&app).await;
+        let session_id = init
+            .headers()
+            .get("mcp-session-id")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
+        let legacy_read = call_session_tool(
+            &app,
+            &session_id,
+            "tools/call",
+            serde_json::json!({
+                "name": "read_page",
+                "arguments": { "url": url }
+            }),
+        )
+        .await;
+        let legacy_text = legacy_read["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap();
+        assert!(
+            legacy_text.contains("only reads URLs"),
+            "sessionful client must not inherit stateless URL memory: {legacy_text}"
+        );
+
+        server_task.abort();
     }
 }

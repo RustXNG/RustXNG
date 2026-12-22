@@ -46,7 +46,7 @@ The result also carries `url` (final served address), `redirects`, `elapsed_ms`,
 `if_modified_since`/`if_none_match` send those validators back for a conditional re-fetch
 (`status` `not_modified` when fresh; they apply only to the first origin). Fetch-level errors
 end the tool answer with `[kind]` for retry decisions.
-Its `max_chars` follows the same 1–20000 range and default as `read_page`.
+Its `max_chars` defaults to 4000 and allows 1–200000 characters (`read_page` remains limited to 20000).
 `links` and `records` are capped at 200 and 50 entries for the tool answer;
 `truncated` marks the trim.
 

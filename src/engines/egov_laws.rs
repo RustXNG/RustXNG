@@ -8,6 +8,7 @@ use std::sync::Arc;
 use crate::engine::util::*;
 use crate::engine::{
     Engine, EngineDefaults, EngineError, EngineItem, EngineMeta, EngineRequest, EngineResponse,
+    FailureKind,
 };
 use crate::query::Query;
 use crate::settings::EngineConfig;
@@ -98,11 +99,35 @@ impl Engine for EgovLaws {
         )
     }
 
+    fn accepts_status(&self, status: u16) -> bool {
+        status == 404
+    }
+
     fn parse(
         &self,
         response: &EngineResponse,
         _query: &Query,
     ) -> Result<Vec<EngineItem>, EngineError> {
+        // e-Gov Laws API v2 signals zero keyword hits with HTTP 404 and code 404001.
+        if response.status == 404 {
+            let is_zero_hits = response
+                .json()
+                .ok()
+                .and_then(|json| {
+                    json.get("code")
+                        .and_then(|value| value.as_str())
+                        .map(|code| code == "404001")
+                })
+                .unwrap_or(false);
+            return if is_zero_hits {
+                Ok(Vec::new())
+            } else {
+                Err(EngineError::Network {
+                    kind: FailureKind::Http,
+                    message: format!("e-gov laws returned HTTP status {}", response.status),
+                })
+            };
+        }
         let json = response.json()?;
         let Some(items) = json.get("items").and_then(|value| value.as_array()) else {
             return Ok(Vec::new());
@@ -215,5 +240,26 @@ mod tests {
             Some("2025-09-08T10:45:13+09:00")
         );
         assert_eq!(result.metadata["source_license"], "PDL 1.0");
+    }
+
+    #[test]
+    fn treats_404001_as_empty_results_and_other_404s_as_http_error() {
+        let engine = engine();
+        let query = Query::parse("月面基地", &EngineRegistry::default(), &[]);
+        assert!(engine.accepts_status(404));
+        assert!(!engine.accepts_status(500));
+
+        let zero_hits = r#"{"code":"404001","message":"取得結果が０件です。"}"#;
+        let response = EngineResponse::new(404, API_URL, zero_hits.as_bytes().to_vec());
+        assert!(engine.parse(&response, &query).unwrap().is_empty());
+
+        for body in [
+            r#"{"code":"404999","message":"not found"}"#,
+            "<html>404 Not Found</html>",
+        ] {
+            let response = EngineResponse::new(404, API_URL, body.as_bytes().to_vec());
+            let err = engine.parse(&response, &query).unwrap_err();
+            assert_eq!(FailureKind::from(&err), FailureKind::Http);
+        }
     }
 }

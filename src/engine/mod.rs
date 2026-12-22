@@ -452,6 +452,11 @@ pub trait Engine: Send + Sync {
         query: &Query,
     ) -> Result<Vec<EngineItem>, EngineError>;
 
+    /// Whether `parse` should receive non-2xx responses with this HTTP status.
+    fn accepts_status(&self, _status: u16) -> bool {
+        false
+    }
+
     /// Whether this engine can answer the query at all.
     ///
     /// The default keeps ordinary engines unchanged. Syntax-gated engines can

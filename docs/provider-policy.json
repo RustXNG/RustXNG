@@ -1580,7 +1580,7 @@
       "access_method": "Documented keyless JSON API (Digital Agency e-Gov Laws API v2)",
       "terms_url": "https://laws.e-gov.go.jp/terms",
       "documentation_url": "https://www.digital.go.jp/resources/open_data/public_data_license_v1.0",
-      "review_date": "2026-12-20",
+      "review_date": "2026-12-22",
       "status": "reviewed_allowed_for_scope",
       "standard_allowed": true,
       "minimum_spacing_ms": 1100,
@@ -1592,7 +1592,7 @@
         "Triggered only on Japanese queries to avoid unnecessary requests"
       ],
       "access_scope": "documented_public_government_api",
-      "source_sha256": "6270aac9cd9f0ae8bd76165e08dd0021076522caeec9abb88f670f143b264042"
+      "source_sha256": "b361418812d6b6a1542bd1e926497d987b5902d15da30100c66754474625c07a"
     },
     "context_dev": {
       "review_date": "2026-12-20",

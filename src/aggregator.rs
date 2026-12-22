@@ -1808,7 +1808,7 @@ impl Searcher {
         let engine_request = engine
             .build_request(query, request.pageno)
             .map_err(|error| FailureKind::from(&error))?;
-        let response = self
+        let response = match self
             .network
             .fetch_before(
                 engine_request,
@@ -1818,10 +1818,18 @@ impl Searcher {
                 engine.proxy(),
             )
             .await
-            .map_err(|error| {
+        {
+            Ok(response) => response,
+            Err(crate::network::NetworkError::Status { response, .. })
+                if engine.accepts_status(response.status) =>
+            {
+                *response
+            }
+            Err(error) => {
                 tracing::debug!(engine = %engine.name(), %error, "engine request failed");
-                error.failure_kind()
-            })?;
+                return Err(error.failure_kind());
+            }
+        };
         let items = engine.parse(&response, query).map_err(|error| {
             tracing::debug!(engine = %engine.name(), %error, "engine response rejected");
             FailureKind::from(&error)
@@ -4883,5 +4891,91 @@ mod tests {
             &request,
             close
         ));
+    }
+
+    #[tokio::test]
+    async fn accepts_status_passes_non_2xx_response_to_engine_parse() {
+        use crate::engine::{Engine, EngineItem, EngineMeta, EngineRequest, EngineResponse};
+
+        struct StatusAwareEngine {
+            meta: EngineMeta,
+            url: String,
+        }
+
+        impl Engine for StatusAwareEngine {
+            fn meta(&self) -> &EngineMeta {
+                &self.meta
+            }
+
+            fn build_request(
+                &self,
+                _query: &Query,
+                _pageno: u32,
+            ) -> Result<EngineRequest, crate::engine::EngineError> {
+                Ok(EngineRequest::get(self.url.clone()))
+            }
+
+            fn accepts_status(&self, status: u16) -> bool {
+                status == 404
+            }
+
+            fn parse(
+                &self,
+                response: &EngineResponse,
+                _query: &Query,
+            ) -> Result<Vec<EngineItem>, crate::engine::EngineError> {
+                assert_eq!(response.status, 404);
+                Ok(Vec::new())
+            }
+        }
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let app = axum::Router::new().route(
+                "/empty",
+                axum::routing::get(|| async {
+                    (axum::http::StatusCode::NOT_FOUND, r#"{"code":"404001"}"#)
+                }),
+            );
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let mut settings = Settings::defaults();
+        settings.search.local_index_path.clear();
+        settings.search.wikipedia_index_path.clear();
+        let mut config =
+            crate::settings::EngineConfig::new("status-aware", "status_aware", "sa", &["general"]);
+        config.base_url = Some(format!("http://{addr}"));
+        config.disabled = Some(false);
+        settings.engines = vec![config.clone()];
+        let searcher = Searcher::new(settings).unwrap();
+        let engine: EngineHandle = Arc::new(StatusAwareEngine {
+            meta: EngineMeta::from_config(
+                &config,
+                crate::engine::EngineDefaults {
+                    categories: &["general"],
+                    shortcut: "sa",
+                    paging: false,
+                    time_range_support: false,
+                    safesearch: false,
+                    language_support: false,
+                    weight: 1.0,
+                    timeout: 2.0,
+                },
+            ),
+            url: format!("http://{addr}/empty"),
+        });
+        let request = SearchRequest::new(Query::parse("test", &searcher.registry, &[]));
+        let outcome = searcher
+            .run_engine_inner(
+                &engine,
+                &request,
+                Duration::from_secs(2),
+                Instant::now() + Duration::from_secs(2),
+            )
+            .await;
+        assert_eq!(outcome.unwrap().len(), 0);
+        server.abort();
     }
 }

@@ -2318,9 +2318,8 @@ paths:
           in: query
           schema:
             type: integer
-            minimum: 1
-            maximum: 20000
-          description: Character limit for markdown/raw (default 4000)
+            minimum: 0
+          description: Character limit for markdown/raw (default 4000; 0 means no extra cap beyond fetch and Markdown byte limits)
         - name: include_fingerprint
           in: query
           schema:
@@ -2431,8 +2430,8 @@ paths:
                       - chunks
                 max_chars:
                   type: integer
-                  minimum: 1
-                  maximum: 20000
+                  minimum: 0
+                  description: Character limit for markdown/raw per page (default 4000; 0 means no extra cap beyond fetch and Markdown byte limits)
                 include_fingerprint:
                   type: boolean
                 accept_language:

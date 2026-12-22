@@ -118,7 +118,7 @@ records・raw は空）。抽出には `pdftotext`（Poppler）が必要。
 SSRF・robots チェックが再実行され、条件付き validator は最初の文書
 だけに適用される。
 
-`max_chars` は `read_page` と同じ範囲（既定 4000、上限 20000）。`markdown`/`raw` が
+`max_chars` は既定 4000。任意の文字数上限を指定でき、`0` で文字数上限を無効化（取得ボディ上限と Markdown バイト上限は引き続き適用。`POST /scrape` は全件合計の `markdown`/`raw` を 16 MiB 以内に収め、超過時は `truncated` / `truncated_by_budget` を設定）。`markdown`/`raw` が
 それで切られたとき `truncated: true`。`url` は最終配信 URL（リダイレクト後）で、
 `links` もそれを基準に解決される。`fingerprint` は可読本文全体のハッシュなので
 `max_chars` とは無関係に安定し、`/crawl` の同名フィールドと比較できる。
