@@ -31,10 +31,7 @@ def summary(ranks: list[int | None]) -> dict:
             "mrr@10": round(sum(1 / r for r in ranks if r is not None and r <= 10) / n, 6) if n else 0}
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output", type=Path, required=True)
-    args = parser.parse_args()
+def build_report() -> dict:
     gold_path = ROOT / "bench/quality-questions-100.json"
     golds = {row["id"]: row["gold"] for row in json.loads(gold_path.read_text(encoding="utf-8"))["queries"]}
     archives = []
@@ -64,9 +61,21 @@ def main() -> None:
                               "Numeric/stable/current/latest path segments retain the legacy version-alias rule.",
                               "No retained Exa or Tavily per-question content archive is present; their published scores were not recomputed."],
               "archives": archives}
+    return report
+
+
+def render(report: dict) -> str:
+    return json.dumps(report, ensure_ascii=False, indent=2) + "\n"
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output", type=Path, required=True)
+    args = parser.parse_args()
+    report = build_report()
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
-    for item in archives:
+    args.output.write_text(render(report), encoding="utf-8", newline="\n")
+    for item in report["archives"]:
         print(item["source"], item["legacy_recomputed"]["hit@1"], "->", item["corrected"]["hit@1"], "changed rows", len(item["changed_rows"]))
 
 
