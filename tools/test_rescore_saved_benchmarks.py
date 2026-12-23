@@ -1,4 +1,5 @@
 import difflib
+import json
 import unittest
 
 import rescore_saved_benchmarks as rescore
@@ -18,9 +19,9 @@ class SavedRescoreTest(unittest.TestCase):
             self.fail("Saved rescore is stale; rerun tools/rescore_saved_benchmarks.py "
                       f"--output {SAVED.relative_to(rescore.ROOT)}\n{diff}")
 
-    def test_gold_file_reference_exists(self):
-        report = rescore.build_report()
-        self.assertTrue((rescore.ROOT / report["gold_file"]).is_file())
+    def test_saved_gold_file_reference_exists(self):
+        saved = json.loads(SAVED.read_text(encoding="utf-8"))
+        self.assertTrue((rescore.ROOT / saved["gold_file"]).is_file(), saved["gold_file"])
 
 
 if __name__ == "__main__":
