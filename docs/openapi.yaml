@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: RustXNG HTTP API
-  version: 1.3.0
+  version: 1.4.0
   description: >
     The machine-readable (JSON-returning) routes of the RustXNG HTTP API.
 
@@ -2319,7 +2319,9 @@ paths:
           schema:
             type: integer
             minimum: 0
-          description: Character limit for markdown/raw (default 4000; 0 means no extra cap beyond fetch and Markdown byte limits)
+          description: >-
+            Character limit for markdown/raw (default 4000; 0 means no extra cap
+            beyond fetch and Markdown byte limits)
         - name: include_fingerprint
           in: query
           schema:
@@ -2431,7 +2433,9 @@ paths:
                 max_chars:
                   type: integer
                   minimum: 0
-                  description: Character limit for markdown/raw per page (default 4000; 0 means no extra cap beyond fetch and Markdown byte limits)
+                  description: >-
+                    Character limit for markdown/raw per page (default 4000; 0
+                    means no extra cap beyond fetch and Markdown byte limits)
                 include_fingerprint:
                   type: boolean
                 accept_language:

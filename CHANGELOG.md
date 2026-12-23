@@ -3,6 +3,24 @@
 
 このファイルの形式は [Keep a Changelog](https://keepachangelog.com/ja/1.1.0/) に従います。バージョニング方針は本文末尾の「セマンティックバージョニング」を参照してください。
 
+## [1.4.0](https://github.com/RustXNG/RustXNG/compare/v1.3.0...v1.4.0) (2026-12-23)
+
+
+### Features
+
+* **engines:** add an official documentation catalog and gentler 429 handling ([#215](https://github.com/RustXNG/RustXNG/issues/215)) ([bab63b9](https://github.com/RustXNG/RustXNG/commit/bab63b9da477efe7c8f2d8257565d993f83d45b5))
+* **engines:** add optional TinySearch engine ([#206](https://github.com/RustXNG/RustXNG/issues/206)) ([0864dee](https://github.com/RustXNG/RustXNG/commit/0864dee9c948d196a1611fe079bd85fc30949069))
+* **index:** add bulk import and optional cross-encoder reranking ([#216](https://github.com/RustXNG/RustXNG/issues/216)) ([987e336](https://github.com/RustXNG/RustXNG/commit/987e336eed5e3a99432bb446f224e445a7bfdad8))
+
+
+### Bug Fixes
+
+* **cli,settings:** support IPv6 bind addresses and --bind= flag ([#210](https://github.com/RustXNG/RustXNG/issues/210)) ([d635fc9](https://github.com/RustXNG/RustXNG/commit/d635fc94e82f3b56ac58dbf62c9df7a3f87b260f))
+* **engines:** preserve Context.dev publication dates ([#213](https://github.com/RustXNG/RustXNG/issues/213)) ([ea8fef5](https://github.com/RustXNG/RustXNG/commit/ea8fef5b5800707abdc8931d0a4ad3731f4a79f2))
+* **mcp,egov_laws,scrape,ci:** resolve open issues [#200](https://github.com/RustXNG/RustXNG/issues/200)-[#202](https://github.com/RustXNG/RustXNG/issues/202) and CI failures ([#203](https://github.com/RustXNG/RustXNG/issues/203)) ([d4031fc](https://github.com/RustXNG/RustXNG/commit/d4031fca4bfacb846b942ef54f5a28548fe19e4d))
+* **plugins:** skip UTC fallback for unknown places in time_zone plugin ([#208](https://github.com/RustXNG/RustXNG/issues/208)) ([ad7d3b8](https://github.com/RustXNG/RustXNG/commit/ad7d3b84e99257e9e7a0511c18948c0247a8bb05))
+* **site:** update domutils to 4.1.2 for six advisories ([#217](https://github.com/RustXNG/RustXNG/issues/217)) ([56d956c](https://github.com/RustXNG/RustXNG/commit/56d956cbb82dda0b54d615dc38cde521d37cbe9c))
+
 ## [1.3.0](https://github.com/RustXNG/RustXNG/compare/v1.2.0...v1.3.0) (2026-12-22)
 
 
