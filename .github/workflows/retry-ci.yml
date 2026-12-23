@@ -1,7 +1,7 @@
 name: retry-ci
 on:
   workflow_run:
-    workflows: [ci]
+    workflows: [ci, release-please]
     types: [completed]
 
 permissions:
@@ -11,20 +11,20 @@ jobs:
   retry:
     if: >-
       github.event.workflow_run.conclusion == 'failure' &&
-      github.event.workflow_run.run_attempt == 1 &&
-      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.run_attempt <= 3 &&
       github.event.workflow_run.head_repository.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
-      - name: Retry only failures before any build step ran
+      - name: Retry only jobs that no runner started
         env:
           GH_TOKEN: ${{ github.token }}
           RUN_ID: ${{ github.event.workflow_run.id }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
         run: |
-          jobs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/attempts/1/jobs?per_page=100")
+          jobs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/attempts/$ATTEMPT/jobs?per_page=100")
           if jq -e '
-            [.jobs[] | select(.conclusion == "failure")] |
+            [.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled")] |
             length > 0 and all(.[]; (.steps | length) == 0 or
               (.steps[0].name == "Set up job" and .steps[0].conclusion == "failure"))
           ' <<< "$jobs" >/dev/null; then
