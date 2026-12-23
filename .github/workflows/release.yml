@@ -353,7 +353,13 @@ jobs:
             # An assetless published release can be populated once.
             upload_flags=()
           fi
-          gh release edit "$RELEASE_TAG" --target "$SOURCE_SHA" --title "RustXNG $RELEASE_TAG" --notes-file "$RUNNER_TEMP/notes.md"
+          # The job token may not point a release at a commit whose workflow files
+          # differ from main. An existing tag already names the verified commit.
+          target=()
+          if ! gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$RELEASE_TAG" --silent 2>/dev/null; then
+            target=(--target "$SOURCE_SHA")
+          fi
+          gh release edit "$RELEASE_TAG" "${target[@]}" --title "RustXNG $RELEASE_TAG" --notes-file "$RUNNER_TEMP/notes.md"
           downloaded=$(mktemp -d)
           gh release upload "$RELEASE_TAG" dist/* "${upload_flags[@]}"
           gh release download "$RELEASE_TAG" --dir "$downloaded"
