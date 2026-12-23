@@ -58,6 +58,7 @@ for a quick start, then use this index.
 
 - [../CONTRIBUTING.md](../CONTRIBUTING.md): how to contribute
 - [engineering/CURRENT_STATE.md](engineering/CURRENT_STATE.md): current version, endpoints, verification results
+- [engineering/ROADMAP-V2.md](engineering/ROADMAP-V2.md): the plan from v1.4 to v2.0
 - [engineering/ROADMAP.md](engineering/ROADMAP.md): the v0.40.0–v1.0.0 roadmap and milestone criteria
 - [engineering/SSRF-MATRIX.md](engineering/SSRF-MATRIX.md): destination and redirect validation per outbound path
 - [engineering/DECISIONS.md](engineering/DECISIONS.md): design decisions (ADRs)

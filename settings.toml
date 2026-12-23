@@ -151,7 +151,7 @@ embedding_topk = 25
 [search.suspended_times]
 SearxEngineAccessDenied = 3600
 SearxEngineCaptcha = 3600
-SearxEngineTooManyRequests = 300
+SearxEngineTooManyRequests = 60
 # 連続 2 回タイムアウトしたエンジンを休ませる秒数。既定 0（無効）。
 # 遅いエンジンは early_stop_grace で打ち切るため、休止は必須ではない。
 # 有効にすると結果が減ることがある（実測で空結果が出た）。
@@ -190,7 +190,7 @@ hotkeys = "default"
 [outgoing]
 identified_ua = true
 # Public services with published per-host limits. Other hosts remain parallel.
-host_spacing_overrides = { "api.mwmbl.org" = 1100, "api.openverse.org" = 3100, "crates.io" = 1100, "developer.mozilla.org" = 1100, "eutils.ncbi.nlm.nih.gov" = 434, "export.arxiv.org" = 3100, "gitlab.com" = 1500, "hex.pm" = 1100, "laws.e-gov.go.jp" = 1100, "nominatim.openstreetmap.org" = 1100, "packagist.org" = 1100, "pub.dev" = 1100, "repology.org" = 1100, "rubygems.org" = 1100, "wiby.me" = 1100 }
+host_spacing_overrides = { "api.mwmbl.org" = 1100, "api.openverse.org" = 3100, "crates.io" = 1100, "developer.mozilla.org" = 1100, "eutils.ncbi.nlm.nih.gov" = 434, "export.arxiv.org" = 3100, "gitlab.com" = 1500, "hex.pm" = 1100, "laws.e-gov.go.jp" = 1100, "nominatim.openstreetmap.org" = 1100, "packagist.org" = 1100, "pub.dev" = 1100, "repology.org" = 1100, "rubygems.org" = 1100, "wiby.me" = 1100, "wikidata.org" = 200, "wikipedia.org" = 200 }
 # Additional trusted CA bundle for TLS-intercepting proxies (PEM).
 # ca_bundle = "/path/to/proxy-ca.pem"
 request_timeout = 4.0
@@ -294,6 +294,14 @@ engine = "mojeek"
 disabled = true
 shortcut = "mjk"
 categories = ["general", "web"]
+
+# Official documentation pages by title. Built into the binary; no requests.
+[[engines]]
+name = "doc catalog"
+engine = "doc_catalog"
+shortcut = "docs"
+categories = ["general", "it"]
+weight = 2.0
 
 [[engines]]
 name = "mwmbl"

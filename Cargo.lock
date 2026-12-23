@@ -2724,6 +2724,7 @@ dependencies = [
  "bzip2",
  "chrono",
  "encoding_rs",
+ "flate2",
  "futures",
  "getrandom 0.4.4",
  "http-body-util",

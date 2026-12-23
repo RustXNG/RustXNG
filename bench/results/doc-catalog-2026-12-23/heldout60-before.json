@@ -1,0 +1,3595 @@
+{
+  "base": "http://127.0.0.1:18991",
+  "params": {},
+  "send_language": false,
+  "questions": 60,
+  "hit@1": 14,
+  "hit@5": 26,
+  "hit@10": 26,
+  "domain_hit@5": 41,
+  "mrr@10": 0.321,
+  "median_ms": 909.4,
+  "median_bytes": 6870,
+  "errors": 0,
+  "rows": [
+    {
+      "id": "ho-01",
+      "lang": "en",
+      "query": "go context package cancel",
+      "gold": [
+        "https://pkg.go.dev/context"
+      ],
+      "category": "doc",
+      "rank": 2,
+      "domain_rank": 2,
+      "millis": 1278.8724370002456,
+      "urls": [
+        "http://godocs.io/context",
+        "https://pkg.go.dev/context?tab=licenses#",
+        "https://godoc.org/github.com/jbenet/go-context",
+        "https://golang.org/pkg/context",
+        "http://lobste.rs/c/wubkuz",
+        "https://www.nuget.org/packages/go.context/",
+        "https://godoc.org/gopkg.in/h2non/gentleman.v2/context",
+        "http://godoc.org/golang.org/x/net/context",
+        "https://pkg.go.dev/v.io@v0.2.0/v23/context",
+        "https://golangdocs.com/golang-context-package"
+      ],
+      "engines": [
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ]
+      ],
+      "bytes": 6886,
+      "unresponsive": 2
+    },
+    {
+      "id": "ho-02",
+      "lang": "en",
+      "query": "effective go style guide",
+      "gold": [
+        "https://go.dev/doc/effective_go"
+      ],
+      "category": "doc",
+      "rank": null,
+      "domain_rank": null,
+      "millis": 920.394478000162,
+      "urls": [
+        "http://freecomputerbooks.com/Effective-Go.html",
+        "https://developer.mozilla.org/en-US/docs/MDN/Writing_guidelines/Writing_style_guide",
+        "http://lobste.rs/s/wkithp/go_style_guide",
+        "https://google.github.io/styleguide/go/",
+        "https://golangweekly.com/issues/437",
+        "https://github.com/uber-go/guide",
+        "https://www.integralist.co.uk/posts/go-style-guide/",
+        "http://golang.org/doc/effective_go",
+        "https://en.wikipedia.org/wiki/Go_(programming_language)",
+        "http://www.nih.gov/nih-style-guide"
+      ],
+      "engines": [
+        [
+          "mwmbl"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "wikipedia"
+        ],
+        [
+          "mwmbl"
+        ]
+      ],
+      "bytes": 6746,
+      "unresponsive": 2
+    },
+    {
+      "id": "ho-03",
+      "lang": "en",
+      "query": "typescript utility types partial pick",
+      "gold": [
+        "https://www.typescriptlang.org/docs/handbook/utility-types"
+      ],
+      "category": "doc",
+      "rank": null,
+      "domain_rank": null,
+      "millis": 1148.422815000231,
+      "urls": [
+        "http://zerotomastery.io/blog/typescript-utility-types/",
+        "https://developer.mozilla.org/en-US/docs/Glossary/TypeScript",
+        "https://dev.to/murillonahas/a-little-about-typescript-utility-types-1epd",
+        "https://gist.github.com/flut1/15ae3c37adc52cc6a444ca0266d0f096",
+        "https://dev.to/smpnjn/series/17615",
+        "https://blog.apify.com/typescript-utility-types/",
+        "https://dev.to/apify/typescript-utility-types-when-and-how-to-use-them-1fh2",
+        "http://formidable.com/open-source/groqd/docs/utility-types",
+        "https://www.builder.io/blog/utility-types",
+        "https://github.com/KamilHs/type-samurai"
+      ],
+      "engines": [
+        [
+          "mwmbl"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ]
+      ],
+      "bytes": 6886,
+      "unresponsive": 2
+    },
+    {
+      "id": "ho-04",
+      "lang": "en",
+      "query": "vue computed properties guide",
+      "gold": [
+        "https://vuejs.org/guide/essentials/computed"
+      ],
+      "category": "doc",
+      "rank": null,
+      "domain_rank": 1,
+      "millis": 823.7394260004294,
+      "urls": [
+        "http://vuejs.org/v2/guide/computed",
+        "https://css-tricks.com/tag/vue-computed-properties/",
+        "https://github.com/vuejs/vue/issues/8421",
+        "https://scrimba.com/s0tb3q",
+        "http://stackoverflow.com/a/52462668",
+        "https://vuejs.org/v2/guide/computed.html",
+        "https://masteringjs.io/tutorials/vue/computed",
+        "https://rimdev.io/computed-side-effects",
+        "https://jsfiddle.net/VeVeO/pq0675jL/",
+        "https://developer.mozilla.org/en-US/docs/Web/JavaScript/Guide"
+      ],
+      "engines": [
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mdn"
+        ]
+      ],
+      "bytes": 6861,
+      "unresponsive": 2
+    },
+    {
+      "id": "ho-05",
+      "lang": "en",
+      "query": "svelte runes state",
+      "gold": [
+        "https://svelte.dev/docs/svelte/$state"
+      ],
+      "category": "doc",
+      "rank": null,
+      "domain_rank": 5,
+      "millis": 770.9056239991696,
+      "urls": [
+        "https://en.wikipedia.org/wiki/Svelte",
+        "https://developer.mozilla.org/en-US/docs/Web/API/PopStateEvent/state",
+        "https://developer.mozilla.org/en-US/docs/Glossary/State_machine",
+        "https://developer.mozilla.org/en-US/docs/Web/Privacy/Guides/State_Partitioning",
+        "https://svelte.dev/",
+        "https://developer.mozilla.org/en-US/docs/Web/API/XRRenderState",
+        "https://developer.mozilla.org/en-US/docs/Web/API/ValidityState",
+        "https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/downloads/State",
+        "https://developer.mozilla.org/en-US/docs/Web/API/PopStateEvent/PopStateEvent",
+        "https://developer.mozilla.org/en-US/docs/Web/API/CustomStateSet"
+      ],
+      "engines": [
+        [
+          "wikipedia",
+          "mwmbl"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "official site"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "mdn"
+        ]
+      ],
+      "bytes": 6005,
+      "unresponsive": 2
+    },
+    {
+      "id": "ho-06",
+      "lang": "en",
+      "query": "tailwind css dark mode configuration",
+      "gold": [
+        "https://tailwindcss.com/docs/dark-mode"
+      ],
+      "category": "doc",
+      "rank": null,
+      "domain_rank": 1,
+      "millis": 761.3329329997214,
+      "urls": [
+        "https://tailwindcss.com/",
+        "https://flowbite.com/docs/customize/dark-mode/",
+        "https://preline.co/docs/dark-mode.html",
+        "https://en.wikipedia.org/wiki/Tailwind_CSS",
+        "https://tw-elements.com/docs/standard/getting-started/dark-mode/",
+        "https://markdotto.com/blog/css-dark-mode",
+        "http://code.mendhak.com/css-dark-mode-toggle-sucks/",
+        "https://developer.mozilla.org/en-US/docs/Web/CSS/Reference/Values/color_value/light-dark",
+        "https://blog.tailwindcss.com/blog/tailwind-plus",
+        "https://kevq.uk/how-to-add-css-dark-mode-to-a-website/"
+      ],
+      "engines": [
+        [
+          "official site"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "wikipedia"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ]
+      ],
+      "bytes": 6624,
+      "unresponsive": 2
+    },
+    {
+      "id": "ho-07",
+      "lang": "en",
+      "query": "pandas merge join concatenate guide",
+      "gold": [
+        "https://pandas.pydata.org/docs/user_guide/merging"
+      ],
+      "category": "doc",
+      "rank": 1,
+      "domain_rank": 1,
+      "millis": 419.7082720002072,
+      "urls": [
+        "https://pandas.pydata.org/docs/user_guide/merging.html",
+        "https://www.iheavy.com/pandas-merge-vs-join/",
+        "https://pandas.pydata.org/pandas-docs/version/0.21.0/generated/pandas.merge.html",
+        "https://gist.github.com/mlgill/11334821",
+        "https://pandas.pydata.org/pandas-docs/version/0.22.0/generated/pandas.merge.html",
+        "https://developer.mozilla.org/en-US/docs/Web/SVG/Reference/Element/feMerge",
+        "https://developer.mozilla.org/en-US/docs/Web/SVG/Reference/Element/feMergeNode",
+        "https://developer.mozilla.org/en-US/docs/MDN/Writing_guidelines/Writing_style_guide",
+        "http://pandas.pydata.org/pandas-docs/stable/merging.html",
+        "http://pandas.pydata.org/pandas-docs/version/0.21/generated/pandas.merge.html"
+      ],
+      "engines": [
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ]
+      ],
+      "bytes": 6680,
+      "unresponsive": 2
+    },
+    {
+      "id": "ho-08",
+      "lang": "en",
+      "query": "scikit-learn cross validation",
+      "gold": [
+        "https://scikit-learn.org/stable/modules/cross_validation"
+      ],
+      "category": "doc",
+      "rank": null,
+      "domain_rank": null,
+      "millis": 791.3470840003356,
+      "urls": [
+        "https://stackoverflow.com/a/65868457",
+        "https://en.wikipedia.org/wiki/Scikit-learn",
+        "https://stackoverflow.com/a/19167712",
+        "http://www.cs.cmu.edu/~schneide/tut5/node42.html",
+        "https://stackoverflow.com/q/46698792",
+        "http://arxiv.org/abs/2202.10211",
+        "http://arxiv.org/abs/2202.00488",
+        "https://arxiv.org/abs/2506.14593",
+        "https://en.wikipedia.org/wiki/Boosting_(machine_learning)",
+        "https://developer.mozilla.org/en-US/docs/MDN/Community/Learn_forum"
+      ],
+      "engines": [
+        [
+          "mwmbl"
+        ],
+        [
+          "wikipedia"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "wikipedia"
+        ],
+        [
+          "mdn"
+        ]
+      ],
+      "bytes": 6849,
+      "unresponsive": 2
+    },
+    {
+      "id": "ho-09",
+      "lang": "en",
+      "query": "pytorch dataloader documentation",
+      "gold": [
+        "https://docs.pytorch.org/docs/stable/data",
+        "https://pytorch.org/docs/stable/data"
+      ],
+      "category": "doc",
+      "rank": null,
+      "domain_rank": 1,
+      "millis": 873.6995580002258,
+      "urls": [
+        "https://pytorch.org/audio",
+        "https://pytorch.org/cppdocs",
+        "http://pytorch.org/xla/release/1.5/_modules/torch_xla/distributed/parallel_loader.html",
+        "https://pytorch.org/xla/master/_modules/torch_xla/distributed/parallel_loader.html",
+        "https://pytorch.org/vision",
+        "https://visualstudiomagazine.com/articles/2020/09/10/pytorch-dataloader.aspx",
+        "https://nvidia-merlin.github.io/dataloader/main",
+        "https://reason.town/pytorch-dataloader-class/",
+        "https://www.sourcetrail.com/python/numpy/pytorch-dataloader-to-numpy-array/",
+        "https://sparrow.dev/pytorch-dataloader/"
+      ],
+      "engines": [
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ]
+      ],
+      "bytes": 7154,
+      "unresponsive": 2
+    },
+    {
+      "id": "ho-10",
+      "lang": "en",
+      "query": "scipy optimize minimize",
+      "gold": [
+        "https://docs.scipy.org/doc/scipy/reference/generated/scipy.optimize.minimize.html",
+        "https://docs.scipy.org/doc/scipy/reference/optimize.html"
+      ],
+      "category": "doc",
+      "rank": null,
+      "domain_rank": 2,
+      "millis": 1176.0137849996681,
+      "urls": [
+        "https://casrai.org/guides/scipy-optimize",
+        "https://docs.scipy.org/doc/scipy-1.4.0/reference/generated/scipy.optimize.shgo.html",
+        "https://stackoverflow.com/q/46698519",
+        "http://github.com/scipy/scipy/blob/v0.15.1/scipy/optimize/_minimize.py",
+        "https://stackoverflow.com/questions/57420237/scipy-optimize-minimize-always-returns-initial-guess-slsqp",
+        "https://github.com/scipy/scipy/blob/main/scipy/optimize/_minimize.py",
+        "https://linuxhint.com/scipy-optimize-curve_fit/",
+        "https://scicomp.stackexchange.com/q/32637",
+        "https://docs.scipy.org/doc/scipy-1.7.0/reference/generated/scipy.optimize.shgo.html",
+        "https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Intl/Locale/minimize"
+      ],
+      "engines": [
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mdn"
+        ]
+      ],
+      "bytes": 7412,
+      "unresponsive": 2
+    },
+    {
+      "id": "ho-11",
+      "lang": "en",
+      "query": "matplotlib subplots layout",
+      "gold": [
+        "https://matplotlib.org/stable/users/explain/axes",
+        "https://matplotlib.org/stable/api/_as_gen/matplotlib.pyplot.subplots",
+        "https://matplotlib.org/stable/gallery/subplots_axes_and_figures"
+      ],
+      "category": "doc",
+      "rank": null,
+      "domain_rank": null,
+      "millis": 732.1819910002887,
+      "urls": [
+        "https://thiago-bernardes-carvalho.medium.com/easier-subplots-layout-with-pythons-matplotlib-9912f4a5070a",
+        "https://www.askpython.com/python-modules/matplotlib/matplotlib-subplots",
+        "https://python-forum.io/thread-36714.html",
+        "http://blog.finxter.com/matplotlib-subplots",
+        "https://developer.mozilla.org/en-US/docs/Learn_web_development/Core/CSS_layout",
+        "http://stackoverflow.com/a/76343329",
+        "https://www.simplilearn.com/tutorials/python-tutorial/matplotlib#",
+        "https://github.com/juseg/absplots",
+        "http://stackoverflow.com/a/62006518",
+        "https://en.wikipedia.org/wiki/NetworkX"
+      ],
+      "engines": [
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "wikipedia"
+        ]
+      ],
+      "bytes": 7418,
+      "unresponsive": 2
+    },
+    {
+      "id": "ho-12",
+      "lang": "en",
+      "query": "pytest fixtures how to",
+      "gold": [
+        "https://docs.pytest.org/en/stable/how-to/fixtures",
+        "https://docs.pytest.org/en/stable/explanation/fixtures"
+      ],
+      "category": "doc",
+      "rank": null,
+      "domain_rank": 1,
+      "millis": 875.1999129999604,
+      "urls": [
+        "https://docs.pytest.org/en/4.6.x/fixture.html",
+        "https://casrai.org/guides/pytest-fixtures",
+        "https://spin.atomicobject.com/pytest-fixtures/",
+        "https://pytest.org/latest/fixture.html",
+        "http://hypothesis.works/articles/hypothesis-pytest-fixtures/",
+        "https://www.geeksforgeeks.org/fixtures-in-pytest/?ref=oin_asr17",
+        "http://lobste.rs/s/j8xgym/pytest_fixtures_are_magic",
+        "https://stackoverflow.com/a/54736376",
+        "https://developer.mozilla.org/en-US/docs/Web/HTML/How_to",
+        "https://leontrolski.github.io/fixtures.html"
+      ],
+      "engines": [
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "mwmbl"
+        ]
+      ],
+      "bytes": 6989,
+      "unresponsive": 2
+    },
+    {
+      "id": "ho-13",
+      "lang": "en",
+      "query": "sqlalchemy session basics",
+      "gold": [
+        "https://docs.sqlalchemy.org/en/20/orm/session_basics",
+        "https://docs.sqlalchemy.org/en/21/orm/session_basics"
+      ],
+      "category": "doc",
+      "rank": 3,
+      "domain_rank": 3,
+      "millis": 433.21250999997574,
+      "urls": [
+        "http://www.sqlalchemy.org/docs/20/orm/session_basics.html",
+        "https://sqlalche.me/e/14/orm/session_basics.html",
+        "https://docs.sqlalchemy.org/en/14/orm/session_basics.html",
+        "https://www.sqlalchemy.org/docs/21/orm/session_basics.html",
+        "http://www.sqlalchemy.org/docs/13/orm/session_basics.html",
+        "https://rogueamoeba.com/support/manuals/audiohijack?page=sessionbasics",
+        "https://speakerdeck.com/zzzeek/the-sqlalchemy-session-in-depth",
+        "http://sqlalche.me/e/orm/session_basics.html",
+        "https://stackoverflow.com/questions/19240862/sqlalchemy-session-object",
+        "https://pyvideo.org/pycon-ca-2012/the-sqlalchemy-session-in-depth.html"
+      ],
+      "engines": [
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ]
+      ],
+      "bytes": 7801,
+      "unresponsive": 2
+    },
+    {
+      "id": "ho-14",
+      "lang": "en",
+      "query": "celery periodic tasks beat",
+      "gold": [
+        "https://docs.celeryq.dev/en/stable/userguide/periodic-tasks",
+        "https://docs.celeryq.dev/en/latest/userguide/periodic-tasks"
+      ],
+      "category": "doc",
+      "rank": null,
+      "domain_rank": null,
+      "millis": 406.9378650001454,
+      "urls": [
+        "http://docs.celeryproject.org/en/4.0/userguide/periodic-tasks.html",
+        "http://github.com/celery/django-celery-beat",
+        "http://rahmonov.me/posts/periodic-tasks-with-celery/",
+        "https://pycoders.com/link/3994/web",
+        "http://docs.celeryproject.org/en/3.1/userguide/periodic-tasks.html",
+        "http://docs.celeryproject.org/en/3.0/userguide/periodic-tasks.html",
+        "https://cur.at/XdeYeAU?m=web",
+        "https://www.github.com/cclauss/django-celery-beat",
+        "http://stackoverflow.com/a/10738651",
+        "http://github.com/aohan237/dbeat"
+      ],
+      "engines": [
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ]
+      ],
+      "bytes": 7325,
+      "unresponsive": 2
+    },
+    {
+      "id": "ho-15",
+      "lang": "en",
+      "query": "redis sorted sets data type",
+      "gold": [
+        "https://redis.io/docs/latest/develop/data-types/sorted-sets"
+      ],
+      "category": "doc",
+      "rank": 1,
+      "domain_rank": 1,
+      "millis": 1163.1092460002037,
+      "urls": [
+        "https://redis.io/docs/latest/develop/data-types/sorted-sets/",
+        "https://redis.io/glossary/redis-sorted-sets/#",
+        "https://redis.io/docs/data-types/sorted-sets",
+        "https://redis.io/tutorials/howtos/leaderboard/",
+        "https://redis.io/redis-best-practices/time-series/time-series-bitfields/",
+        "https://redis.io/docs/latest/develop/use-cases/leaderboard/",
+        "https://www.percona.com/blog/valkey-and-redis-sorted-sets-leaderboards-and-beyond/",
+        "https://dragonflydb.io/guides/redis-sorted-sets",
+        "http://coderwall.com/p/vpe4ra/trim-redis-sorted-sets-to-a-max-number",
+        "http://stummjr.github.io/post/redis-sorted-sets/"
+      ],
+      "engines": [
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ]
+      ],
+      "bytes": 7114,
+      "unresponsive": 2
+    },
+    {
+      "id": "ho-16",
+      "lang": "en",
+      "query": "sqlite write-ahead logging",
+      "gold": [
+        "https://www.sqlite.org/wal.html",
+        "https://sqlite.org/wal.html"
+      ],
+      "category": "doc",
+      "rank": null,
+      "domain_rank": 1,
+      "millis": 750.1071779997801,
+      "urls": [
+        "https://sqlite.org",
+        "https://en.wikipedia.org/wiki/SQLite",
+        "https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/Network_Error_Logging",
+        "https://developer.mozilla.org/en-US/docs/Web/API/Document/write",
+        "https://en.wikipedia.org/wiki/Berkeley_DB",
+        "https://developer.mozilla.org/en-US/docs/Web/API/Clipboard/write",
+        "https://en.wikipedia.org/wiki/PostgreSQL",
+        "https://www.oracle.com/database/berkeley-db",
+        "https://www.postgresql.org",
+        "https://developer.mozilla.org/en-US/docs/Web/API/NDEFReader/write"
+      ],
+      "engines": [
+        [
+          "official site"
+        ],
+        [
+          "wikipedia"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "wikipedia"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "wikipedia"
+        ],
+        [
+          "official site"
+        ],
+        [
+          "official site"
+        ],
+        [
+          "mdn"
+        ]
+      ],
+      "bytes": 5443,
+      "unresponsive": 3
+    },
+    {
+      "id": "ho-17",
+      "lang": "en",
+      "query": "mariadb create table syntax",
+      "gold": [
+        "https://mariadb.com/docs/server/reference/sql-statements/data-definition/create/create-table",
+        "https://mariadb.com/kb/en/create-table"
+      ],
+      "category": "doc",
+      "rank": null,
+      "domain_rank": null,
+      "millis": 1263.6969189998126,
+      "urls": [
+        "https://en.wikipedia.org/wiki/MariaDB",
+        "https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/table",
+        "https://developer.mozilla.org/en-US/docs/Learn_web_development/Core/Structuring_content/Table_accessibility",
+        "https://developer.mozilla.org/en-US/docs/WebAssembly/Reference/Definitions/table",
+        "https://en.wikipedia.org/wiki/Comparison_of_relational_database_management_systems",
+        "https://en.wikipedia.org/wiki/Hierarchical_and_recursive_queries_in_SQL",
+        "https://mariadb.org",
+        "https://developer.mozilla.org/en-US/docs/WebAssembly/Reference/JavaScript_interface/Table",
+        "https://developer.mozilla.org/en-US/docs/Learn_web_development/Core/Structuring_content/HTML_table_basics",
+        "https://developer.mozilla.org/en-US/docs/Web/CSS/Guides/Table"
+      ],
+      "engines": [
+        [
+          "wikipedia"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "wikipedia"
+        ],
+        [
+          "wikipedia"
+        ],
+        [
+          "official site"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "mdn"
+        ]
+      ],
+      "bytes": 5819,
+      "unresponsive": 3
+    },
+    {
+      "id": "ho-18",
+      "lang": "en",
+      "query": "terraform s3 backend",
+      "gold": [
+        "https://developer.hashicorp.com/terraform/language/backend/s3"
+      ],
+      "category": "doc",
+      "rank": null,
+      "domain_rank": null,
+      "millis": 1776.7964260001463,
+      "urls": [
+        "https://devopscube.com/setup-terraform-remote-state-s3-dynamodb/",
+        "https://spacelift.io/blog/terraform-s3-backend",
+        "https://stackoverflow.com/questions/50821075",
+        "https://www.terraform.io/docs/backends/types/s3.html",
+        "https://github.com/datasette/datasette-files-s3",
+        "https://mise.jdx.dev/dev-tools/backends/s3.html",
+        "https://www.travis-ci.com/blog/2021-10-01-terraform/",
+        "http://tahoe-lafs.org/trac/tahoe-lafs/ticket/1724",
+        "http://allmydata.org/trac/tahoe-lafs/ticket/1571",
+        "https://developer.mozilla.org/en-US/docs/Web/Security/Threat_modeling/Example_threat_model"
+      ],
+      "engines": [
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mdn"
+        ]
+      ],
+      "bytes": 7160,
+      "unresponsive": 2
+    },
+    {
+      "id": "ho-19",
+      "lang": "en",
+      "query": "ansible playbook intro",
+      "gold": [
+        "https://docs.ansible.com/projects/ansible/latest/playbook_guide/playbooks_intro",
+        "https://docs.ansible.com/ansible/latest/playbook_guide/playbooks_intro"
+      ],
+      "category": "doc",
+      "rank": null,
+      "domain_rank": null,
+      "millis": 705.5268959993555,
+      "urls": [
+        "https://en.wikipedia.org/wiki/Ansible_(software)",
+        "https://github.com/seii/bxms-ansible-playbook",
+        "http://www.jeffgeerling.com/comment/18416",
+        "http://major.io/p/try-lxc-ansible-playbook/",
+        "https://asciinema.org/a/9221",
+        "https://serverfault.com/q/696938",
+        "https://www.jeffgeerling.com/comment/9987",
+        "http://www.jeffgeerling.com/comment/18392",
+        "https://gist.github.com/phred/2897937",
+        "https://gist.github.com/pol/6189644"
+      ],
+      "engines": [
+        [
+          "wikipedia"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ]
+      ],
+      "bytes": 7024,
+      "unresponsive": 1
+    },
+    {
+      "id": "ho-20",
+      "lang": "en",
+      "query": "cmake add_executable command",
+      "gold": [
+        "https://cmake.org/cmake/help/latest/command/add_executable"
+      ],
+      "category": "doc",
+      "rank": null,
+      "domain_rank": 1,
+      "millis": 788.2895239999925,
+      "urls": [
+        "http://www.cmake.org/pipermail/cmake/2011-February/042896.html",
+        "http://cmake.org/cmake/help/v3.6/_sources/command/add_executable.rst.txt",
+        "https://www.cmake.org/cmake/help/latest/command/add_executable.html",
+        "https://developer.mozilla.org/en-US/docs/Web/WebDriver/Reference/BiDi/Modules/network/addIntercept",
+        "https://en.wikipedia.org/wiki/CMake",
+        "https://developer.mozilla.org/en-US/docs/Web/WebDriver/Reference/BiDi/Modules/script/addPreloadScript",
+        "https://developer.mozilla.org/en-US/docs/Web/WebDriver/Reference/Classic/Commands/AddCookie",
+        "https://stackoverflow.com/questions/62998300/should-cmake-add-executable-include-header-files",
+        "https://invent.kde.org/sdk/heaptrack/-/merge_requests/8/reports",
+        "https://docs.rs/cmake"
+      ],
+      "engines": [
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "wikipedia"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ]
+      ],
+      "bytes": 6452,
+      "unresponsive": 1
+    },
+    {
+      "id": "ho-21",
+      "lang": "en",
+      "query": "bash reference manual shell parameter expansion",
+      "gold": [
+        "https://www.gnu.org/software/bash/manual"
+      ],
+      "category": "doc",
+      "rank": 3,
+      "domain_rank": 1,
+      "millis": 836.180071999479,
+      "urls": [
+        "http://www.gnu.org/s/bash/manual/html_node/Shell-Parameter-Expansion.html",
+        "http://www.faqs.org/docs/bashman/bashref_29.html",
+        "https://www.gnu.org/software/bash/manual/html_node/Shell-Parameters.html",
+        "http://www.gnu.org/software/bash/manual/html_node/Shell-Expansions.html",
+        "https://lists.gnu.org/archive/html/bug-bash/2025-06/msg00150.html",
+        "https://en.wikipedia.org/wiki/Bash_(Unix_shell)",
+        "https://superuser.com/a/355265",
+        "https://stackoverflow.com/q/11239813",
+        "https://unix.stackexchange.com/a/337196",
+        "https://lists.gnu.org/archive/html/bug-bash/2019-01/msg00138.html"
+      ],
+      "engines": [
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "wikipedia"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ]
+      ],
+      "bytes": 6959,
+      "unresponsive": 1
+    },
+    {
+      "id": "ho-22",
+      "lang": "en",
+      "query": "zig language reference comptime",
+      "gold": [
+        "https://ziglang.org/documentation"
+      ],
+      "category": "doc",
+      "rank": null,
+      "domain_rank": 4,
+      "millis": 764.2048249999789,
+      "urls": [
+        "https://zig.guide/language-basics/comptime/",
+        "https://en.wikipedia.org/wiki/Zig_(programming_language)",
+        "http://matklad.github.io/2025/03/19/comptime-zig-orm.html",
+        "http://ziglang.org/learn/samples/",
+        "https://developer.mozilla.org/en-US/docs/Web/SVG/Reference/Attribute/systemLanguage",
+        "https://developer.mozilla.org/en-US/docs/Web/HTML",
+        "https://ziglang.org/",
+        "https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference",
+        "https://en.wikipedia.org/wiki/Compile-time_function_execution",
+        "https://en.wikipedia.org/wiki/Constexpr"
+      ],
+      "engines": [
+        [
+          "mwmbl"
+        ],
+        [
+          "wikipedia"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "official site"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "wikipedia"
+        ],
+        [
+          "wikipedia"
+        ]
+      ],
+      "bytes": 6030,
+      "unresponsive": 1
+    },
+    {
+      "id": "ho-23",
+      "lang": "en",
+      "query": "elixir genserver docs",
+      "gold": [
+        "https://hexdocs.pm/elixir/GenServer",
+        "https://hexdocs.pm/elixir/genservers"
+      ],
+      "category": "doc",
+      "rank": 1,
+      "domain_rank": 1,
+      "millis": 387.1304720005355,
+      "urls": [
+        "https://hexdocs.pm/elixir/GenServer.html",
+        "http://elixirforum.com/tags/genserver",
+        "https://users.rust-lang.org/t/genserver-elixir-inspired-actors/79864",
+        "http://openmymind.net/Learning-Elixir-GenServer-Part-2/",
+        "http://stackoverflow.com/a/39769711",
+        "http://openmymind.net/Learning-Elixir-GenServer-Part-1/",
+        "http://elixir-lang.org/docs",
+        "https://developer.mozilla.org/en-US/docs/MDN",
+        "https://fly.io/docs/elixir",
+        "https://elixir-lang.org/downloads/cheatsheets/gen-server.pdf"
+      ],
+      "engines": [
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ]
+      ],
+      "bytes": 6975,
+      "unresponsive": 1
+    },
+    {
+      "id": "ho-24",
+      "lang": "en",
+      "query": "ruby array methods documentation",
+      "gold": [
+        "https://docs.ruby-lang.org/en"
+      ],
+      "category": "doc",
+      "rank": null,
+      "domain_rank": null,
+      "millis": 1025.9302169997682,
+      "urls": [
+        "https://bugs.ruby-lang.org/issues/16987",
+        "https://codeahoy.com/learn/ruby/ch22/",
+        "https://en.wikipedia.org/wiki/Ruby_(programming_language)",
+        "https://stackoverflow.com/a/2381242",
+        "https://developer.mozilla.org/en-US/docs/Glossary/Ruby",
+        "https://en.wikipedia.org/wiki/Ruby_syntax",
+        "https://en.wikipedia.org/wiki/Associative_array",
+        "https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/ruby",
+        "https://developer.mozilla.org/en-US/docs/Learn_web_development/Core/Scripting/Useful_string_methods",
+        "https://www.ruby-lang.org/"
+      ],
+      "engines": [
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "wikipedia"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "wikipedia"
+        ],
+        [
+          "wikipedia"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "official site"
+        ]
+      ],
+      "bytes": 6231,
+      "unresponsive": 1
+    },
+    {
+      "id": "ho-25",
+      "lang": "en",
+      "query": "php array_map function manual",
+      "gold": [
+        "https://www.php.net/manual/en/function.array-map.php"
+      ],
+      "category": "doc",
+      "rank": null,
+      "domain_rank": 4,
+      "millis": 868.2348140000613,
+      "urls": [
+        "https://onlinephp.io/array_map/manual",
+        "http://phpjs.org/php/array/array_map/",
+        "https://www.jooq.org/doc/3.20/manual/sql-building/column-expressions/array-functions/array-map-function/",
+        "http://www.php.net/array_map",
+        "http://locutus.io/php/array/array_map/",
+        "http://knowthecode.io/docx/php/array_map",
+        "https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array/map",
+        "https://en.wikipedia.org/wiki/Anonymous_function",
+        "https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array/flatMap",
+        "https://en.wikipedia.org/wiki/Map_(higher-order_function)"
+      ],
+      "engines": [
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "wikipedia"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "wikipedia"
+        ]
+      ],
+      "bytes": 6635,
+      "unresponsive": 1
+    },
+    {
+      "id": "ho-26",
+      "lang": "en",
+      "query": "laravel eloquent relationships",
+      "gold": [
+        "https://laravel.com/docs"
+      ],
+      "category": "doc",
+      "rank": null,
+      "domain_rank": 2,
+      "millis": 511.46662199971615,
+      "urls": [
+        "https://laravel-news.com/laravel-scout-practical-guide",
+        "https://laravel.com/framework/docs/eloquent-relationships#counting-related-models",
+        "https://github.com/cybercog/laravel-eloquent-flag",
+        "https://laravel-news.com/compoships",
+        "https://lighthouse-php.com/master/eloquent/relationships",
+        "https://stackoverflow.com/a/12941593",
+        "https://github.com/BKWLD/cloner",
+        "https://stackoverflow.com/q/19386962",
+        "https://pineco.de/search-eloquent-relationships/",
+        "https://stackoverflow.com/a/69018066"
+      ],
+      "engines": [
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ]
+      ],
+      "bytes": 7097,
+      "unresponsive": 1
+    },
+    {
+      "id": "ho-27",
+      "lang": "en",
+      "query": "rust tokio select macro tutorial",
+      "gold": [
+        "https://tokio.rs/tokio/tutorial/select"
+      ],
+      "category": "doc",
+      "rank": null,
+      "domain_rank": null,
+      "millis": 922.3129760002848,
+      "urls": [
+        "https://developer.mozilla.org/en-US/docs/WebAssembly/Guides/Rust_to_Wasm",
+        "https://en.wikipedia.org/wiki/Entry_point",
+        "https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/select",
+        "https://developer.mozilla.org/en-US/docs/Web/API/Canvas_API/Tutorial",
+        "https://developer.mozilla.org/en-US/docs/Learn_web_development/Extensions/Forms/Customizable_select",
+        "https://developer.mozilla.org/en-US/docs/Learn_web_development/Extensions/Forms/Customizable_select_listboxes",
+        "https://developer.mozilla.org/en-US/docs/Web/API/WebGL_API/Tutorial",
+        "https://developer.mozilla.org/en-US/docs/Web/API/XRSession/select_event",
+        "https://developer.mozilla.org/en-US/docs/Web/Accessibility/ARIA/Reference/Roles/select_role",
+        "https://developer.mozilla.org/en-US/docs/Web/Progressive_web_apps/Tutorials/CycleTracker"
+      ],
+      "engines": [
+        [
+          "mdn"
+        ],
+        [
+          "wikipedia"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "mdn"
+        ]
+      ],
+      "bytes": 6054,
+      "unresponsive": 3
+    },
+    {
+      "id": "ho-28",
+      "lang": "en",
+      "query": "axum rust crate docs",
+      "gold": [
+        "https://docs.rs/axum"
+      ],
+      "category": "doc",
+      "rank": null,
+      "domain_rank": null,
+      "millis": 1159.1946409998855,
+      "urls": [
+        "https://developer.mozilla.org/en-US/docs/WebAssembly/Guides/Rust_to_Wasm",
+        "https://developer.mozilla.org/en-US/docs/MDN",
+        "https://en.wikipedia.org/wiki/Actor_model",
+        "https://developer.mozilla.org/en-US/docs/MDN/Community/Translated_content",
+        "https://developer.mozilla.org/en-US/docs/MDN/Community/Roles_teams",
+        "https://developer.mozilla.org/en-US/docs/MDN/Writing_guidelines/Criteria_for_inclusion",
+        "https://developer.mozilla.org/en-US/docs/MDN/Writing_guidelines/Howto/Markdown_in_MDN",
+        "https://developer.mozilla.org/en-US/docs/MDN/Writing_guidelines/Changelog",
+        "https://developer.mozilla.org/en-US/docs/MDN/Community/Getting_started",
+        "https://developer.mozilla.org/en-US/docs/Web/JavaScript/Guide/Resource_management"
+      ],
+      "engines": [
+        [
+          "mdn"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "wikipedia"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "mdn"
+        ]
+      ],
+      "bytes": 7140,
+      "unresponsive": 3
+    },
+    {
+      "id": "ho-29",
+      "lang": "en",
+      "query": "css flexbox mdn guide",
+      "gold": [
+        "https://developer.mozilla.org/en-US/docs/Web/CSS/Guides/Flexible_box_layout",
+        "https://developer.mozilla.org/en-US/docs/Learn_web_development/Core/CSS_layout/Flexbox",
+        "https://developer.mozilla.org/en-US/docs/Web/CSS/CSS_flexible_box_layout"
+      ],
+      "category": "doc",
+      "rank": 1,
+      "domain_rank": 1,
+      "millis": 1327.0505150003373,
+      "urls": [
+        "https://developer.mozilla.org/en-US/docs/Web/CSS/Guides/Flexible_box_layout/Basic_concepts",
+        "https://developer.mozilla.org/en-US/docs/Web/CSS/Guides/Flexible_box_layout/Use_cases",
+        "https://developer.mozilla.org/en-US/docs/Web/CSS/Guides/Box_alignment/In_flexbox",
+        "https://developer.mozilla.org/en-US/docs/Learn_web_development/Core/CSS_layout/Flexbox",
+        "https://developer.mozilla.org/en-US/docs/MDN/Writing_guidelines/Writing_style_guide",
+        "https://developer.mozilla.org/en-US/docs/Glossary/Flexbox",
+        "https://developer.mozilla.org/en-US/docs/Learn_web_development/Core/CSS_layout/Test_your_skills/Flexbox",
+        "https://developer.mozilla.org/en-US/docs/MDN/Writing_guidelines/Page_structures/Code_examples",
+        "https://developer.mozilla.org/en-US/docs/MDN",
+        "https://developer.mozilla.org/en-US/docs/Web/JavaScript/Guide"
+      ],
+      "engines": [
+        [
+          "mdn"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "mdn"
+        ]
+      ],
+      "bytes": 6458,
+      "unresponsive": 3
+    },
+    {
+      "id": "ho-30",
+      "lang": "en",
+      "query": "webpack code splitting",
+      "gold": [
+        "https://webpack.js.org/guides/code-splitting"
+      ],
+      "category": "doc",
+      "rank": null,
+      "domain_rank": null,
+      "millis": 1172.3810780003987,
+      "urls": [
+        "https://developer.mozilla.org/en-US/docs/Glossary/Code_splitting",
+        "https://en.wikipedia.org/wiki/Webpack",
+        "https://github.com/webpack/webpack",
+        "https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/code",
+        "https://developer.mozilla.org/en-US/docs/Learn_web_development/Getting_started/Environment_setup/Code_editors",
+        "https://en.wikipedia.org/wiki/Next.js",
+        "https://en.wikipedia.org/wiki/Ruby_on_Rails",
+        "https://nextjs.org",
+        "https://rubyonrails.org",
+        "https://developer.mozilla.org/en-US/docs/Glossary/Code_unit"
+      ],
+      "engines": [
+        [
+          "mdn"
+        ],
+        [
+          "wikipedia"
+        ],
+        [
+          "official site"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "wikipedia"
+        ],
+        [
+          "wikipedia"
+        ],
+        [
+          "official site"
+        ],
+        [
+          "official site"
+        ],
+        [
+          "mdn"
+        ]
+      ],
+      "bytes": 5655,
+      "unresponsive": 3
+    },
+    {
+      "id": "ho-31",
+      "lang": "en",
+      "query": "jest mock functions",
+      "gold": [
+        "https://jestjs.io/docs/mock-functions",
+        "https://jestjs.io/docs/mock-function-api"
+      ],
+      "category": "doc",
+      "rank": 2,
+      "domain_rank": 2,
+      "millis": 807.3400819994276,
+      "urls": [
+        "https://www.w3resource.com/jest/mock-functions.php",
+        "http://jestjs.io/docs/mock-functions",
+        "https://www.w3resource.com/jest/mock-functions-api-reference.php",
+        "https://stackoverflow.com/q/72857425",
+        "http://testthat.r-lib.org/reference/with_mock.html",
+        "https://devhints.io/bun-mock-functions",
+        "https://stackoverflow.com/q/67391987",
+        "https://vitest.dev/guide/learn/mock-functions",
+        "http://www.erlang.org/pipermail/erlang-questions/2006-September/022679.html",
+        "https://developer.mozilla.org/en-US/docs/Web/JavaScript/Guide/Functions"
+      ],
+      "engines": [
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mdn"
+        ]
+      ],
+      "bytes": 7196,
+      "unresponsive": 2
+    },
+    {
+      "id": "ho-32",
+      "lang": "en",
+      "query": "playwright locators",
+      "gold": [
+        "https://playwright.dev/docs/locators"
+      ],
+      "category": "doc",
+      "rank": null,
+      "domain_rank": null,
+      "millis": 762.9404049994264,
+      "urls": [
+        "https://www.testmuai.com/blog/playwright-locators/",
+        "https://momentic.ai/blog/playwright-locators-guide",
+        "https://argos-ci.com/blog/playwright-locators",
+        "https://en.wikipedia.org/wiki/Garland_Anderson_(playwright)",
+        "https://en.wikipedia.org/wiki/Mary_Kelly_(playwright)",
+        "https://en.wikipedia.org/wiki/List_of_Russian_explorers",
+        "https://developer.mozilla.org/en-US/docs/Learn_web_development/Howto/Web_mechanics/What_is_a_URL",
+        "https://addons.opera.com/de/extensions/details/selectorshub/",
+        "https://en.wikipedia.org/wiki/Elsbeth_(TV_series)",
+        "https://en.wikipedia.org/wiki/List_of_The_Dick_Van_Dyke_Show_episodes"
+      ],
+      "engines": [
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "wikipedia"
+        ],
+        [
+          "wikipedia"
+        ],
+        [
+          "wikipedia"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "wikipedia"
+        ],
+        [
+          "wikipedia"
+        ]
+      ],
+      "bytes": 6136,
+      "unresponsive": 2
+    },
+    {
+      "id": "ho-33",
+      "lang": "en",
+      "query": "helm chart template guide",
+      "gold": [
+        "https://helm.sh/docs/chart_template_guide"
+      ],
+      "category": "doc",
+      "rank": 1,
+      "domain_rank": 1,
+      "millis": 781.7734299997028,
+      "urls": [
+        "https://helm.sh/docs/chart_template_guide",
+        "https://github.com/mashanm/helm-library",
+        "https://phabricator.wikimedia.org/T226660",
+        "http://www.lucidchart.com/pages/excel-flowchart-template",
+        "http://www.lucidchart.com/pages/powerpoint-flowchart-template",
+        "https://developer.mozilla.org/en-US/docs/Web/CSS/Guides/Grid_layout/Grid_template_areas",
+        "https://github.com/DrewCyber/mycharts",
+        "http://stackoverflow.com/a/71017076",
+        "https://developer.mozilla.org/en-US/docs/Web/JavaScript/Guide",
+        "https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Template_literals"
+      ],
+      "engines": [
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "mdn"
+        ]
+      ],
+      "bytes": 7232,
+      "unresponsive": 2
+    },
+    {
+      "id": "ho-34",
+      "lang": "en",
+      "query": "prometheus query functions rate",
+      "gold": [
+        "https://prometheus.io/docs/prometheus/latest/querying/functions"
+      ],
+      "category": "doc",
+      "rank": null,
+      "domain_rank": 1,
+      "millis": 820.0132910005777,
+      "urls": [
+        "https://prometheus.io/docs/querying/functions/",
+        "http://cloud.google.com/bigquery/docs/reference/standard-sql/federated_query_functions",
+        "https://prometheus.io/docs/guides/query-log/",
+        "https://www.elastic.co/what-is/promql",
+        "https://en.wikipedia.org/wiki/Prometheus_(software)",
+        "https://developer.mozilla.org/en-US/docs/Web/JavaScript/Guide/Functions",
+        "https://developer.mozilla.org/en-US/docs/Web/CSS/Guides/Easing_functions",
+        "https://developer.mozilla.org/en-US/docs/Web/CSS/Reference/Values/Functions",
+        "https://en.wikipedia.org/wiki/Time_series_database",
+        "https://en.wikipedia.org/wiki/Ted_Bundy"
+      ],
+      "engines": [
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "wikipedia"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "wikipedia"
+        ],
+        [
+          "wikipedia"
+        ]
+      ],
+      "bytes": 6606,
+      "unresponsive": 2
+    },
+    {
+      "id": "ho-35",
+      "lang": "en",
+      "query": "systemd service unit file options",
+      "gold": [
+        "https://www.freedesktop.org/software/systemd/man/latest/systemd.service",
+        "https://man7.org/linux/man-pages/man5/systemd.service"
+      ],
+      "category": "doc",
+      "rank": null,
+      "domain_rank": null,
+      "millis": 1200.377078999736,
+      "urls": [
+        "https://en.wikipedia.org/wiki/Systemd",
+        "https://developer.mozilla.org/en-US/docs/Glossary/Code_unit",
+        "https://developer.mozilla.org/en-US/docs/Web/API/Service_Worker_API",
+        "https://developer.mozilla.org/en-US/docs/Web/SVG/Reference/Attribute/kernelUnitLength",
+        "https://en.wikipedia.org/wiki/Symbolic_link",
+        "https://en.wikipedia.org/wiki/Firewalld",
+        "https://systemd.io/",
+        "https://developer.mozilla.org/en-US/docs/Web/WebDriver/Reference/Capabilities/firefoxOptions",
+        "https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/manifest.json/options_ui",
+        "https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/user_interface/Options_pages"
+      ],
+      "engines": [
+        [
+          "wikipedia"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "wikipedia"
+        ],
+        [
+          "wikipedia"
+        ],
+        [
+          "official site"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "mdn"
+        ]
+      ],
+      "bytes": 5880,
+      "unresponsive": 3
+    },
+    {
+      "id": "ho-36",
+      "lang": "en",
+      "query": "blender official website download",
+      "gold": [
+        "https://www.blender.org"
+      ],
+      "category": "official",
+      "rank": 2,
+      "domain_rank": 2,
+      "millis": 1084.806550000394,
+      "urls": [
+        "https://www.techwithgeeks.com/appsara/",
+        "https://www.blender.org",
+        "https://developer.mozilla.org/en-US/docs/Web/SVG/Reference/Attribute/download",
+        "https://en.wikipedia.org/wiki/Blender_(software)",
+        "https://peach.blender.org/",
+        "https://developer.mozilla.org/en-US/docs/Learn_web_development/Extensions/Server-side/First_steps/Website_security",
+        "https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/downloads/download",
+        "https://developer.mozilla.org/en-US/docs/Learn_web_development/Getting_started/Your_first_website/Publishing_your_website",
+        "https://developer.mozilla.org/en-US/docs/Learn_web_development/Getting_started/Your_first_website/What_will_your_website_look_like",
+        "https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/downloads/DownloadQuery"
+      ],
+      "engines": [
+        [
+          "mwmbl"
+        ],
+        [
+          "official site"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "wikipedia"
+        ],
+        [
+          "official site"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "mdn"
+        ]
+      ],
+      "bytes": 5930,
+      "unresponsive": 2
+    },
+    {
+      "id": "ho-37",
+      "lang": "en",
+      "query": "european space agency official site",
+      "gold": [
+        "https://www.esa.int"
+      ],
+      "category": "official",
+      "rank": null,
+      "domain_rank": 4,
+      "millis": 949.2601780002587,
+      "urls": [
+        "https://www.euspa.europa.eu",
+        "https://jalopnik.com/chinese-space-agency-official-thinks-planned-us-lunar-o-1827718395",
+        "https://en.wikipedia.org/wiki/European_Union_Agency_for_the_Space_Programme",
+        "https://esa.int",
+        "https://www.euronews.com/tag/european-space-agency",
+        "https://en.wikipedia.org/wiki/List_of_European_Space_Agency_programmes_and_missions",
+        "https://en.wikipedia.org/wiki/European_Space_Agency",
+        "https://www.youtube.com/ESA",
+        "http://en.wikipedia.org/wiki/ESA",
+        "https://www.bbc.com/news/topics/cg41ylwvwmxt"
+      ],
+      "engines": [
+        [
+          "official site"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "wikipedia"
+        ],
+        [
+          "official site"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "wikipedia"
+        ],
+        [
+          "wikipedia",
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ]
+      ],
+      "bytes": 6102,
+      "unresponsive": 2
+    },
+    {
+      "id": "ho-38",
+      "lang": "en",
+      "query": "world health organization website",
+      "gold": [
+        "https://www.who.int"
+      ],
+      "category": "official",
+      "rank": 2,
+      "domain_rank": 2,
+      "millis": 914.4967879992691,
+      "urls": [
+        "http://www.youtube.com/who",
+        "https://www.who.int/about/governance/world-health-assembly",
+        "https://en.wikipedia.org/wiki/World_Health_Assembly",
+        "https://www.ncbi.nlm.nih.gov/pubmed/34969670",
+        "https://en.wikipedia.org/wiki/World_Health_Organization",
+        "http://www.who.int/bulletin/en/",
+        "https://www.politico.eu/eu-institution/world-health-organization/",
+        "https://en.wikipedia.org/wiki/Bulletin_of_the_World_Health_Organization",
+        "https://threadreaderapp.com/user/WHOWPRO",
+        "https://www.who.int"
+      ],
+      "engines": [
+        [
+          "mwmbl"
+        ],
+        [
+          "official site"
+        ],
+        [
+          "wikipedia"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "wikipedia",
+          "mwmbl"
+        ],
+        [
+          "official site"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "wikipedia"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "official site"
+        ]
+      ],
+      "bytes": 6091,
+      "unresponsive": 2
+    },
+    {
+      "id": "ho-39",
+      "lang": "en",
+      "query": "debian linux download",
+      "gold": [
+        "https://www.debian.org"
+      ],
+      "category": "official",
+      "rank": 2,
+      "domain_rank": 2,
+      "millis": 795.4980919994341,
+      "urls": [
+        "http://sourceforge.net/p/wdtv-linux/",
+        "http://www.debian.org/download",
+        "http://www.phoronix.com/vr.php?view=15137",
+        "https://en.wikipedia.org/wiki/MX_Linux",
+        "http://superuser.com/a/830697",
+        "http://lwn.net/Articles/223638/",
+        "http://sourceforge.net/projects/dget/",
+        "http://lwn.net/Articles/194259/",
+        "https://sourceforge.net/projects/dat-linux/",
+        "https://lwn.net/Articles/40021/"
+      ],
+      "engines": [
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "wikipedia"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ]
+      ],
+      "bytes": 7077,
+      "unresponsive": 2
+    },
+    {
+      "id": "ho-40",
+      "lang": "en",
+      "query": "neovim github repository",
+      "gold": [
+        "https://github.com/neovim/neovim"
+      ],
+      "category": "repo",
+      "rank": 1,
+      "domain_rank": 1,
+      "millis": 1466.3371770002414,
+      "urls": [
+        "https://github.com/neovim/neovim/",
+        "https://en.wikipedia.org/wiki/GitHub_Copilot",
+        "https://en.wikipedia.org/wiki/Neovim",
+        "https://github.com/neovim",
+        "https://github.com/n/nvim",
+        "https://developer.mozilla.org/en-US/docs/MDN/Community/Discussions",
+        "https://llvm.org/PR42429",
+        "http://nbviewer.ipython.org/github/neovim.github.io",
+        "https://en.wikipedia.org/wiki/LuaJIT",
+        "https://developer.mozilla.org/en-US/docs/MDN/Community/Our_repositories"
+      ],
+      "engines": [
+        [
+          "mwmbl",
+          "github",
+          "official site"
+        ],
+        [
+          "wikipedia",
+          "mwmbl"
+        ],
+        [
+          "wikipedia",
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "wikipedia",
+          "mwmbl"
+        ],
+        [
+          "mdn"
+        ]
+      ],
+      "bytes": 6771,
+      "unresponsive": 2
+    },
+    {
+      "id": "ho-41",
+      "lang": "en",
+      "query": "fzf junegunn github",
+      "gold": [
+        "https://github.com/junegunn/fzf"
+      ],
+      "category": "repo",
+      "rank": null,
+      "domain_rank": 1,
+      "millis": 1472.2842379997019,
+      "urls": [
+        "https://github.com/DanielFGray/fzf-scripts",
+        "https://github.com/d630/fzf-fs",
+        "https://github.com/d630/fzf-contrib",
+        "https://junegunn.github.io/fzf/reference/#note",
+        "https://junegunn.github.io/fzf/examples/git/",
+        "https://junegunn.github.io/fzf/examples/tmux/",
+        "https://git.sr.ht/~rakoo/msync_fzf",
+        "https://gist.github.com/junegunn",
+        "https://developer.mozilla.org/en-US/docs/MDN/Community/Discussions",
+        "https://asciinema.org/a/293849"
+      ],
+      "engines": [
+        [
+          "github"
+        ],
+        [
+          "github"
+        ],
+        [
+          "github"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "mwmbl"
+        ]
+      ],
+      "bytes": 6400,
+      "unresponsive": 2
+    },
+    {
+      "id": "ho-42",
+      "lang": "en",
+      "query": "attention is all you need arxiv",
+      "gold": [
+        "https://arxiv.org/abs/1706.03762"
+      ],
+      "category": "paper",
+      "rank": 1,
+      "domain_rank": 1,
+      "millis": 3.238588000385789,
+      "urls": [
+        "https://arxiv.org/abs/1706.03762",
+        "https://arxiv.org/abs/2104.04692",
+        "https://arxiv.org/abs/2501.06425",
+        "https://arxiv.org/abs/2501.05730",
+        "https://arxiv.org/abs/2010.13154",
+        "https://arxiv.org/abs/2510.19861",
+        "https://arxiv.org/abs/2509.03683",
+        "https://arxiv.org/abs/2502.07864",
+        "https://arxiv.org/abs/2501.09166",
+        "https://arxiv.org/abs/2609.13531"
+      ],
+      "engines": [
+        [
+          "arxiv"
+        ],
+        [
+          "arxiv"
+        ],
+        [
+          "arxiv"
+        ],
+        [
+          "arxiv"
+        ],
+        [
+          "arxiv"
+        ],
+        [
+          "arxiv"
+        ],
+        [
+          "arxiv"
+        ],
+        [
+          "arxiv"
+        ],
+        [
+          "arxiv"
+        ],
+        [
+          "arxiv"
+        ]
+      ],
+      "bytes": 17641,
+      "unresponsive": 2
+    },
+    {
+      "id": "ho-43",
+      "lang": "en",
+      "query": "deep residual learning for image recognition paper",
+      "gold": [
+        "https://arxiv.org/abs/1512.03385"
+      ],
+      "category": "paper",
+      "rank": null,
+      "domain_rank": null,
+      "millis": 1006.0765940006604,
+      "urls": [
+        "https://en.wikipedia.org/wiki/Residual_neural_network",
+        "https://en.wikipedia.org/wiki/Deep_learning",
+        "https://en.wikipedia.org/wiki/Inception_(deep_learning_architecture)",
+        "https://developer.mozilla.org/en-US/docs/Learn_web_development/Getting_started/Soft_skills/Research_and_learning",
+        "https://developer.mozilla.org/en-US/docs/Glossary/Deep_copy",
+        "https://developer.mozilla.org/en-US/docs/Web/API/SpeechRecognition",
+        "https://en.wikipedia.org/wiki/Kaiming_He",
+        "https://en.wikipedia.org/wiki/Transformer_(deep_learning)",
+        "https://en.wikipedia.org/wiki/Vanishing_gradient_problem",
+        "https://en.wikipedia.org/wiki/Neural_network_(machine_learning)"
+      ],
+      "engines": [
+        [
+          "wikipedia",
+          "wikipedia any words"
+        ],
+        [
+          "wikipedia",
+          "wikipedia any words"
+        ],
+        [
+          "wikipedia",
+          "wikipedia any words"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "wikipedia",
+          "wikipedia any words"
+        ],
+        [
+          "wikipedia"
+        ],
+        [
+          "wikipedia",
+          "wikipedia any words"
+        ],
+        [
+          "wikipedia"
+        ]
+      ],
+      "bytes": 6302,
+      "unresponsive": 3
+    },
+    {
+      "id": "ho-44",
+      "lang": "en",
+      "query": "photosynthesis process",
+      "gold": [
+        "https://en.wikipedia.org/wiki/Photosynthesis"
+      ],
+      "category": "wiki",
+      "rank": 1,
+      "domain_rank": 1,
+      "millis": 877.2100890000729,
+      "urls": [
+        "https://en.wikipedia.org/wiki/Photosynthesis",
+        "https://en.wikipedia.org/wiki/Artificial_photosynthesis",
+        "https://en.wikipedia.org/wiki/Photosynthesis_(disambiguation)",
+        "https://www.vedantu.com/biology/photosynthesis",
+        "https://testbook.com/biology/photosynthesis-process",
+        "https://www.slideshare.net/utmang/photosynthesis-process-light-and-dark-reactions",
+        "https://developer.mozilla.org/en-US/docs/Web/API/AudioWorkletProcessor/process",
+        "https://www.vedantu.com/biology/photosynthesis-process",
+        "https://www.nature.com/subjects/photosynthesis",
+        "https://byjus.com/biology/photosynthesis-process/"
+      ],
+      "engines": [
+        [
+          "wikipedia",
+          "mwmbl"
+        ],
+        [
+          "wikipedia",
+          "mwmbl"
+        ],
+        [
+          "wikipedia",
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ]
+      ],
+      "bytes": 7167,
+      "unresponsive": 2
+    },
+    {
+      "id": "ho-45",
+      "lang": "en",
+      "query": "treaty of westphalia 1648",
+      "gold": [
+        "https://en.wikipedia.org/wiki/Peace_of_Westphalia"
+      ],
+      "category": "wiki",
+      "rank": 1,
+      "domain_rank": 1,
+      "millis": 904.3798229995446,
+      "urls": [
+        "https://en.wikipedia.org/wiki/Peace_of_Westphalia",
+        "https://en.wikipedia.org/wiki/Lands_of_the_Bohemian_Crown_(1526%E2%80%931648)",
+        "https://feefhs.org/node/775",
+        "https://en.wikipedia.org/wiki/Treaty_of_M%C3%BCnster_(October_1648)",
+        "https://www.constitution.org/1-History/treaty/treaty_westphalia_1648.html",
+        "https://www.vedantu.com/history/peace-of-westphalia",
+        "http://scihi.org/peace-of-westphalia/",
+        "http://zvon.org/law/r/westphalia.html",
+        "http://www.historytoday.com/archive/months-past/treaty-westphalia",
+        "https://www.youtube.com/watch?v=c-WO73Dh7rY"
+      ],
+      "engines": [
+        [
+          "wikipedia",
+          "mwmbl"
+        ],
+        [
+          "wikipedia",
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "wikipedia",
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ]
+      ],
+      "bytes": 6880,
+      "unresponsive": 2
+    },
+    {
+      "id": "ho-46",
+      "lang": "en",
+      "query": "who was ada lovelace",
+      "gold": [
+        "https://en.wikipedia.org/wiki/Ada_Lovelace"
+      ],
+      "category": "wiki",
+      "rank": 1,
+      "domain_rank": 1,
+      "millis": 727.2190069998032,
+      "urls": [
+        "https://en.wikipedia.org/wiki/Ada_Lovelace",
+        "https://www.telefonica.com/en/communication-room/blog/ada-lovelace/",
+        "https://en.wikipedia.org/wiki/Ada_Lovelace_Award",
+        "https://www.smithsonianmag.com/science-nature/who-was-ada-lovelace-25830687/",
+        "https://www.bbc.com/newsround/49960544",
+        "https://englishhistory.net/byron/ada-lovelace/",
+        "https://en.wikipedia.org/wiki/Ada_(programming_language)",
+        "https://awc-hq.org/ada-lovelace-awards.html",
+        "https://cacm.acm.org/blogs/blog-cacm/263408-was-ada-lovelace-actually-the-first-programmer/fulltext",
+        "https://www.fsf.org/bulletin/2013/fall/recognizing-an-inspiring-woman-for-ada-lovelace-day"
+      ],
+      "engines": [
+        [
+          "wikipedia",
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "wikipedia",
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "wikipedia",
+          "mwmbl"
+        ],
+        [
+          "official site"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ]
+      ],
+      "bytes": 7153,
+      "unresponsive": 2
+    },
+    {
+      "id": "ho-47",
+      "lang": "ja",
+      "query": "vue 算出プロパティ",
+      "gold": [
+        "https://ja.vuejs.org/guide/essentials/computed"
+      ],
+      "category": "doc",
+      "rank": 1,
+      "domain_rank": 1,
+      "millis": 1836.7360339998413,
+      "urls": [
+        "https://ja.vuejs.org/guide/essentials/computed"
+      ],
+      "engines": [
+        [
+          "mwmbl"
+        ]
+      ],
+      "bytes": 757,
+      "unresponsive": 3
+    },
+    {
+      "id": "ho-48",
+      "lang": "ja",
+      "query": "react useEffect 使い方 公式",
+      "gold": [
+        "https://ja.react.dev/reference/react/useEffect",
+        "https://ja.react.dev/learn/synchronizing-with-effects"
+      ],
+      "category": "doc",
+      "rank": null,
+      "domain_rank": null,
+      "millis": 1132.4447759998293,
+      "urls": [
+        "https://developer.mozilla.org/ja/docs/Learn_web_development/Core/Frameworks_libraries/React_getting_started",
+        "https://developer.mozilla.org/ja/docs/Learn_web_development/Core/Frameworks_libraries/React_resources",
+        "https://ja.wikipedia.org/wiki/%E9%96%A2%E5%BF%83%E3%81%AE%E5%88%86%E9%9B%A2",
+        "https://ja.wikipedia.org/wiki/%E5%97%9C%E7%99%96",
+        "https://ja.wikipedia.org/wiki/%E5%8D%B3%E6%99%82%E5%AE%9F%E8%A1%8C%E9%96%A2%E6%95%B0%E5%BC%8F",
+        "https://ja.wikipedia.org/wiki/%E8%A1%9D%E7%AA%81%E5%88%A4%E5%AE%9A",
+        "https://ja.wikipedia.org/wiki/%E3%83%80%E3%82%A4%E3%82%A2%E3%83%8A%E5%A6%83%E3%81%AE%E6%AD%BB",
+        "https://ja.wikipedia.org/wiki/%E6%96%B0%E5%9E%8B%E3%82%B3%E3%83%AD%E3%83%8A%E3%82%A6%E3%82%A4%E3%83%AB%E3%82%B9%E6%84%9F%E6%9F%93%E7%97%87%E3%81%AE%E4%B8%96%E7%95%8C%E7%9A%84%E6%B5%81%E8%A1%8C_(2019%E5%B9%B4-)",
+        "https://ja.wikipedia.org/wiki/%E9%85%92%E4%BA%95%E6%B8%85%E5%AD%9D",
+        "https://ja.wikipedia.org/wiki/%E3%83%AA%E3%83%97%E3%83%AC%E3%82%A4%E6%80%A7"
+      ],
+      "engines": [
+        [
+          "mdn"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "wikipedia"
+        ],
+        [
+          "wikipedia"
+        ],
+        [
+          "wikipedia"
+        ],
+        [
+          "wikipedia"
+        ],
+        [
+          "wikipedia"
+        ],
+        [
+          "wikipedia"
+        ],
+        [
+          "wikipedia"
+        ],
+        [
+          "wikipedia"
+        ]
+      ],
+      "bytes": 6347,
+      "unresponsive": 3
+    },
+    {
+      "id": "ho-49",
+      "lang": "ja",
+      "query": "python asyncio タスク コルーチン",
+      "gold": [
+        "https://docs.python.org/ja/3/library/asyncio-task",
+        "https://docs.python.org/3/library/asyncio-task"
+      ],
+      "category": "doc",
+      "rank": null,
+      "domain_rank": null,
+      "millis": 1506.732371999533,
+      "urls": [
+        "https://ja.wikipedia.org/wiki/Async/await",
+        "https://developer.mozilla.org/ja/docs/Glossary/Python",
+        "https://developer.mozilla.org/ja/docs/Learn_web_development/Extensions/Server-side/Django",
+        "https://ja.wikipedia.org/wiki/%E6%A7%8B%E9%80%A0%E5%8C%96%E3%81%95%E3%82%8C%E3%81%9F%E4%B8%A6%E8%A1%8C%E6%80%A7",
+        "https://developer.mozilla.org/ja/docs/Learn_web_development/Extensions/Server-side"
+      ],
+      "engines": [
+        [
+          "wikipedia"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "wikipedia"
+        ],
+        [
+          "mdn"
+        ]
+      ],
+      "bytes": 4305,
+      "unresponsive": 3
+    },
+    {
+      "id": "ho-50",
+      "lang": "ja",
+      "query": "django モデル フィールド リファレンス",
+      "gold": [
+        "https://docs.djangoproject.com/ja"
+      ],
+      "category": "doc",
+      "rank": null,
+      "domain_rank": null,
+      "millis": 3001.8088930000886,
+      "urls": [
+        "https://developer.mozilla.org/ja/docs/Learn_web_development/Extensions/Server-side/Django/Models",
+        "https://developer.mozilla.org/ja/docs/Learn_web_development/Extensions/Server-side/Django/Introduction"
+      ],
+      "engines": [
+        [
+          "mdn"
+        ],
+        [
+          "mdn"
+        ]
+      ],
+      "bytes": 1651,
+      "unresponsive": 3
+    },
+    {
+      "id": "ho-51",
+      "lang": "ja",
+      "query": "kubernetes サービス 概念",
+      "gold": [
+        "https://kubernetes.io/ja/docs/concepts/services-networking"
+      ],
+      "category": "doc",
+      "rank": null,
+      "domain_rank": 1,
+      "millis": 1611.6380820003542,
+      "urls": [
+        "https://kubernetes.io/ja",
+        "https://kubernetes.io/zh-cn/docs/concepts/",
+        "https://kubernetes.io",
+        "https://docs.microsoft.com/ja-jp/azure/aks/concepts-network",
+        "https://docs.microsoft.com/ja-jp/azure/aks/concepts-storage",
+        "https://docs.microsoft.com/ja-jp/azure/aks/networking-overview",
+        "https://aws.amazon.com/jp/eks/",
+        "https://repost.aws/ja/knowledge-center/eks-add-subnets-cluster",
+        "http://aws.amazon.com/jp/eks/faqs/",
+        "https://ja.wikipedia.org/wiki/%E3%82%BD%E3%83%95%E3%83%88%E3%82%A6%E3%82%A7%E3%82%A2%E3%82%A2%E3%83%BC%E3%82%AD%E3%83%86%E3%82%AF%E3%83%81%E3%83%A3"
+      ],
+      "engines": [
+        [
+          "official site"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "official site"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "wikipedia"
+        ]
+      ],
+      "bytes": 6569,
+      "unresponsive": 2
+    },
+    {
+      "id": "ho-52",
+      "lang": "ja",
+      "query": "css グリッドレイアウト mdn",
+      "gold": [
+        "https://developer.mozilla.org/ja/docs/Web/CSS"
+      ],
+      "category": "doc",
+      "rank": 2,
+      "domain_rank": 1,
+      "millis": 397.4544210004751,
+      "urls": [
+        "https://developer.mozilla.org/ja/docs/Learn_web_development/Core/CSS_layout/Grids",
+        "http://developer.mozilla.org/ja/docs/Web/CSS/CSS_grid_layout",
+        "https://developer.mozilla.org/ja/docs/Web/CSS/CSS_Grid_Layout",
+        "https://developer.mozilla.org/ja/docs/Web/CSS/Guides/Grid_layout",
+        "https://developer.mozilla.org/ja/docs/Web/CSS/Guides/Grid_layout/Accessibility",
+        "https://developer.mozilla.org/ja/docs/Web/CSS/Guides/Grid_layout/Auto-placement",
+        "https://developer.mozilla.org/ja/docs/Web/CSS/Guides/Grid_layout/Basic_concepts",
+        "https://developer.mozilla.org/ja/docs/Web/CSS/Guides/Grid_layout/Box_alignment",
+        "https://developer.mozilla.org/ja/docs/Web/CSS/Guides/Box_alignment/In_grid_layout",
+        "https://developer.mozilla.org/ja/docs/Web/CSS/Guides/Grid_layout/Relationship_with_other_layout_methods"
+      ],
+      "engines": [
+        [
+          "mdn"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "mdn"
+        ]
+      ],
+      "bytes": 8027,
+      "unresponsive": 3
+    },
+    {
+      "id": "ho-53",
+      "lang": "ja",
+      "query": "rust 所有権 とは",
+      "gold": [
+        "https://doc.rust-jp.rs/book-ja/ch04-00-understanding-ownership",
+        "https://doc.rust-jp.rs/book-ja/ch04-01-what-is-ownership",
+        "https://doc.rust-lang.org/book/ch04-00-understanding-ownership",
+        "https://doc.rust-lang.org/book/ch04-01-what-is-ownership"
+      ],
+      "category": "doc",
+      "rank": null,
+      "domain_rank": null,
+      "millis": 853.5521619996871,
+      "urls": [
+        "https://rust-lang.org/ja",
+        "https://rust-lang.org/",
+        "https://google.github.io/comprehensive-rust/ja/memory-management/ownership.html",
+        "https://ja.wikipedia.org/wiki/Rust_(%E3%83%97%E3%83%AD%E3%82%B0%E3%83%A9%E3%83%9F%E3%83%B3%E3%82%B0%E8%A8%80%E8%AA%9E)",
+        "https://ja.wikipedia.org/wiki/%E3%83%9D%E3%82%A4%E3%83%B3%E3%82%BF_(%E3%83%97%E3%83%AD%E3%82%B0%E3%83%A9%E3%83%9F%E3%83%B3%E3%82%B0)",
+        "https://ja.wikipedia.org/wiki/C%E8%A8%80%E8%AA%9E",
+        "https://suumo.jp/yougo/s/shoyuukenn/",
+        "https://www.c-language.org/",
+        "https://ja.wikipedia.org/wiki/%E3%82%AC%E3%83%99%E3%83%BC%E3%82%B8%E3%82%B3%E3%83%AC%E3%82%AF%E3%82%B7%E3%83%A7%E3%83%B3",
+        "https://ja.wikipedia.org/wiki/%E3%82%AF%E3%83%AD%E3%83%BC%E3%82%B8%E3%83%A3"
+      ],
+      "engines": [
+        [
+          "official site"
+        ],
+        [
+          "official site"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "wikipedia"
+        ],
+        [
+          "wikipedia"
+        ],
+        [
+          "wikipedia"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "official site"
+        ],
+        [
+          "wikipedia"
+        ],
+        [
+          "wikipedia"
+        ]
+      ],
+      "bytes": 6914,
+      "unresponsive": 3
+    },
+    {
+      "id": "ho-54",
+      "lang": "ja",
+      "query": "php 配列 関数 マニュアル",
+      "gold": [
+        "https://www.php.net/manual/ja/ref.array.php",
+        "https://www.php.net/manual/ja/book.array.php"
+      ],
+      "category": "doc",
+      "rank": 1,
+      "domain_rank": 1,
+      "millis": 1759.2202659998293,
+      "urls": [
+        "https://www.php.net/manual/ja/ref.array.php",
+        "https://ja.wikipedia.org/wiki/PHP_(%E3%83%97%E3%83%AD%E3%82%B0%E3%83%A9%E3%83%9F%E3%83%B3%E3%82%B0%E8%A8%80%E8%AA%9E)",
+        "https://ja.wikipedia.org/wiki/PHP_Data_Object",
+        "https://ja.wikipedia.org/wiki/Printf",
+        "https://www.php.net",
+        "https://isocpp.org/",
+        "https://ja.wikipedia.org/wiki/%E5%A4%89%E6%95%B0_(%E3%83%97%E3%83%AD%E3%82%B0%E3%83%A9%E3%83%9F%E3%83%B3%E3%82%B0)",
+        "https://ja.wikipedia.org/wiki/C%2B%2B",
+        "https://ja.wikipedia.org/wiki/%E7%96%91%E5%95%8F%E7%AC%A6",
+        "https://ja.wikipedia.org/wiki/%E3%83%97%E3%83%AD%E3%82%B0%E3%83%A9%E3%83%9F%E3%83%B3%E3%82%B0%E8%A8%80%E8%AA%9E"
+      ],
+      "engines": [
+        [
+          "mwmbl"
+        ],
+        [
+          "wikipedia"
+        ],
+        [
+          "wikipedia"
+        ],
+        [
+          "wikipedia"
+        ],
+        [
+          "official site"
+        ],
+        [
+          "official site"
+        ],
+        [
+          "wikipedia"
+        ],
+        [
+          "wikipedia"
+        ],
+        [
+          "wikipedia"
+        ],
+        [
+          "wikipedia"
+        ]
+      ],
+      "bytes": 6455,
+      "unresponsive": 3
+    },
+    {
+      "id": "ho-55",
+      "lang": "ja",
+      "query": "国税庁 確定申告",
+      "gold": [
+        "https://www.nta.go.jp",
+        "https://www.keisan.nta.go.jp"
+      ],
+      "category": "official",
+      "rank": 3,
+      "domain_rank": 3,
+      "millis": 980.8045700001458,
+      "urls": [
+        "https://jisin.jp/tag/国税庁/?hw=確定申告",
+        "https://ja.wikipedia.org/wiki/%E7%A2%BA%E5%AE%9A%E7%94%B3%E5%91%8A",
+        "https://www.nta.go.jp/ja",
+        "https://ja.wikipedia.org/wiki/%E5%9B%BD%E7%A8%8E%E5%BA%81",
+        "https://ja.wikipedia.org/wiki/%E7%99%BD%E8%89%B2%E7%94%B3%E5%91%8A",
+        "https://www.nta.go.jp/",
+        "https://ja.wikipedia.org/wiki/%E9%9B%91%E6%89%80%E5%BE%97",
+        "https://ja.wikipedia.org/wiki/%E4%B8%8D%E5%8B%95%E7%94%A3%E6%89%80%E5%BE%97",
+        "https://ja.wikipedia.org/wiki/E-Tax",
+        "https://ja.wikipedia.org/wiki/%E7%A8%8E%E7%90%86%E5%A3%AB"
+      ],
+      "engines": [
+        [
+          "mwmbl"
+        ],
+        [
+          "wikipedia"
+        ],
+        [
+          "official site"
+        ],
+        [
+          "wikipedia"
+        ],
+        [
+          "wikipedia"
+        ],
+        [
+          "official site"
+        ],
+        [
+          "wikipedia"
+        ],
+        [
+          "wikipedia"
+        ],
+        [
+          "wikipedia"
+        ],
+        [
+          "wikipedia"
+        ]
+      ],
+      "bytes": 7004,
+      "unresponsive": 4
+    },
+    {
+      "id": "ho-56",
+      "lang": "ja",
+      "query": "東京大学 公式サイト",
+      "gold": [
+        "https://www.u-tokyo.ac.jp"
+      ],
+      "category": "official",
+      "rank": 2,
+      "domain_rank": 2,
+      "millis": 1708.772174999467,
+      "urls": [
+        "https://ja.wikipedia.org/wiki/%E6%9D%B1%E4%BA%AC%E5%A4%A7%E5%AD%A6",
+        "https://www.u-tokyo.ac.jp/en/index.html",
+        "https://developer.mozilla.org/ja/docs/Glossary/Site",
+        "https://ja.wikipedia.org/wiki/%E6%9D%B1%E4%BA%AC%E5%A4%A7%E5%AD%A6%E5%87%BA%E7%89%88%E4%BC%9A",
+        "https://ja.wikipedia.org/wiki/%E6%9D%B1%E4%BA%AC%E5%A4%A7%E5%AD%A6%E5%A4%A7%E5%AD%A6%E9%99%A2%E6%B3%95%E5%AD%A6%E6%94%BF%E6%B2%BB%E5%AD%A6%E7%A0%94%E7%A9%B6%E7%A7%91%E3%83%BB%E6%B3%95%E5%AD%A6%E9%83%A8",
+        "https://ja.wikipedia.org/wiki/%E6%9D%B1%E4%BA%AC%E5%A4%A7%E5%AD%A6%E5%A4%A7%E5%AD%A6%E9%99%A2%E5%B7%A5%E5%AD%A6%E7%B3%BB%E7%A0%94%E7%A9%B6%E7%A7%91%E3%83%BB%E5%B7%A5%E5%AD%A6%E9%83%A8",
+        "https://developer.mozilla.org/ja/docs/Learn_web_development/Getting_started/Your_first_website/Publishing_your_website",
+        "https://ja.wikipedia.org/wiki/%E6%9D%B1%E4%BA%AC%E8%8A%B8%E8%A1%93%E5%A4%A7%E5%AD%A6",
+        "https://developer.mozilla.org/ja/docs/Web/MathML/Guides/Deriving_the_quadratic_formula",
+        "https://ja.wikipedia.org/wiki/%E6%9D%B1%E4%BA%AC%E5%A4%96%E5%9B%BD%E8%AA%9E%E5%A4%A7%E5%AD%A6"
+      ],
+      "engines": [
+        [
+          "wikipedia"
+        ],
+        [
+          "official site"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "wikipedia"
+        ],
+        [
+          "wikipedia"
+        ],
+        [
+          "wikipedia"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "wikipedia"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "wikipedia"
+        ]
+      ],
+      "bytes": 8058,
+      "unresponsive": 4
+    },
+    {
+      "id": "ho-57",
+      "lang": "ja",
+      "query": "任天堂 公式",
+      "gold": [
+        "https://www.nintendo.com/jp",
+        "https://www.nintendo.co.jp"
+      ],
+      "category": "official",
+      "rank": 2,
+      "domain_rank": 2,
+      "millis": 977.0943690000422,
+      "urls": [
+        "https://ja.wikipedia.org/wiki/%E4%BB%BB%E5%A4%A9%E5%A0%82",
+        "https://www.nintendo.com/jp/index.html",
+        "https://www.nintendo.co.jp/3ds/brcj",
+        "https://ja.wikipedia.org/wiki/%E4%BB%BB%E5%A4%A9%E5%A0%82VS.%E3%82%B7%E3%82%B9%E3%83%86%E3%83%A0",
+        "https://ja.wikipedia.org/wiki/%E4%BB%BB%E5%A4%A9%E5%A0%82%E6%83%85%E5%A0%B1%E9%96%8B%E7%99%BA%E6%9C%AC%E9%83%A8",
+        "http://www.nintendo.co.jp/officialstore/",
+        "https://www.nintendo.com/my-mario/",
+        "https://developer.mozilla.org/ja/docs/Web/MathML/Guides/Deriving_the_quadratic_formula",
+        "https://www.nintendo.co.jp/switch/ampya/",
+        "https://www.nintendo.com/jp/nintendo-today/"
+      ],
+      "engines": [
+        [
+          "wikipedia"
+        ],
+        [
+          "official site"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "wikipedia"
+        ],
+        [
+          "wikipedia"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ]
+      ],
+      "bytes": 7356,
+      "unresponsive": 3
+    },
+    {
+      "id": "ho-58",
+      "lang": "ja",
+      "query": "関ヶ原の戦い",
+      "gold": [
+        "https://ja.wikipedia.org/wiki/%E9%96%A2%E3%83%B6%E5%8E%9F%E3%81%AE%E6%88%A6%E3%81%84"
+      ],
+      "category": "wiki",
+      "rank": 1,
+      "domain_rank": 1,
+      "millis": 1347.7749450003103,
+      "urls": [
+        "https://ja.wikipedia.org/wiki/%E9%96%A2%E3%83%B6%E5%8E%9F%E3%81%AE%E6%88%A6%E3%81%84",
+        "http://www.wikiwand.com/ja/関ヶ原の戦い",
+        "https://www.ntv.co.jp/sengoku/index.html",
+        "https://ja.wikipedia.org/wiki/%E6%88%A6%E5%9B%BD%E8%87%AA%E8%A1%9B%E9%9A%8A%E3%83%BB%E9%96%A2%E3%83%B6%E5%8E%9F%E3%81%AE%E6%88%A6%E3%81%84",
+        "http://www.amazon.co.jp/exec/obidos/ASIN/4063932176/nataliecomic-22",
+        "http://dic.pixiv.net/a/%E9%96%A2%E3%83%B6%E5%8E%9F%E3%81%AE%E6%88%A6%E3%81%84",
+        "https://utaten.com/lyric/mo15070201/",
+        "https://ja.wikipedia.org/wiki/%E9%96%A2%E3%83%B6%E5%8E%9F_(%E6%98%A0%E7%94%BB)",
+        "https://developer.mozilla.org/ja/docs/Learn_web_development/Extensions/Testing/Testing_strategies",
+        "https://jv.wikipedia.org/wiki/Peperangan_Sekigahara"
+      ],
+      "engines": [
+        [
+          "wikipedia",
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "official site"
+        ],
+        [
+          "wikipedia"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "mwmbl"
+        ],
+        [
+          "wikipedia"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "mwmbl"
+        ]
+      ],
+      "bytes": 7223,
+      "unresponsive": 3
+    },
+    {
+      "id": "ho-59",
+      "lang": "ja",
+      "query": "光合成 仕組み",
+      "gold": [
+        "https://ja.wikipedia.org/wiki/%E5%85%89%E5%90%88%E6%88%90"
+      ],
+      "category": "wiki",
+      "rank": 4,
+      "domain_rank": 4,
+      "millis": 1612.3882209994918,
+      "urls": [
+        "https://developer.mozilla.org/ja/docs/Learn_web_development/Howto/Web_mechanics/How_does_the_Internet_work",
+        "https://developer.mozilla.org/ja/docs/Learn_web_development/Howto/Web_mechanics",
+        "https://developer.mozilla.org/ja/docs/Web/HTTP/Guides/Protocol_upgrade_mechanism",
+        "https://ja.wikipedia.org/wiki/%E5%85%89%E5%90%88%E6%88%90",
+        "https://ja.wikipedia.org/wiki/%E9%99%A4%E8%8D%89%E5%89%A4",
+        "https://ja.wikipedia.org/wiki/%E8%8C%8E",
+        "https://developer.mozilla.org/ja/docs/Learn_web_development/Getting_started/Web_standards/How_browsers_load_websites",
+        "https://developer.mozilla.org/ja/docs/Web/Performance/Guides/How_browsers_work",
+        "https://developer.mozilla.org/ja/docs/Learn_web_development/Core/CSS_layout/Multiple-column_Layout",
+        "https://developer.mozilla.org/ja/docs/Web/CSS/Guides/Multicol_layout"
+      ],
+      "engines": [
+        [
+          "mdn"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "wikipedia"
+        ],
+        [
+          "wikipedia"
+        ],
+        [
+          "wikipedia"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "mdn"
+        ],
+        [
+          "mdn"
+        ]
+      ],
+      "bytes": 7686,
+      "unresponsive": 3
+    },
+    {
+      "id": "ho-60",
+      "lang": "ja",
+      "query": "夏目漱石 代表作",
+      "gold": [
+        "https://ja.wikipedia.org/wiki/%E5%A4%8F%E7%9B%AE%E6%BC%B1%E7%9F%B3"
+      ],
+      "category": "wiki",
+      "rank": 1,
+      "domain_rank": 1,
+      "millis": 786.3669420003134,
+      "urls": [
+        "https://ja.wikipedia.org/wiki/%E5%A4%8F%E7%9B%AE%E6%BC%B1%E7%9F%B3",
+        "https://ja.wikipedia.org/wiki/%E5%A4%8F%E7%9B%AE%E6%88%BF%E4%B9%8B%E4%BB%8B",
+        "https://ja.wikipedia.org/wiki/%E3%81%93%E3%82%9D%E3%82%8D",
+        "https://ja.wikipedia.org/wiki/%E5%B0%8F%E6%A3%AE%E9%99%BD%E4%B8%80_(%E5%9B%BD%E6%96%87%E5%AD%A6%E8%80%85)",
+        "https://ja.wikipedia.org/wiki/%E6%B1%9F%E8%97%A4%E6%B7%B3",
+        "https://ja.wikipedia.org/wiki/%E5%9D%91%E5%A4%AB",
+        "https://ja.wikipedia.org/wiki/%E5%BF%97%E8%B3%80%E7%9B%B4%E5%93%89",
+        "https://ja.wikipedia.org/wiki/%E8%8D%92%E6%AD%A3%E4%BA%BA",
+        "https://ja.wikipedia.org/wiki/%E7%AD%92%E4%BA%95%E3%81%A8%E3%82%82%E3%81%BF",
+        "https://ja.wikipedia.org/wiki/%E7%A3%AF%E7%94%B0%E5%85%89%E4%B8%80"
+      ],
+      "engines": [
+        [
+          "wikipedia"
+        ],
+        [
+          "wikipedia"
+        ],
+        [
+          "wikipedia"
+        ],
+        [
+          "wikipedia"
+        ],
+        [
+          "wikipedia"
+        ],
+        [
+          "wikipedia"
+        ],
+        [
+          "wikipedia"
+        ],
+        [
+          "wikipedia"
+        ],
+        [
+          "wikipedia"
+        ],
+        [
+          "wikipedia"
+        ]
+      ],
+      "bytes": 8290,
+      "unresponsive": 3
+    }
+  ],
+  "by_language": {
+    "en": {
+      "questions": 46,
+      "hit@1": 10,
+      "hit@5": 17,
+      "hit@10": 17,
+      "domain_hit@5": 31,
+      "mrr@10": 0.286,
+      "median_ms": 871.0
+    },
+    "ja": {
+      "questions": 14,
+      "hit@1": 4,
+      "hit@5": 9,
+      "hit@10": 9,
+      "domain_hit@5": 10,
+      "mrr@10": 0.435,
+      "median_ms": 1427.3
+    }
+  },
+  "by_category": {
+    "doc": {
+      "questions": 43,
+      "hit@1": 7,
+      "hit@5": 12,
+      "hit@10": 12,
+      "domain_hit@5": 25,
+      "mrr@10": 0.213,
+      "median_ms": 868.2
+    },
+    "official": {
+      "questions": 7,
+      "hit@1": 0,
+      "hit@5": 6,
+      "hit@10": 6,
+      "domain_hit@5": 7,
+      "mrr@10": 0.405,
+      "median_ms": 977.1
+    },
+    "repo": {
+      "questions": 2,
+      "hit@1": 1,
+      "hit@5": 1,
+      "hit@10": 1,
+      "domain_hit@5": 2,
+      "mrr@10": 0.5,
+      "median_ms": 1469.3
+    },
+    "paper": {
+      "questions": 2,
+      "hit@1": 1,
+      "hit@5": 1,
+      "hit@10": 1,
+      "domain_hit@5": 1,
+      "mrr@10": 0.5,
+      "median_ms": 504.7
+    },
+    "wiki": {
+      "questions": 6,
+      "hit@1": 5,
+      "hit@5": 6,
+      "hit@10": 6,
+      "domain_hit@5": 6,
+      "mrr@10": 0.875,
+      "median_ms": 890.8
+    }
+  },
+  "by_lang_category": {
+    "en/doc": {
+      "questions": 35,
+      "hit@1": 5,
+      "hit@5": 9,
+      "hit@10": 9,
+      "domain_hit@5": 21,
+      "mrr@10": 0.19,
+      "median_ms": 823.7
+    },
+    "en/official": {
+      "questions": 4,
+      "hit@1": 0,
+      "hit@5": 3,
+      "hit@10": 3,
+      "domain_hit@5": 4,
+      "mrr@10": 0.375,
+      "median_ms": 931.9
+    },
+    "en/repo": {
+      "questions": 2,
+      "hit@1": 1,
+      "hit@5": 1,
+      "hit@10": 1,
+      "domain_hit@5": 2,
+      "mrr@10": 0.5,
+      "median_ms": 1469.3
+    },
+    "en/paper": {
+      "questions": 2,
+      "hit@1": 1,
+      "hit@5": 1,
+      "hit@10": 1,
+      "domain_hit@5": 1,
+      "mrr@10": 0.5,
+      "median_ms": 504.7
+    },
+    "en/wiki": {
+      "questions": 3,
+      "hit@1": 3,
+      "hit@5": 3,
+      "hit@10": 3,
+      "domain_hit@5": 3,
+      "mrr@10": 1.0,
+      "median_ms": 877.2
+    },
+    "ja/doc": {
+      "questions": 8,
+      "hit@1": 2,
+      "hit@5": 3,
+      "hit@10": 3,
+      "domain_hit@5": 4,
+      "mrr@10": 0.312,
+      "median_ms": 1559.2
+    },
+    "ja/official": {
+      "questions": 3,
+      "hit@1": 0,
+      "hit@5": 3,
+      "hit@10": 3,
+      "domain_hit@5": 3,
+      "mrr@10": 0.444,
+      "median_ms": 980.8
+    },
+    "ja/wiki": {
+      "questions": 3,
+      "hit@1": 2,
+      "hit@5": 3,
+      "hit@10": 3,
+      "domain_hit@5": 3,
+      "mrr@10": 0.75,
+      "median_ms": 1347.8
+    }
+  }
+}

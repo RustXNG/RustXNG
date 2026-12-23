@@ -59,6 +59,7 @@ pub mod deezer;
 pub mod deviantart;
 pub mod dictzone;
 pub mod discourse;
+pub mod doc_catalog;
 pub mod docker_hub;
 pub mod duckduckgo;
 pub mod duckduckgo_definitions;
@@ -203,6 +204,7 @@ pub fn build(config: &EngineConfig) -> Result<EngineHandle, String> {
         "crossref" => crossref::Crossref::from_config(config)?,
         "dailymotion" => dailymotion::Dailymotion::from_config(config)?,
         "deezer" => deezer::Deezer::from_config(config)?,
+        "doc_catalog" => doc_catalog::DocCatalog::from_config(config)?,
         "docker_hub" => docker_hub::DockerHub::from_config(config)?,
         "duckduckgo" => duckduckgo::DuckDuckGo::from_config(config)?,
         "github" => github::GitHub::from_config(config)?,

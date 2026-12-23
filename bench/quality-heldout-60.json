@@ -216,7 +216,9 @@
    "query": "elixir genserver docs",
    "gold": [
     "https://hexdocs.pm/elixir/GenServer",
-    "https://hexdocs.pm/elixir/genservers"
+    "https://hexdocs.pm/elixir/genservers",
+    "https://elixir.hexdocs.pm/GenServer",
+    "https://elixir.hexdocs.pm/genservers"
    ],
    "category": "doc"
   },

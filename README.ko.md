@@ -225,7 +225,7 @@ curl --fail --get 'http://127.0.0.1:29483/search' \
 
 | 프로필 | 명령 | 검색원 | 외부 검색 |
 | --- | --- | --- | --- |
-| `standard` | `rustxng` | 문서화된 API, RSS, JSON 엔드포인트를 쓰는 키 없는 항목 35개와 로컬 색인. | 있음 |
+| `standard` | `rustxng` | 문서화된 API, RSS, JSON 엔드포인트를 쓰는 검색원과 내장 공식 문서 카탈로그 등 키 없는 항목 39개, 그리고 로컬 색인. | 있음 |
 | `clean` | `rustxng --profile clean` | 크롤 색인(`rustxng-index`)과 Wikipedia 덤프 색인(`rustxng-wikidump`)만 사용. | 없음 |
 | `full` | `rustxng --profile full` | 추가 HTML 검색원(제한·미확인 약관 포함)과 유료 Exa Search(`EXA_API_KEY` 설정 시). | 있음 |
 

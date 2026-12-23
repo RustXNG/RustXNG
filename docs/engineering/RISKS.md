@@ -14,7 +14,6 @@
 | R12 | P2 | 多ソース融合評価の fixture が商用 API ダンプ依存で、クリーンクローンでは n=13 しか再現できない | `.gitignore` と `bench/local-retrieval/fusion-lab/README.md` | URL と順位だけの派生 fixture を追跡下に作る |
 | R13 | P3 | 既存の融合層が単一の最良プロバイダーへ安定して勝つことは示せていない | fusion-lab のローカル限定 fixture。ablation では position-only が solo reference を下回る | 「融合層」と後段の lexical / authority の主張を分け、追加データで再評価する |
 | R14 | P2 | capability-aware routing の効果量は仮定依存で、実エンジン A/B がない | `bench/local-retrieval/routing-lab/`。offline 感度分析のみ | ライブ検索の許可と予算を得て A/B する。それまで既定は変えない |
-| R15 | P2 | バージョン文字列は `0.70.1` のままで、`v1.0.0` タグ成果物の最終検証は未実施 | `Cargo.toml`、`docs/openapi.yaml`、SDK、`.release-please-manifest.json` | タグ候補で version validation、release artifact、checksum、SBOM、provenance を確認する |
 | R16 | P2 | 本番相当環境での install / upgrade / restore / soak は未完了 | `deploy/` と `docs/OPERATIONS.md` はあるが、実投入と長時間稼働は外部検証 | staging または VM で Compose、systemd、Kubernetes、reverse proxy の通し確認を行う |
 | R17 | P2 | リリース成果物そのものの独立署名運用は未確立 | SBOM と build-provenance attestation は release workflow にある | 署名方針を決め、検証手順を `docs/OPERATIONS.md` に追加する |
 | R18 | P2 | `chrono` の unmaintained advisory は脆弱性ではないが依存更新が必要 | `RUSTSEC-2026-0543`。`cargo audit` は脆弱性 0 件、追跡期限は 2027-05-21 | 代替 crate または修正版へ移行する |
@@ -42,4 +41,5 @@
 | R4 | `check_bench.py` の CI 未接続と CHANGELOG の乖離 | `docs/BENCHMARK.md` と `tools/test_check_bench.py` で現行範囲を固定 |
 | R9 | デッドコード（i18n / wikidata infobox） | 2026-11-17 に削除 |
 | R10 | shutdown drain の期限 | `server.shutdown_grace` と drain watchdog |
+| R15 | `v1.0.0` タグ成果物の版とチェックサムの検証 | v1.0.0 から v1.2.0 まで公開済み |
 | R11 | engine 例外の適用範囲 | 有効 engine の host 限定、proxy 時 cross-origin 拒否、別 engine への redirect 拒否 |

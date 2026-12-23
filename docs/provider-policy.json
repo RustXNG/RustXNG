@@ -1617,6 +1617,24 @@
       "conditions": [
         "Requires a TinyFish API key. No claim of permission to redistribute third-party content; operator must review applicable terms."
       ]
+    },
+    "doc_catalog": {
+      "request_url": "data/doc-catalog.tsv.gz",
+      "access_method": "Local catalog compiled into the binary; no request at search time",
+      "terms_url": "https://www.rfc-editor.org/rfc/rfc9309",
+      "documentation_url": "https://www.sphinx-doc.org/en/master/usage/extensions/intersphinx.html",
+      "review_date": "2026-12-23",
+      "status": "reviewed_allowed_for_scope",
+      "standard_allowed": true,
+      "decision": "page_addresses_and_titles_only_no_page_text",
+      "conditions": [
+        "Holds page URLs, page titles and documented names only; page bodies are never stored",
+        "tools/build_doc_catalog.py reads published inventories, sitemaps and contents pages, obeys robots.txt and spaces requests to one project",
+        "Remove a project on request of its maintainers"
+      ],
+      "access_scope": "local_data",
+      "review_scope": "Links and titles that projects publish for discovery. No licence to the linked pages is implied.",
+      "source_sha256": "526c3f5aab2142cc5a050a621e0009cba23eafc2bba710076c54f7c5f1f30d72"
     }
   },
   "engines": {

@@ -6,6 +6,7 @@ COPY settings.toml settings.full.toml settings.clean.toml ./
 COPY src ./src
 COPY templates ./templates
 COPY static ./static
+COPY data ./data
 RUN cargo build --release --locked
 
 # Runtime stage

@@ -225,7 +225,7 @@ curl --fail --get 'http://127.0.0.1:29483/search' \
 
 | プロファイル | コマンド | 検索元 | 外部検索 |
 | --- | --- | --- | --- |
-| `standard` | `rustxng` | 文書化された API・RSS・JSON を持つキー不要の 35 エントリとローカル索引。 | あり |
+| `standard` | `rustxng` | 文書化された API・RSS・JSON と内蔵の公式文書カタログなど、キー不要の 39 エントリとローカル索引。 | あり |
 | `clean` | `rustxng --profile clean` | クロール索引（`rustxng-index`）と Wikipedia ダンプ索引（`rustxng-wikidump`）のみ。 | なし |
 | `full` | `rustxng --profile full` | 追加の HTML 検索元（制限付き・未確認規約を含む）と、有料 Exa Search（`EXA_API_KEY` 設定時）。 | あり |
 
