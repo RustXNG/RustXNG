@@ -879,3 +879,45 @@ fn malformed_or_oversized_embedding_batches_never_publish_vectors() {
         server.join().unwrap();
     }
 }
+
+#[test]
+fn import_adds_every_line_or_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let index = dir.path().join("index");
+    let pages = dir.path().join("pages.jsonl");
+    fs::write(
+        &pages,
+        concat!(
+            r#"{"url":"https://docs.example/a","title":"Alpha","body":"quokka habitat"}"#,
+            "\n\n",
+            r#"{"url":"https://docs.example/b","title":"Beta","body":"wombat diet","lang":"en"}"#,
+            "\n"
+        ),
+    )
+    .unwrap();
+    let index_arg = index.to_string_lossy().into_owned();
+    let pages_arg = pages.to_string_lossy().into_owned();
+    let report = json(&ok(&["import", &pages_arg, "--index", &index_arg]));
+    assert_eq!(report["imported"], 2);
+    assert_eq!(report["documents"], 2);
+    assert!(search(&index, "quokka").contains("https://docs.example/a"));
+
+    // Importing again replaces pages instead of duplicating them.
+    let again = json(&ok(&["import", &pages_arg, "--index", &index_arg]));
+    assert_eq!(again["documents"], 2);
+
+    fs::write(
+        &pages,
+        concat!(
+            r#"{"url":"https://docs.example/c","title":"Gamma","body":"numbat range"}"#,
+            "\n",
+            r#"{"url":"file:///etc/hosts","title":"No","body":"no"}"#,
+            "\n"
+        ),
+    )
+    .unwrap();
+    let failed = run(&["import", &pages_arg, "--index", &index_arg]);
+    assert!(!failed.status.success());
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("line 2"));
+    assert!(!search(&index, "numbat").contains("https://docs.example/c"));
+}

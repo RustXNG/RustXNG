@@ -1455,6 +1455,10 @@ impl Searcher {
                 }
             };
             container.paging |= answer.more;
+            if source == "local_index" {
+                self.rerank_index_hits(&request.query, &mut hits, deadline)
+                    .await;
+            }
             // The merge keeps only the position of these hits, not their BM25
             // score, so this is the last point where a local-index hit can
             // carry a semantic score. A named source keeps its own order, and
@@ -2240,6 +2244,68 @@ impl Searcher {
         });
     }
 
+    /// Reorder the first local index hits with a cross-encoder.
+    ///
+    /// The model reads query and page together, so it separates sibling pages
+    /// that embeddings place side by side. Any failure keeps the given order.
+    async fn rerank_index_hits(&self, query: &Query, hits: &mut [Hit], deadline: Instant) {
+        let settings = &self.settings.search;
+        let topk = hits.len().min(settings.rerank_topk);
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if settings.rerank_url.is_empty() || topk < 2 || remaining.is_zero() {
+            return;
+        }
+        let documents: Vec<String> = hits[..topk]
+            .iter()
+            .map(|hit| {
+                let text = format!("{}\n{}", hit.title, hit.snippet);
+                text.chars().take(RERANK_CHARS).collect()
+            })
+            .collect();
+        let request = self.request_rerank(query.query_text(), &documents);
+        match tokio::time::timeout(remaining, request).await {
+            Ok(Ok(relevance)) => apply_rerank(&mut hits[..topk], &relevance),
+            Ok(Err(error)) => tracing::warn!(%error, "local index reranking skipped"),
+            Err(_) => tracing::warn!("local index reranking timed out at the search deadline"),
+        }
+    }
+
+    async fn request_rerank(
+        &self,
+        query: String,
+        documents: &[String],
+    ) -> Result<Vec<f64>, String> {
+        let base = self.settings.search.rerank_url.trim_end_matches('/');
+        let url = if base.ends_with("/rerank") {
+            base.to_string()
+        } else if base.ends_with("/v1") {
+            format!("{base}/rerank")
+        } else {
+            format!("{base}/v1/rerank")
+        };
+        let mut response = self
+            .embed_client
+            .post(&url)
+            .json(&serde_json::json!({
+                "model": self.settings.search.rerank_model,
+                "query": query,
+                "documents": documents,
+            }))
+            .send()
+            .await
+            .map_err(|error| error.without_url().to_string())?;
+        if !response.status().is_success() {
+            return Err(format!("rerank http {}", response.status().as_u16()));
+        }
+        let bytes = read_capped_body(&mut response, 1024 * 1024)
+            .await
+            .map_err(|_| "rerank response could not be read".to_string())?;
+        let payload: serde_json::Value =
+            serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
+        rerank_scores(&payload, documents.len())
+            .ok_or_else(|| "rerank response does not score every document once".to_string())
+    }
+
     /// Ask the embeddings endpoint for one vector per input text, bounded by `deadline`.
     async fn embed(&self, texts: &[String], deadline: Instant) -> Result<Vec<Vec<f32>>, String> {
         let remaining = deadline.saturating_duration_since(Instant::now());
@@ -2476,6 +2542,76 @@ where
 }
 
 /// Cosine similarity of two equally sized vectors.
+/// Characters of title and excerpt sent to the reranker per page.
+const RERANK_CHARS: usize = 900;
+
+/// One finite relevance score per document, in document order.
+fn rerank_scores(payload: &serde_json::Value, count: usize) -> Option<Vec<f64>> {
+    let mut scores = vec![None; count];
+    for item in payload.get("results")?.as_array()? {
+        let index = usize::try_from(item.get("index")?.as_u64()?).ok()?;
+        let score = item.get("relevance_score")?.as_f64()?;
+        let slot = scores.get_mut(index)?;
+        if slot.is_some() || !score.is_finite() {
+            return None;
+        }
+        *slot = Some(score);
+    }
+    scores.into_iter().collect()
+}
+
+/// Rescales values to mean 0 and deviation 1; equal values all become 0.
+fn standardized(values: &[f64]) -> Vec<f64> {
+    let count = values.len().max(1) as f64;
+    let mean = values.iter().sum::<f64>() / count;
+    let deviation = (values.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / count).sqrt();
+    values
+        .iter()
+        .map(|value| {
+            if deviation > 0.0 {
+                (value - mean) / deviation
+            } else {
+                0.0
+            }
+        })
+        .collect()
+}
+
+/// Sorts hits by reranker score plus embedding similarity, equally weighted.
+///
+/// The two scales differ, so both are standardized within this one answer.
+/// Scores move with the order: the best score stays on the first hit.
+fn apply_rerank(hits: &mut [Hit], relevance: &[f64]) {
+    let lowest = hits
+        .iter()
+        .filter_map(|hit| hit.semantic)
+        .fold(f32::INFINITY, f32::min);
+    let similarity: Vec<f64> = hits
+        .iter()
+        .map(|hit| hit.semantic.unwrap_or(lowest))
+        .map(|value| {
+            if value.is_finite() {
+                f64::from(value)
+            } else {
+                0.0
+            }
+        })
+        .collect();
+    let mut order: Vec<(f64, Hit)> = standardized(relevance)
+        .into_iter()
+        .zip(standardized(&similarity))
+        .zip(hits.iter())
+        .map(|((relevance, similarity), hit)| (relevance + similarity, hit.clone()))
+        .collect();
+    order.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let mut scores: Vec<f32> = hits.iter().map(|hit| hit.score).collect();
+    scores.sort_by(|a, b| b.total_cmp(a));
+    for ((slot, (_, hit)), score) in hits.iter_mut().zip(order).zip(scores) {
+        *slot = hit;
+        slot.score = score;
+    }
+}
+
 fn dot(a: &[f32], b: &[f32]) -> f64 {
     if a.is_empty() || a.len() != b.len() {
         return 0.0;
@@ -3469,6 +3605,48 @@ mod orchestration_tests {
         );
         assert_eq!(response.engines, ["remote", "local_index"]);
         assert_eq!(response.results[0].url, "https://docs.example/semantic");
+    }
+
+    fn rerank_hit(url: &str, score: f32, semantic: Option<f32>) -> Hit {
+        Hit {
+            url: url.to_string(),
+            title: String::new(),
+            snippet: String::new(),
+            score,
+            semantic,
+        }
+    }
+
+    #[test]
+    fn reranking_combines_both_signals_and_keeps_scores_descending() {
+        let mut hits = vec![
+            rerank_hit("a", 3.0, Some(0.5)),
+            rerank_hit("b", 2.0, Some(0.6)),
+            rerank_hit("c", 1.0, None),
+        ];
+        apply_rerank(&mut hits, &[-4.0, 5.0, -3.0]);
+        let order: Vec<(&str, f32)> = hits.iter().map(|h| (h.url.as_str(), h.score)).collect();
+        assert_eq!(order, [("b", 3.0), ("c", 2.0), ("a", 1.0)]);
+
+        // Without any vector the reranker decides alone.
+        let mut plain = vec![rerank_hit("a", 2.0, None), rerank_hit("b", 1.0, None)];
+        apply_rerank(&mut plain, &[0.1, 0.9]);
+        assert_eq!(plain[0].url, "b");
+    }
+
+    #[test]
+    fn incomplete_rerank_answers_are_refused() {
+        let answer = |results| serde_json::json!({ "results": results });
+        let good = answer(serde_json::json!([
+            {"index": 1, "relevance_score": 2.0}, {"index": 0, "relevance_score": -1.0}
+        ]));
+        assert_eq!(rerank_scores(&good, 2), Some(vec![-1.0, 2.0]));
+        assert_eq!(rerank_scores(&good, 3), None);
+        assert_eq!(rerank_scores(&good, 1), None);
+        let twice = answer(serde_json::json!([
+            {"index": 0, "relevance_score": 2.0}, {"index": 0, "relevance_score": 1.0}
+        ]));
+        assert_eq!(rerank_scores(&twice, 2), None);
     }
 
     #[test]

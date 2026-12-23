@@ -225,6 +225,35 @@ embedding_topk = 25
   変えない範囲で、類似度に応じて最大1.5倍の重みで統合スコアに加点されます（`embedding_weight`
   とは別の固定上限）。類似度が無い場合の順位とスコアは従来と同じです。
 
+### JSONL の一括取り込みと再順位付け（任意）
+
+自分で用意したページは、1 行 1 ページの JSONL で取り込めます。途中に不正な行があれば何も反映しません。
+
+```bash
+# {"url": "https://...", "title": "...", "body": "...", "lang": "ja", "snippet": "..."}
+rustxng-index import pages.jsonl --index ./index-docs
+rustxng-index embed --index ./index-docs --embedding-url http://127.0.0.1:8081/v1/embeddings \
+  --embedding-model qwen3-embedding-0.6b --allow-private-embedding-url
+```
+
+`search.rerank_url` を設定すると、索引の上位 `rerank_topk` 件（既定 20）を cross-encoder で並べ直します。
+質問とページの抜粋を一緒に読むため、似たページの区別や、日本語の質問と英語の文書の対応に効きます。
+順位は再順位付けの点数と埋め込みの類似度を、同じ重みで合わせて決めます。
+
+```toml
+[search]
+local_index_path = "index-docs"
+embedding_url = "http://127.0.0.1:8081"
+embedding_model = "qwen3-embedding-0.6b"
+rerank_url = "http://127.0.0.1:8082"
+rerank_model = "bge-reranker-v2-m3"
+```
+
+- 空（既定）なら何も送りません。設定すると、質問と索引の抜粋を指定先へ送ります。
+- `engines=local_index` のように索引だけを指定した検索にも適用します。
+- 応答の失敗、時間切れ、件数の不一致では、元の順位のまま返します。
+- 接続先は `/v1/rerank` 形式（llama.cpp の `llama-server --reranking` など）です。
+
 ```bash
 rustxng --profile clean --config local-settings.toml
 

@@ -88,6 +88,7 @@ rustxng-index <command> [options]
 | `restore` | replace the index with a verified backup |
 | `migrate` | rebuild an older-schema index to the current schema |
 | `upsert-url` / `delete-url` | index/remove a single document |
+| `import` | add or replace pages from a JSONL file in one commit |
 | `embed` | write `<index>/vectors.bin` from an embeddings endpoint |
 
 Selected `crawl` flags:

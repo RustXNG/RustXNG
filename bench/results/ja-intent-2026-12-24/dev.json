@@ -1,0 +1,692 @@
+[
+ {
+  "id": "intent-001",
+  "lang": "ja",
+  "query": "Rustの学習の締めくくりに、ブラウザへ挨拶を返す小さなサーバーを一から作りたい",
+  "gold": [
+   "https://doc.rust-lang.org/book/ch21-00-final-project-a-web-server"
+  ],
+  "category": "doc.rust-lang.org",
+  "rank": 1,
+  "urls": [
+   "https://doc.rust-lang.org/book/ch21-00-final-project-a-web-server.html",
+   "https://doc.rust-lang.org/book/ch01-02-hello-world.html",
+   "https://doc.rust-lang.org/book/ch01-00-getting-started.html",
+   "https://developer.mozilla.org/en-US/docs/Web/API/WebSockets_API/Writing_WebSocket_servers",
+   "https://doc.rust-lang.org/book/ch02-00-guessing-game-tutorial.html",
+   "https://doc.rust-lang.org/book/ch21-01-single-threaded.html",
+   "https://doc.rust-lang.org/book/ch12-00-an-io-project.html",
+   "https://docs.python.org/3/library/http.server.html",
+   "https://doc.rust-lang.org/book/title-page.html",
+   "https://doc.rust-lang.org/book/appendix-07-nightly-rust.html"
+  ],
+  "millis": 304.6876130010787
+ },
+ {
+  "id": "intent-004",
+  "lang": "ja",
+  "query": "Rustで作ったサーバーを止めるとき、処理中のスレッドを待ってから終わらせたい",
+  "gold": [
+   "https://doc.rust-lang.org/book/ch21-03-graceful-shutdown-and-cleanup"
+  ],
+  "category": "doc.rust-lang.org",
+  "rank": 1,
+  "urls": [
+   "https://doc.rust-lang.org/book/ch21-03-graceful-shutdown-and-cleanup.html",
+   "https://doc.rust-lang.org/book/ch21-02-multithreaded.html",
+   "https://doc.rust-lang.org/std/process/fn.exit.html",
+   "https://doc.rust-lang.org/std/process/fn.abort.html",
+   "https://doc.rust-lang.org/std/thread/struct.ScopedJoinHandle.html",
+   "https://doc.rust-lang.org/book/ch16-01-threads.html",
+   "https://doc.rust-lang.org/book/ch21-00-final-project-a-web-server.html",
+   "https://doc.rust-lang.org/std/thread/fn.sleep_until.html",
+   "https://doc.rust-lang.org/std/thread/struct.JoinHandle.html",
+   "https://doc.rust-lang.org/std/thread/index.html"
+  ],
+  "millis": 175.52573699867935
+ },
+ {
+  "id": "intent-007",
+  "lang": "ja",
+  "query": "Rustの自作の箱型で、アスタリスクを付けたときに中身を取り出せるようにしたい",
+  "gold": [
+   "https://doc.rust-lang.org/book/ch15-02-deref"
+  ],
+  "category": "doc.rust-lang.org",
+  "rank": null,
+  "urls": [
+   "https://doc.rust-lang.org/std/boxed/index.html",
+   "https://doc.rust-lang.org/std/boxed/struct.Box.html",
+   "https://doc.rust-lang.org/std/boxed/struct.ThinBox.html",
+   "https://doc.rust-lang.org/std/keyword.struct.html",
+   "https://doc.rust-lang.org/book/ch01-03-hello-cargo.html",
+   "https://doc.rust-lang.org/book/ch15-01-box.html",
+   "https://doc.rust-lang.org/book/ch14-05-extending-cargo.html",
+   "https://doc.rust-lang.org/book/ch02-00-guessing-game-tutorial.html",
+   "https://doc.rust-lang.org/std/ptr/fn.drop_in_place.html",
+   "https://doc.rust-lang.org/book/ch14-04-installing-binaries.html"
+  ],
+  "millis": 234.21197500101698
+ },
+ {
+  "id": "intent-010",
+  "lang": "ja",
+  "query": "Rustで参照以上の機能を持つ、住所を指す型にはどんなものがあるか",
+  "gold": [
+   "https://doc.rust-lang.org/book/ch15-00-smart-pointers"
+  ],
+  "category": "doc.rust-lang.org",
+  "rank": 1,
+  "urls": [
+   "https://doc.rust-lang.org/book/ch15-00-smart-pointers.html",
+   "https://doc.rust-lang.org/book/ch04-02-references-and-borrowing.html",
+   "https://doc.rust-lang.org/book/ch15-04-rc.html",
+   "https://doc.rust-lang.org/book/ch10-00-generics.html",
+   "https://doc.rust-lang.org/book/ch04-03-slices.html",
+   "https://doc.rust-lang.org/std/borrow/trait.Borrow.html",
+   "https://doc.rust-lang.org/std/prelude/v1/macro.type_ascribe.html",
+   "https://doc.rust-lang.org/book/ch15-02-deref.html",
+   "https://doc.rust-lang.org/std/simd/ptr/fn.with_exposed_provenance.html",
+   "https://doc.rust-lang.org/std/ptr/fn.with_exposed_provenance.html"
+  ],
+  "millis": 178.4383459998935
+ },
+ {
+  "id": "intent-013",
+  "lang": "ja",
+  "query": "Rustで一つのパターンだけに関心があるとき、matchより短く書きたい",
+  "gold": [
+   "https://doc.rust-lang.org/book/ch06-03-if-let"
+  ],
+  "category": "doc.rust-lang.org",
+  "rank": 4,
+  "urls": [
+   "https://doc.rust-lang.org/book/ch06-02-match.html",
+   "https://doc.rust-lang.org/std/keyword.match.html",
+   "https://doc.rust-lang.org/book/ch19-00-patterns.html",
+   "https://doc.rust-lang.org/book/ch06-03-if-let.html",
+   "https://doc.rust-lang.org/std/macro.matches.html",
+   "https://doc.rust-lang.org/std/keyword.ref.html",
+   "https://doc.rust-lang.org/book/ch19-01-all-the-places-for-patterns.html",
+   "https://doc.rust-lang.org/std/macro.assert_matches.html",
+   "https://doc.rust-lang.org/book/ch19-03-pattern-syntax.html",
+   "https://doc.rust-lang.org/std/macro.debug_assert_matches.html"
+  ],
+  "millis": 182.93573099981586
+ },
+ {
+  "id": "intent-017",
+  "lang": "ja",
+  "query": "Rustの順序付き集合で、片方だけに含まれる要素を順に取り出す反復子",
+  "gold": [
+   "https://doc.rust-lang.org/std/collections/btree_set/struct.SymmetricDifference"
+  ],
+  "category": "doc.rust-lang.org",
+  "rank": null,
+  "urls": [
+   "https://doc.rust-lang.org/book/ch13-02-iterators.html",
+   "https://doc.rust-lang.org/std/collections/binary_heap/struct.IntoIterSorted.html",
+   "https://doc.rust-lang.org/std/collections/hash_set/struct.ExtractIf.html",
+   "https://doc.rust-lang.org/std/iter/fn.successors.html",
+   "https://doc.rust-lang.org/std/collections/binary_heap/struct.DrainSorted.html",
+   "https://doc.rust-lang.org/std/iter/struct.Once.html",
+   "https://doc.rust-lang.org/std/iter/struct.OnceWith.html",
+   "https://doc.rust-lang.org/std/collections/vec_deque/struct.ExtractIf.html",
+   "https://doc.rust-lang.org/std/iter/index.html",
+   "https://doc.rust-lang.org/std/collections/binary_heap/struct.Drain.html"
+  ],
+  "millis": 150.3247749988077
+ },
+ {
+  "id": "intent-020",
+  "lang": "ja",
+  "query": "Rustでファイルの更新日時やアクセス日時をまとめて設定したい",
+  "gold": [
+   "https://doc.rust-lang.org/std/fs/struct.FileTimes"
+  ],
+  "category": "doc.rust-lang.org",
+  "rank": 1,
+  "urls": [
+   "https://doc.rust-lang.org/std/fs/struct.FileTimes.html",
+   "https://doc.rust-lang.org/std/fs/fn.set_times.html",
+   "https://doc.rust-lang.org/std/fs/fn.set_times_nofollow.html",
+   "https://doc.rust-lang.org/std/os/darwin/fs/trait.FileTimesExt.html",
+   "https://doc.rust-lang.org/std/os/windows/fs/trait.FileTimesExt.html",
+   "https://doc.rust-lang.org/std/os/windows/fs/trait.OpenOptionsExt2.html",
+   "https://doc.rust-lang.org/std/os/unix/fs/trait.MetadataExt.html",
+   "https://developer.mozilla.org/en-US/docs/Web/API/File/lastModified",
+   "https://doc.rust-lang.org/std/fs/index.html",
+   "https://doc.rust-lang.org/std/os/windows/fs/trait.MetadataExt.html"
+  ],
+  "millis": 160.35197199926188
+ },
+ {
+  "id": "intent-023",
+  "lang": "ja",
+  "query": "Dockerでビルド用の古いキャッシュが自動的に消える条件を調整したい",
+  "gold": [
+   "https://docs.docker.com/build/cache/garbage-collection"
+  ],
+  "category": "docs.docker.com",
+  "rank": 4,
+  "urls": [
+   "https://docs.docker.com/reference/cli/docker/builder/prune/",
+   "https://docs.docker.com/reference/cli/docker/buildx/prune/",
+   "https://docs.docker.com/reference/api/engine/version/v1.57/operations/BuildPrune/",
+   "https://docs.docker.com/build/cache/garbage-collection/",
+   "https://docs.docker.com/reference/api/engine/version/v1.57/schemas/BuildCache/",
+   "https://docs.docker.com/reference/cli/docker/system/prune/",
+   "https://docs.docker.com/build/ci/github-actions/cache/",
+   "https://docs.docker.com/build/cache/optimize/",
+   "https://docs.docker.com/reference/api/engine/version/v1.57/schemas/BuildCacheDiskUsage/",
+   "https://docs.docker.com/reference/cli/docker/scout/cache/prune/"
+  ],
+  "millis": 118.07931200019084
+ },
+ {
+  "id": "intent-026",
+  "lang": "ja",
+  "query": "Dockerのサンドボックスで、ある通信が今の規則で許可されるか確かめたい",
+  "gold": [
+   "https://docs.docker.com/reference/cli/sbx/policy/check"
+  ],
+  "category": "docs.docker.com",
+  "rank": 1,
+  "urls": [
+   "https://docs.docker.com/reference/cli/sbx/policy/check/",
+   "https://docs.docker.com/sandboxes-cli/cloud/network-policy/",
+   "https://docs.docker.com/reference/api/sandboxes/legacy/schemas/Permission/",
+   "https://docs.docker.com/reference/cli/sbx/policy/check/network/",
+   "https://docs.docker.com/ai-governance/organization/policies/network/",
+   "https://docs.docker.com/reference/cli/sbx/policy/deny/network/",
+   "https://docs.docker.com/reference/cli/sbx/policy/",
+   "https://docs.docker.com/reference/api/sandboxes/legacy/schemas/Protocol/",
+   "https://docs.docker.com/reference/api/sandboxes/legacy/schemas/Sandbox/",
+   "https://docs.docker.com/reference/api/sandboxes/latest/schemas/Policy/"
+  ],
+  "millis": 124.77837300139072
+ },
+ {
+  "id": "intent-030",
+  "lang": "ja",
+  "query": "Docker Engine APIで、クラスタ内のノードの役割や状態を変更したい",
+  "gold": [
+   "https://docs.docker.com/reference/api/engine/version/v1.57/operations/NodeUpdate"
+  ],
+  "category": "docs.docker.com",
+  "rank": 1,
+  "urls": [
+   "https://docs.docker.com/reference/api/engine/version/v1.57/operations/NodeUpdate/",
+   "https://docs.docker.com/reference/api/engine/version/v1.57/schemas/Node/",
+   "https://docs.docker.com/reference/api/engine/version/v1.57/schemas/NodeStatus/",
+   "https://docs.docker.com/reference/cli/docker/node/",
+   "https://docs.docker.com/reference/api/engine/version/v1.57/operations/NodeInspect/",
+   "https://docs.docker.com/reference/api/engine/version/v1.57/schemas/ChangeType/",
+   "https://docs.docker.com/reference/cli/docker/node/update/",
+   "https://docs.docker.com/reference/api/engine/version/v1.57/schemas/NodeState/",
+   "https://docs.docker.com/reference/api/engine/version/v1.57/operations/NodeList/",
+   "https://docs.docker.com/reference/api/engine/version/v1.57/schemas/ManagerStatus/"
+  ],
+  "millis": 122.02305100072408
+ },
+ {
+  "id": "intent-033",
+  "lang": "ja",
+  "query": "dockerコマンドが今どの接続先を使っているか、名前だけ表示したい",
+  "gold": [
+   "https://docs.docker.com/reference/cli/docker/context/show"
+  ],
+  "category": "docs.docker.com",
+  "rank": 1,
+  "urls": [
+   "https://docs.docker.com/reference/cli/docker/context/show/",
+   "https://docs.docker.com/reference/cli/docker/compose/top/",
+   "https://docs.docker.com/reference/cli/docker/container/top/",
+   "https://docs.docker.com/reference/cli/docker/mcp/client/ls/",
+   "https://docs.docker.com/reference/cli/docker/compose/port/",
+   "https://docs.docker.com/reference/api/engine/version/v1.57/operations/ExecInspect/",
+   "https://docs.docker.com/reference/cli/docker/context/ls/",
+   "https://docs.docker.com/reference/cli/docker/desktop/status/",
+   "https://docs.docker.com/reference/cli/docker/mcp/profile/show/",
+   "https://docs.docker.com/reference/cli/docker/mcp/profile/server/ls/"
+  ],
+  "millis": 86.5865819996543
+ },
+ {
+  "id": "intent-036",
+  "lang": "ja",
+  "query": "Composeファイルを使って、Swarmに複数サービスをまとめて配置したい",
+  "gold": [
+   "https://docs.docker.com/reference/cli/docker/stack/deploy"
+  ],
+  "category": "docs.docker.com",
+  "rank": 1,
+  "urls": [
+   "https://docs.docker.com/reference/cli/docker/stack/deploy/",
+   "https://docs.docker.com/reference/cli/docker/stack/config/",
+   "https://docs.docker.com/reference/cli/docker/config/create/",
+   "https://docs.docker.com/engine/swarm/services/",
+   "https://docs.docker.com/reference/api/engine/version/v1.57/operations/SwarmUpdate/",
+   "https://docs.docker.com/reference/cli/docker/swarm/",
+   "https://docs.docker.com/reference/cli/docker/service/",
+   "https://docs.docker.com/reference/cli/docker/config/",
+   "https://docs.docker.com/reference/cli/docker/service/create/",
+   "https://kubernetes.io/docs/reference/kubectl/generated/kubectl_create/kubectl_create_service/"
+  ],
+  "millis": 144.1583409996383
+ },
+ {
+  "id": "intent-039",
+  "lang": "ja",
+  "query": "JavaScriptのデスクトップ通知で、文字を右から左に表示する向きを調べたい",
+  "gold": [
+   "https://developer.mozilla.org/en-US/docs/Web/API/Notification/dir"
+  ],
+  "category": "developer.mozilla.org",
+  "rank": 1,
+  "urls": [
+   "https://developer.mozilla.org/en-US/docs/Web/API/Notification/dir",
+   "https://developer.mozilla.org/en-US/docs/Web/API/CanvasRenderingContext2D/direction",
+   "https://developer.mozilla.org/en-US/docs/Web/API/Document/dir",
+   "https://developer.mozilla.org/en-US/docs/Web/CSS/Reference/Properties/text-orientation",
+   "https://developer.mozilla.org/en-US/docs/Web/CSS/Reference/Properties/direction",
+   "https://developer.mozilla.org/en-US/docs/Web/CSS/Reference/Selectors/:-moz-locale-dir_rtl",
+   "https://developer.mozilla.org/en-US/docs/Web/API/CSS_Object_Model/Managing_screen_orientation",
+   "https://developer.mozilla.org/en-US/docs/Web/CSS/Reference/Selectors/:-moz-locale-dir_ltr",
+   "https://developer.mozilla.org/en-US/docs/Web/API/ScreenOrientation",
+   "https://developer.mozilla.org/en-US/docs/Web/API/ScreenOrientation/type"
+  ],
+  "millis": 238.7771329995303
+ },
+ {
+  "id": "intent-042",
+  "lang": "ja",
+  "query": "JavaScriptのWeb MIDIで、まだ送られていない送信待ちデータを消したい",
+  "gold": [
+   "https://developer.mozilla.org/en-US/docs/Web/API/MIDIOutput/clear"
+  ],
+  "category": "developer.mozilla.org",
+  "rank": 1,
+  "urls": [
+   "https://developer.mozilla.org/en-US/docs/Web/API/MIDIOutput/clear",
+   "https://developer.mozilla.org/en-US/docs/Web/API/MIDIOutput",
+   "https://developer.mozilla.org/en-US/docs/Web/API/MIDIOutput/send",
+   "https://developer.mozilla.org/en-US/docs/Web/API/MIDIInput/midimessage_event",
+   "https://developer.mozilla.org/en-US/docs/Web/API/MIDIMessageEvent/data",
+   "https://developer.mozilla.org/en-US/docs/Web/API/Web_MIDI_API",
+   "https://developer.mozilla.org/en-US/docs/Web/API/WebSocket/send",
+   "https://developer.mozilla.org/en-US/docs/Web/API/Navigator/requestMIDIAccess",
+   "https://developer.mozilla.org/en-US/docs/Web/API/MIDIMessageEvent",
+   "https://developer.mozilla.org/en-US/docs/Web/API/HTMLMediaElement/waiting_event"
+  ],
+  "millis": 238.1511990006402
+ },
+ {
+  "id": "intent-045",
+  "lang": "ja",
+  "query": "JavaScriptでページが最初に描画される直前のイベントから、画面遷移の情報を受け取りたい",
+  "gold": [
+   "https://developer.mozilla.org/en-US/docs/Web/API/PageRevealEvent"
+  ],
+  "category": "developer.mozilla.org",
+  "rank": 1,
+  "urls": [
+   "https://developer.mozilla.org/en-US/docs/Web/API/PageRevealEvent",
+   "https://developer.mozilla.org/en-US/docs/Web/API/Window/pagereveal_event",
+   "https://developer.mozilla.org/en-US/docs/Web/API/Window/pageswap_event",
+   "https://developer.mozilla.org/en-US/docs/Web/API/PageTransitionEvent",
+   "https://developer.mozilla.org/en-US/docs/Web/API/PageTransitionEvent/PageTransitionEvent",
+   "https://developer.mozilla.org/en-US/docs/Web/API/HashChangeEvent/oldURL",
+   "https://developer.mozilla.org/en-US/docs/Web/API/PageSwapEvent",
+   "https://developer.mozilla.org/en-US/docs/Web/API/TransitionEvent",
+   "https://developer.mozilla.org/en-US/docs/Web/API/Window/pageshow_event",
+   "https://developer.mozilla.org/en-US/docs/Web/API/Document/prerenderingchange_event"
+  ],
+  "millis": 223.66429700014123
+ },
+ {
+  "id": "intent-048",
+  "lang": "ja",
+  "query": "JavaScriptでSVGの角度の属性の、元の値とアニメーション中の値を扱うインターフェース",
+  "gold": [
+   "https://developer.mozilla.org/en-US/docs/Web/API/SVGAnimatedAngle"
+  ],
+  "category": "developer.mozilla.org",
+  "rank": 1,
+  "urls": [
+   "https://developer.mozilla.org/en-US/docs/Web/API/SVGAnimatedAngle/animVal",
+   "https://developer.mozilla.org/en-US/docs/Web/API/SVGAnimatedAngle",
+   "https://developer.mozilla.org/en-US/docs/Web/API/SVGAngle",
+   "https://developer.mozilla.org/en-US/docs/Web/API/SVGAngle/value",
+   "https://developer.mozilla.org/en-US/docs/Web/API/SVGAnimatedNumber/animVal",
+   "https://developer.mozilla.org/en-US/docs/Web/API/SVGAngle/valueAsString",
+   "https://developer.mozilla.org/en-US/docs/Web/API/SVGAnimatedInteger/animVal",
+   "https://developer.mozilla.org/en-US/docs/Web/API/SVGAnimatedAngle/baseVal",
+   "https://developer.mozilla.org/en-US/docs/Web/API/SVGAnimatedRect/animVal",
+   "https://developer.mozilla.org/en-US/docs/Web/API/SVGAngle/valueInSpecifiedUnits"
+  ],
+  "millis": 255.55549999990035
+ },
+ {
+  "id": "intent-051",
+  "lang": "ja",
+  "query": "JavaScriptでスタイルシートに付けられた題名を読み取りたい",
+  "gold": [
+   "https://developer.mozilla.org/en-US/docs/Web/API/StyleSheet/title"
+  ],
+  "category": "developer.mozilla.org",
+  "rank": 1,
+  "urls": [
+   "https://developer.mozilla.org/en-US/docs/Web/API/StyleSheet/title",
+   "https://developer.mozilla.org/en-US/docs/Web/API/SVGStyleElement/title",
+   "https://developer.mozilla.org/en-US/docs/Web/API/Document/title",
+   "https://developer.mozilla.org/en-US/docs/Web/API/CSSStyleDeclaration/item",
+   "https://developer.mozilla.org/en-US/docs/Web/API/HTMLStyleElement/sheet",
+   "https://developer.mozilla.org/en-US/docs/Web/API/HTMLTitleElement",
+   "https://developer.mozilla.org/en-US/docs/Web/API/HTMLLinkElement/sheet",
+   "https://developer.mozilla.org/en-US/docs/Web/API/Document/styleSheets",
+   "https://developer.mozilla.org/en-US/docs/Web/API/Element/tagName",
+   "https://developer.mozilla.org/en-US/docs/Web/API/HTMLElement/title"
+  ],
+  "millis": 218.64607200041064
+ },
+ {
+  "id": "intent-054",
+  "lang": "ja",
+  "query": "CSSでグラデーションや画像の種類、大きさの合わせ方をまとめて知りたい",
+  "gold": [
+   "https://developer.mozilla.org/en-US/docs/Web/CSS/Guides/Images"
+  ],
+  "category": "developer.mozilla.org",
+  "rank": 2,
+  "urls": [
+   "https://developer.mozilla.org/en-US/docs/Web/CSS/Reference/Values/gradient",
+   "https://developer.mozilla.org/en-US/docs/Web/CSS/Guides/Images/Using_gradients",
+   "https://developer.mozilla.org/en-US/docs/Web/CSS/Reference/Values/gradient/radial-gradient",
+   "https://developer.mozilla.org/en-US/docs/Web/CSS/Reference/Values/gradient/linear-gradient",
+   "https://developer.mozilla.org/en-US/docs/Web/CSS/Reference/Values/gradient/conic-gradient",
+   "https://developer.mozilla.org/en-US/docs/Web/CSS/Reference/Values/image",
+   "https://developer.mozilla.org/en-US/docs/Web/CSS/Reference/Values/gradient/repeating-linear-gradient",
+   "https://developer.mozilla.org/en-US/docs/Web/CSS/Guides/Images",
+   "https://developer.mozilla.org/en-US/docs/Web/CSS/Reference/Values/filter-function/grayscale",
+   "https://developer.mozilla.org/en-US/docs/Web/CSS/Reference/Values/gradient/repeating-conic-gradient"
+  ],
+  "millis": 272.23609700013185
+ },
+ {
+  "id": "intent-058",
+  "lang": "ja",
+  "query": "CSSでスマートフォン向けに、表示領域の大きさや拡大率を扱う機能の概要",
+  "gold": [
+   "https://developer.mozilla.org/en-US/docs/Web/CSS/Guides/Viewport"
+  ],
+  "category": "developer.mozilla.org",
+  "rank": 3,
+  "urls": [
+   "https://developer.mozilla.org/en-US/docs/Web/CSS/Reference/Properties/text-size-adjust",
+   "https://developer.mozilla.org/en-US/docs/Web/CSS/Reference/Properties/zoom",
+   "https://developer.mozilla.org/en-US/docs/Web/CSS/Guides/Viewport",
+   "https://developer.mozilla.org/en-US/docs/Web/CSS/Reference/At-rules/@page/size",
+   "https://developer.mozilla.org/en-US/docs/Web/CSS/Reference/Properties/field-sizing",
+   "https://developer.mozilla.org/en-US/docs/Web/CSS/Reference/At-rules/@media/device-aspect-ratio",
+   "https://developer.mozilla.org/en-US/docs/Web/CSS/Reference/At-rules/@media/aspect-ratio",
+   "https://developer.mozilla.org/en-US/docs/Web/API/CSSOM_view_API",
+   "https://developer.mozilla.org/en-US/docs/Web/API/CSS_Object_Model/Managing_screen_orientation",
+   "https://developer.mozilla.org/en-US/docs/Web/CSS/Reference/At-rules/@media/device-width"
+  ],
+  "millis": 247.52954399991722
+ },
+ {
+  "id": "intent-061",
+  "lang": "ja",
+  "query": "NumPyの行列オブジェクトを、pickle形式のバイト列にしたい",
+  "gold": [
+   "https://numpy.org/doc/stable/reference/generated/numpy.matrix.dumps"
+  ],
+  "category": "numpy.org",
+  "rank": 1,
+  "urls": [
+   "https://numpy.org/doc/stable/reference/generated/numpy.matrix.dumps.html",
+   "https://numpy.org/doc/stable/reference/generated/numpy.char.chararray.dumps.html",
+   "https://numpy.org/doc/stable/reference/generated/numpy.recarray.dumps.html",
+   "https://numpy.org/doc/stable/reference/generated/numpy.ma.MaskedArray.dumps.html",
+   "https://numpy.org/doc/stable/reference/generated/numpy.ndarray.dumps.html",
+   "https://numpy.org/doc/stable/reference/generated/numpy.memmap.dumps.html",
+   "https://numpy.org/doc/stable/reference/generated/numpy.save.html",
+   "https://numpy.org/doc/stable/reference/generated/numpy.matrix.dump.html",
+   "https://numpy.org/doc/stable/reference/generated/numpy.char.chararray.dump.html",
+   "https://numpy.org/doc/stable/reference/generated/numpy.ma.MaskedArray.dump.html"
+  ],
+  "millis": 105.78271899976244
+ },
+ {
+  "id": "intent-065",
+  "lang": "ja",
+  "query": "NumPyのマスク付き配列で、数値だけの入力も最低1次元の配列にそろえたい",
+  "gold": [
+   "https://numpy.org/doc/stable/reference/generated/numpy.ma.atleast_1d"
+  ],
+  "category": "numpy.org",
+  "rank": 1,
+  "urls": [
+   "https://numpy.org/doc/stable/reference/generated/numpy.ma.atleast_1d.html",
+   "https://numpy.org/doc/stable/reference/generated/numpy.atleast_1d.html",
+   "https://numpy.org/doc/stable/reference/generated/numpy.ma.array.html",
+   "https://numpy.org/doc/stable/reference/generated/numpy.ma.atleast_2d.html",
+   "https://numpy.org/doc/stable/reference/generated/numpy.putmask.html",
+   "https://numpy.org/doc/stable/reference/generated/numpy.ma.masked_array.to_device.html",
+   "https://numpy.org/doc/stable/reference/generated/numpy.ma.MaskType.flatten.html",
+   "https://numpy.org/doc/stable/reference/generated/numpy.ma.MaskType.flat.html",
+   "https://numpy.org/doc/stable/reference/generated/numpy.ma.atleast_3d.html",
+   "https://numpy.org/doc/stable/reference/generated/numpy.ma.masked_array.ndim.html"
+  ],
+  "millis": 125.26773500030686
+ },
+ {
+  "id": "intent-068",
+  "lang": "ja",
+  "query": "NumPyで、複数の配列や型を計算したときに結果がどの型になるか調べたい",
+  "gold": [
+   "https://numpy.org/doc/stable/reference/generated/numpy.result_type"
+  ],
+  "category": "numpy.org",
+  "rank": 1,
+  "urls": [
+   "https://numpy.org/doc/stable/reference/generated/numpy.result_type.html",
+   "https://numpy.org/doc/stable/reference/generated/numpy.common_type.html",
+   "https://numpy.org/doc/stable/reference/arrays.promotion.html",
+   "https://numpy.org/doc/stable/reference/generated/numpy.isdtype.html",
+   "https://numpy.org/doc/stable/reference/generated/numpy.dtype.type.html",
+   "https://numpy.org/doc/stable/reference/generated/numpy.__array_namespace_info__.dtypes.html",
+   "https://numpy.org/doc/stable/reference/routines.dtype.html",
+   "https://numpy.org/doc/stable/reference/generated/numpy.polynomial.chebyshev.Chebyshev.has_sametype.html",
+   "https://numpy.org/doc/stable/reference/generated/numpy.typename.html",
+   "https://numpy.org/doc/stable/reference/generated/numpy.polynomial.polynomial.Polynomial.has_sametype.html"
+  ],
+  "millis": 142.3651940003765
+ },
+ {
+  "id": "intent-071",
+  "lang": "ja",
+  "query": "NumPyのレコード配列で、対角線上の合計を求めたい",
+  "gold": [
+   "https://numpy.org/doc/stable/reference/generated/numpy.recarray.trace"
+  ],
+  "category": "numpy.org",
+  "rank": 1,
+  "urls": [
+   "https://numpy.org/doc/stable/reference/generated/numpy.recarray.trace.html",
+   "https://numpy.org/doc/stable/reference/generated/numpy.ndarray.trace.html",
+   "https://numpy.org/doc/stable/reference/generated/numpy.matrix.trace.html",
+   "https://numpy.org/doc/stable/reference/generated/numpy.ma.trace.html",
+   "https://numpy.org/doc/stable/reference/generated/numpy.char.chararray.trace.html",
+   "https://numpy.org/doc/stable/reference/generated/numpy.memmap.trace.html",
+   "https://numpy.org/doc/stable/reference/generated/numpy.record.diagonal.html",
+   "https://numpy.org/doc/stable/reference/generated/numpy.ma.masked_array.trace.html",
+   "https://numpy.org/doc/stable/reference/generated/numpy.trace.html",
+   "https://numpy.org/doc/stable/reference/generated/numpy.char.chararray.sum.html"
+  ],
+  "millis": 111.03779800032498
+ },
+ {
+  "id": "intent-075",
+  "lang": "ja",
+  "query": "PythonでXMLに書き込む文字列の、山かっこやアンパサンドを置き換えたい",
+  "gold": [
+   "https://docs.python.org/3/library/xml.sax.utils"
+  ],
+  "category": "docs.python.org",
+  "rank": 1,
+  "urls": [
+   "https://docs.python.org/3/library/xml.sax.utils.html",
+   "https://docs.python.org/3/library/html.html",
+   "https://docs.python.org/3/library/html.parser.html",
+   "https://developer.mozilla.org/en-US/docs/Web/API/CharacterData/replaceWithHTML",
+   "https://developer.mozilla.org/en-US/docs/Web/API/XMLSerializer/serializeToString",
+   "https://docs.python.org/3/library/xml.dom.html",
+   "https://developer.mozilla.org/en-US/docs/Web/API/Sanitizer/replaceElementWithChildren",
+   "https://developer.mozilla.org/en-US/docs/Web/API/CharacterData/replaceData",
+   "https://developer.mozilla.org/en-US/docs/Web/API/XMLSerializer",
+   "https://docs.python.org/3/library/markup.html"
+  ],
+  "millis": 258.464153001114
+ },
+ {
+  "id": "intent-080",
+  "lang": "ja",
+  "query": "Pythonの標準機能でHTMLのタグを順に読み取り、処理を割り込ませたい",
+  "gold": [
+   "https://docs.python.org/3/library/html.parser"
+  ],
+  "category": "docs.python.org",
+  "rank": 2,
+  "urls": [
+   "https://docs.python.org/3/library/html.html",
+   "https://docs.python.org/3/library/html.parser.html",
+   "https://docs.python.org/3/library/markup.html",
+   "https://docs.python.org/3/library/xml.dom.pulldom.html",
+   "https://developer.mozilla.org/en-US/docs/Web/API/Document/parseHTML_static",
+   "https://developer.mozilla.org/en-US/docs/Web/API/Element/getElementsByTagName",
+   "https://developer.mozilla.org/en-US/docs/Web/API/HTMLHtmlElement",
+   "https://developer.mozilla.org/en-US/docs/Web/API/Document/getElementsByTagName",
+   "https://developer.mozilla.org/en-US/docs/Web/API/DOMParser",
+   "https://developer.mozilla.org/en-US/docs/Web/API/DOMParser/parseFromString"
+  ],
+  "millis": 262.242631000845
+ },
+ {
+  "id": "intent-083",
+  "lang": "ja",
+  "query": "Kubernetesで試験段階の機能を有効にしたり無効にしたりしたい",
+  "gold": [
+   "https://kubernetes.io/docs/tasks/administer-cluster/configure-feature-gates"
+  ],
+  "category": "kubernetes.io",
+  "rank": 2,
+  "urls": [
+   "https://kubernetes.io/docs/tasks/administer-cluster/enable-disable-api/",
+   "https://kubernetes.io/docs/tasks/administer-cluster/configure-feature-gates/",
+   "https://kubernetes.io/docs/reference/setup-tools/kubeadm/generated/kubeadm_upgrade/kubeadm_upgrade_apply_phase_preflight/",
+   "https://kubernetes.io/docs/reference/setup-tools/kubeadm/generated/kubeadm_upgrade/kubeadm_upgrade_node_phase_preflight/",
+   "https://kubernetes.io/docs/reference/setup-tools/kubeadm/generated/kubeadm_upgrade/kubeadm_upgrade_plan/",
+   "https://kubernetes.io/docs/reference/setup-tools/kubeadm/generated/kubeadm_upgrade/kubeadm_upgrade_apply/",
+   "https://kubernetes.io/docs/reference/setup-tools/kubeadm/generated/kubeadm_init/kubeadm_init_phase_certs_sa/",
+   "https://kubernetes.io/docs/reference/setup-tools/kubeadm/generated/kubeadm_init/kubeadm_init_phase_preflight/",
+   "https://docs.docker.com/reference/cli/docker/mcp/feature/disable/",
+   "https://kubernetes.io/docs/reference/setup-tools/kubeadm/generated/kubeadm_join/kubeadm_join_phase_control-plane-join_all/"
+  ],
+  "millis": 193.18156199915393
+ },
+ {
+  "id": "intent-086",
+  "lang": "ja",
+  "query": "Kubernetesで全ノードに配置したPodを、順番に新しい版へ更新したい",
+  "gold": [
+   "https://kubernetes.io/docs/tasks/manage-daemon/update-daemon-set"
+  ],
+  "category": "kubernetes.io",
+  "rank": null,
+  "urls": [
+   "https://kubernetes.io/docs/reference/setup-tools/kubeadm/generated/kubeadm_upgrade/kubeadm_upgrade_apply/",
+   "https://kubernetes.io/docs/tutorials/kubernetes-basics/update/update-intro/",
+   "https://kubernetes.io/docs/tasks/run-application/update-deployment-rolling/",
+   "https://kubernetes.io/docs/reference/setup-tools/kubeadm/generated/kubeadm_init/kubeadm_init_phase_etcd_local/",
+   "https://kubernetes.io/docs/reference/setup-tools/kubeadm/generated/kubeadm_upgrade/kubeadm_upgrade_node_phase_addon_all/",
+   "https://kubernetes.io/docs/reference/setup-tools/kubeadm/generated/kubeadm_upgrade/kubeadm_upgrade_apply_phase_preflight/",
+   "https://kubernetes.io/docs/reference/setup-tools/kubeadm/generated/kubeadm_upgrade/kubeadm_upgrade_node_phase_control-plane/",
+   "https://kubernetes.io/docs/reference/setup-tools/kubeadm/generated/kubeadm_join/kubeadm_join_phase_control-plane-prepare_control-plane/",
+   "https://kubernetes.io/docs/reference/setup-tools/kubeadm/generated/kubeadm_init/kubeadm_init_phase_control-plane_scheduler/",
+   "https://kubernetes.io/docs/reference/setup-tools/kubeadm/generated/kubeadm_upgrade/kubeadm_upgrade_plan/"
+  ],
+  "millis": 201.04702699973132
+ },
+ {
+  "id": "intent-091",
+  "lang": "ja",
+  "query": "PostgreSQLで、シェルから新しい利用者を作りたい",
+  "gold": [
+   "https://www.postgresql.org/docs/current/app-createuser"
+  ],
+  "category": "www.postgresql.org",
+  "rank": 1,
+  "urls": [
+   "https://www.postgresql.org/docs/current/app-createuser.html",
+   "https://www.postgresql.org/docs/current/sql-createuser.html",
+   "https://www.postgresql.org/docs/current/app-createdb.html",
+   "https://www.postgresql.org/docs/current/sql-createrole.html",
+   "https://www.postgresql.org/docs/current/postgres-user.html",
+   "https://www.postgresql.org/docs/current/sql-createdatabase.html",
+   "https://www.postgresql.org/docs/current/sql-createusermapping.html",
+   "https://www.postgresql.org/docs/current/app-pgcreatesubscriber.html",
+   "https://www.postgresql.org/docs/current/app-dropuser.html",
+   "https://www.postgresql.org/docs/current/sql-createtable.html"
+  ],
+  "millis": 203.49852300023485
+ },
+ {
+  "id": "intent-094",
+  "lang": "ja",
+  "query": "PostgreSQLのC言語ライブラリで、SQLを送って結果を受け取りたい",
+  "gold": [
+   "https://www.postgresql.org/docs/current/libpq-exec"
+  ],
+  "category": "www.postgresql.org",
+  "rank": 3,
+  "urls": [
+   "https://www.postgresql.org/docs/current/libpq.html",
+   "https://www.postgresql.org/docs/current/libpq-single-row-mode.html",
+   "https://www.postgresql.org/docs/current/libpq-exec.html",
+   "https://www.postgresql.org/docs/current/ecpg-pgtypes.html",
+   "https://www.postgresql.org/docs/current/xfunc-sql.html",
+   "https://www.postgresql.org/docs/current/ecpg.html",
+   "https://www.postgresql.org/docs/current/xplang.html",
+   "https://www.postgresql.org/docs/current/app-ecpg.html",
+   "https://www.postgresql.org/docs/current/spi-examples.html",
+   "https://www.postgresql.org/docs/current/spi-interface-support.html"
+  ],
+  "millis": 324.9843800003873
+ },
+ {
+  "id": "intent-098",
+  "lang": "ja",
+  "query": "Gitの認証情報をメモリに一時保存している、裏側の常駐プログラムについて知りたい",
+  "gold": [
+   "http://git-scm.com/docs/git-credential-cache--daemon"
+  ],
+  "category": "git-scm.com",
+  "rank": 2,
+  "urls": [
+   "http://git-scm.com/docs/git-credential-cache.html",
+   "http://git-scm.com/docs/git-credential-cache--daemon.html",
+   "https://docs.docker.com/ai/docker-agent/tools/memory/",
+   "http://git-scm.com/docs/git-credential-store.html",
+   "http://git-scm.com/docs/api-index-skel.html",
+   "https://docs.docker.com/reference/cli/sbx/secret/import/",
+   "https://docs.docker.com/reference/cli/docker/pass/get/",
+   "https://docs.docker.com/reference/cli/docker/pass/ls/",
+   "http://git-scm.com/docs/pretty-options.html",
+   "https://developer.mozilla.org/en-US/docs/Web/API/CredentialsContainer/store"
+  ],
+  "millis": 168.7310509987583
+ }
+]

@@ -133,6 +133,8 @@ upsert-url (also --upsert-url URL)
   --index DIR             index one document at once
 delete-url (also --delete-url URL)
   --index DIR             remove one document at once
+import FILE.jsonl        add or replace one page per line, in one commit
+  --index DIR             fields: url, title, body; optional: lang, snippet
 embed (also --embed)     write <index>/vectors.bin from an embeddings endpoint
   --embedding-url URL     OpenAI-compatible /embeddings endpoint (required)
   --embedding-model MODEL model name sent with every batch (required)
@@ -167,7 +169,7 @@ fn main() {
             })
         }
         "verify" | "compact" | "backup" | "restore" | "migrate" | "upsert-url" | "delete-url"
-        | "embed" => run_maintenance(name, &args[1..]),
+        | "embed" | "import" => run_maintenance(name, &args[1..]),
         other => {
             eprintln!("unknown command: {other}");
             std::process::exit(2);
@@ -292,7 +294,7 @@ fn run_maintenance(command: &str, args: &[String]) -> Result<(), String> {
     let mut batch_size = 64_usize;
     let max_positionals = usize::from(matches!(
         command,
-        "backup" | "restore" | "upsert-url" | "delete-url"
+        "backup" | "restore" | "upsert-url" | "delete-url" | "import"
     ));
     let mut args = args.iter();
     while let Some(arg) = args.next().map(String::as_str) {
@@ -406,6 +408,10 @@ fn run_maintenance(command: &str, args: &[String]) -> Result<(), String> {
                 "url": url,
                 "documents": handle.document_count(),
             }))?;
+        }
+        "import" => {
+            let path = positional.first().ok_or("import needs a JSONL file")?;
+            print_json(&import_pages(&index, Path::new(path))?)?;
         }
         "delete-url" => {
             let raw = positional.first().ok_or("delete-url needs a URL")?;
@@ -600,6 +606,81 @@ fn post_embeddings(
 }
 
 /// Build `<index>/vectors.bin` from an OpenAI-compatible embeddings endpoint.
+/// One line of an import file.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ImportedPage {
+    url: String,
+    title: String,
+    #[serde(default)]
+    body: String,
+    lang: Option<String>,
+    #[serde(default)]
+    snippet: String,
+}
+
+/// Adds every page of a JSONL file. A bad line aborts before the commit.
+fn import_pages(index: &Path, file: &Path) -> Result<serde_json::Value, String> {
+    use std::io::BufRead;
+    let reader = std::fs::File::open(file).map_err(|error| format!("open {file:?}: {error}"))?;
+    let mut reader = std::io::BufReader::new(reader);
+    let handle = LocalIndex::open_for_write(index)?;
+    let mut urls = Vec::new();
+    let mut line = String::new();
+    for number in 1usize.. {
+        line.clear();
+        // Two bodies' worth leaves room for JSON escapes and the other fields.
+        let read = (&mut reader)
+            .take(2 * MAX_BODY_BYTES as u64 + 1)
+            .read_line(&mut line)
+            .map_err(|error| format!("line {number}: {error}"))?;
+        if read == 0 {
+            break;
+        }
+        if read > 2 * MAX_BODY_BYTES {
+            return Err(format!("line {number} is too long"));
+        }
+        if line.trim().is_empty() {
+            continue;
+        }
+        let page: ImportedPage =
+            serde_json::from_str(&line).map_err(|error| format!("line {number}: {error}"))?;
+        let url = crawl::normalize_url(&page.url)
+            .ok_or_else(|| format!("line {number}: not an HTTP(S) URL: {}", page.url))?;
+        if page.title.trim().is_empty() && page.body.trim().is_empty() {
+            return Err(format!("line {number}: title and body are both empty"));
+        }
+        let lang = page.lang.as_deref().unwrap_or_else(|| {
+            if has_cjk(&page.title) || has_cjk(&page.body) {
+                "ja"
+            } else {
+                "en"
+            }
+        });
+        handle.add(&Page {
+            url: &url,
+            title: &page.title,
+            body: &page.body,
+            lang,
+            snippet: &page.snippet,
+        })?;
+        urls.push(url);
+    }
+    handle.commit()?;
+    let mut meta =
+        UrlMetaStore::load(index).map_err(|error| format!("load url metadata: {error}"))?;
+    // Conditional requests must not reuse validators of the replaced pages.
+    if urls.iter().filter(|url| meta.remove(url).is_some()).count() > 0 {
+        meta.save(index)
+            .map_err(|error| format!("save url metadata: {error}"))?;
+    }
+    Ok(serde_json::json!({
+        "ok": true,
+        "imported": urls.len(),
+        "documents": handle.document_count(),
+    }))
+}
+
 fn cmd_embed(
     index_dir: &Path,
     embedding_url: Option<String>,

@@ -143,6 +143,11 @@ embedding_weight = 2.5
 authority_weight = 8.0
 # 何件の上位結果を埋め込みで並べ替えるか
 embedding_topk = 25
+# Optional cross-encoder for local index hits (Jina/llama.cpp style /v1/rerank).
+# Empty sends nothing. The reranker reads the first rerank_topk titles and excerpts.
+rerank_url = ""
+rerank_model = ""
+rerank_topk = 20
 
 # 休止時間の初期値（秒）。CAPTCHA やアクセス拒否などの hard block は、
 # 同じエンジンで繰り返すと 1 時間 → 6 時間 → 24 時間 → 7 日 と延びる

@@ -713,6 +713,12 @@ pub struct Search {
     pub embedding_weight: f64,
     /// How many of the top results are re-ranked by embedding similarity.
     pub embedding_topk: usize,
+    /// Rerank endpoint (`/v1/rerank`) for local index hits. Empty disables it.
+    pub rerank_url: String,
+    /// Model name sent to the rerank endpoint.
+    pub rerank_model: String,
+    /// How many of the first local index hits are reranked.
+    pub rerank_topk: usize,
     /// The statistical circuit breaker in front of the engines.
     pub circuit: CircuitSettings,
 }
@@ -871,6 +877,9 @@ impl Default for Search {
             authority_weight: 8.0,
             embedding_weight: 2.5,
             embedding_topk: 25,
+            rerank_url: String::new(),
+            rerank_model: String::new(),
+            rerank_topk: 20,
             circuit: CircuitSettings::default(),
         }
     }
