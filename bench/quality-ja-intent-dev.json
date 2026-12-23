@@ -1,0 +1,276 @@
+{
+ "version": 1,
+ "description": "Japanese purpose questions about official documentation. Pages were drawn from the documentation catalog with a fixed seed. Use for tuning.",
+ "queries": [
+  {
+   "id": "intent-001",
+   "lang": "ja",
+   "query": "Rustの学習の締めくくりに、ブラウザへ挨拶を返す小さなサーバーを一から作りたい",
+   "gold": [
+    "https://doc.rust-lang.org/book/ch21-00-final-project-a-web-server"
+   ],
+   "category": "doc.rust-lang.org"
+  },
+  {
+   "id": "intent-004",
+   "lang": "ja",
+   "query": "Rustで作ったサーバーを止めるとき、処理中のスレッドを待ってから終わらせたい",
+   "gold": [
+    "https://doc.rust-lang.org/book/ch21-03-graceful-shutdown-and-cleanup"
+   ],
+   "category": "doc.rust-lang.org"
+  },
+  {
+   "id": "intent-007",
+   "lang": "ja",
+   "query": "Rustの自作の箱型で、アスタリスクを付けたときに中身を取り出せるようにしたい",
+   "gold": [
+    "https://doc.rust-lang.org/book/ch15-02-deref"
+   ],
+   "category": "doc.rust-lang.org"
+  },
+  {
+   "id": "intent-010",
+   "lang": "ja",
+   "query": "Rustで参照以上の機能を持つ、住所を指す型にはどんなものがあるか",
+   "gold": [
+    "https://doc.rust-lang.org/book/ch15-00-smart-pointers"
+   ],
+   "category": "doc.rust-lang.org"
+  },
+  {
+   "id": "intent-013",
+   "lang": "ja",
+   "query": "Rustで一つのパターンだけに関心があるとき、matchより短く書きたい",
+   "gold": [
+    "https://doc.rust-lang.org/book/ch06-03-if-let"
+   ],
+   "category": "doc.rust-lang.org"
+  },
+  {
+   "id": "intent-017",
+   "lang": "ja",
+   "query": "Rustの順序付き集合で、片方だけに含まれる要素を順に取り出す反復子",
+   "gold": [
+    "https://doc.rust-lang.org/std/collections/btree_set/struct.SymmetricDifference"
+   ],
+   "category": "doc.rust-lang.org"
+  },
+  {
+   "id": "intent-020",
+   "lang": "ja",
+   "query": "Rustでファイルの更新日時やアクセス日時をまとめて設定したい",
+   "gold": [
+    "https://doc.rust-lang.org/std/fs/struct.FileTimes"
+   ],
+   "category": "doc.rust-lang.org"
+  },
+  {
+   "id": "intent-023",
+   "lang": "ja",
+   "query": "Dockerでビルド用の古いキャッシュが自動的に消える条件を調整したい",
+   "gold": [
+    "https://docs.docker.com/build/cache/garbage-collection"
+   ],
+   "category": "docs.docker.com"
+  },
+  {
+   "id": "intent-026",
+   "lang": "ja",
+   "query": "Dockerのサンドボックスで、ある通信が今の規則で許可されるか確かめたい",
+   "gold": [
+    "https://docs.docker.com/reference/cli/sbx/policy/check"
+   ],
+   "category": "docs.docker.com"
+  },
+  {
+   "id": "intent-030",
+   "lang": "ja",
+   "query": "Docker Engine APIで、クラスタ内のノードの役割や状態を変更したい",
+   "gold": [
+    "https://docs.docker.com/reference/api/engine/version/v1.57/operations/NodeUpdate"
+   ],
+   "category": "docs.docker.com"
+  },
+  {
+   "id": "intent-033",
+   "lang": "ja",
+   "query": "dockerコマンドが今どの接続先を使っているか、名前だけ表示したい",
+   "gold": [
+    "https://docs.docker.com/reference/cli/docker/context/show"
+   ],
+   "category": "docs.docker.com"
+  },
+  {
+   "id": "intent-036",
+   "lang": "ja",
+   "query": "Composeファイルを使って、Swarmに複数サービスをまとめて配置したい",
+   "gold": [
+    "https://docs.docker.com/reference/cli/docker/stack/deploy"
+   ],
+   "category": "docs.docker.com"
+  },
+  {
+   "id": "intent-039",
+   "lang": "ja",
+   "query": "JavaScriptのデスクトップ通知で、文字を右から左に表示する向きを調べたい",
+   "gold": [
+    "https://developer.mozilla.org/en-US/docs/Web/API/Notification/dir"
+   ],
+   "category": "developer.mozilla.org"
+  },
+  {
+   "id": "intent-042",
+   "lang": "ja",
+   "query": "JavaScriptのWeb MIDIで、まだ送られていない送信待ちデータを消したい",
+   "gold": [
+    "https://developer.mozilla.org/en-US/docs/Web/API/MIDIOutput/clear"
+   ],
+   "category": "developer.mozilla.org"
+  },
+  {
+   "id": "intent-045",
+   "lang": "ja",
+   "query": "JavaScriptでページが最初に描画される直前のイベントから、画面遷移の情報を受け取りたい",
+   "gold": [
+    "https://developer.mozilla.org/en-US/docs/Web/API/PageRevealEvent"
+   ],
+   "category": "developer.mozilla.org"
+  },
+  {
+   "id": "intent-048",
+   "lang": "ja",
+   "query": "JavaScriptでSVGの角度の属性の、元の値とアニメーション中の値を扱うインターフェース",
+   "gold": [
+    "https://developer.mozilla.org/en-US/docs/Web/API/SVGAnimatedAngle"
+   ],
+   "category": "developer.mozilla.org"
+  },
+  {
+   "id": "intent-051",
+   "lang": "ja",
+   "query": "JavaScriptでスタイルシートに付けられた題名を読み取りたい",
+   "gold": [
+    "https://developer.mozilla.org/en-US/docs/Web/API/StyleSheet/title"
+   ],
+   "category": "developer.mozilla.org"
+  },
+  {
+   "id": "intent-054",
+   "lang": "ja",
+   "query": "CSSでグラデーションや画像の種類、大きさの合わせ方をまとめて知りたい",
+   "gold": [
+    "https://developer.mozilla.org/en-US/docs/Web/CSS/Guides/Images"
+   ],
+   "category": "developer.mozilla.org"
+  },
+  {
+   "id": "intent-058",
+   "lang": "ja",
+   "query": "CSSでスマートフォン向けに、表示領域の大きさや拡大率を扱う機能の概要",
+   "gold": [
+    "https://developer.mozilla.org/en-US/docs/Web/CSS/Guides/Viewport"
+   ],
+   "category": "developer.mozilla.org"
+  },
+  {
+   "id": "intent-061",
+   "lang": "ja",
+   "query": "NumPyの行列オブジェクトを、pickle形式のバイト列にしたい",
+   "gold": [
+    "https://numpy.org/doc/stable/reference/generated/numpy.matrix.dumps"
+   ],
+   "category": "numpy.org"
+  },
+  {
+   "id": "intent-065",
+   "lang": "ja",
+   "query": "NumPyのマスク付き配列で、数値だけの入力も最低1次元の配列にそろえたい",
+   "gold": [
+    "https://numpy.org/doc/stable/reference/generated/numpy.ma.atleast_1d"
+   ],
+   "category": "numpy.org"
+  },
+  {
+   "id": "intent-068",
+   "lang": "ja",
+   "query": "NumPyで、複数の配列や型を計算したときに結果がどの型になるか調べたい",
+   "gold": [
+    "https://numpy.org/doc/stable/reference/generated/numpy.result_type"
+   ],
+   "category": "numpy.org"
+  },
+  {
+   "id": "intent-071",
+   "lang": "ja",
+   "query": "NumPyのレコード配列で、対角線上の合計を求めたい",
+   "gold": [
+    "https://numpy.org/doc/stable/reference/generated/numpy.recarray.trace"
+   ],
+   "category": "numpy.org"
+  },
+  {
+   "id": "intent-075",
+   "lang": "ja",
+   "query": "PythonでXMLに書き込む文字列の、山かっこやアンパサンドを置き換えたい",
+   "gold": [
+    "https://docs.python.org/3/library/xml.sax.utils"
+   ],
+   "category": "docs.python.org"
+  },
+  {
+   "id": "intent-080",
+   "lang": "ja",
+   "query": "Pythonの標準機能でHTMLのタグを順に読み取り、処理を割り込ませたい",
+   "gold": [
+    "https://docs.python.org/3/library/html.parser"
+   ],
+   "category": "docs.python.org"
+  },
+  {
+   "id": "intent-083",
+   "lang": "ja",
+   "query": "Kubernetesで試験段階の機能を有効にしたり無効にしたりしたい",
+   "gold": [
+    "https://kubernetes.io/docs/tasks/administer-cluster/configure-feature-gates"
+   ],
+   "category": "kubernetes.io"
+  },
+  {
+   "id": "intent-086",
+   "lang": "ja",
+   "query": "Kubernetesで全ノードに配置したPodを、順番に新しい版へ更新したい",
+   "gold": [
+    "https://kubernetes.io/docs/tasks/manage-daemon/update-daemon-set"
+   ],
+   "category": "kubernetes.io"
+  },
+  {
+   "id": "intent-091",
+   "lang": "ja",
+   "query": "PostgreSQLで、シェルから新しい利用者を作りたい",
+   "gold": [
+    "https://www.postgresql.org/docs/current/app-createuser"
+   ],
+   "category": "www.postgresql.org"
+  },
+  {
+   "id": "intent-094",
+   "lang": "ja",
+   "query": "PostgreSQLのC言語ライブラリで、SQLを送って結果を受け取りたい",
+   "gold": [
+    "https://www.postgresql.org/docs/current/libpq-exec"
+   ],
+   "category": "www.postgresql.org"
+  },
+  {
+   "id": "intent-098",
+   "lang": "ja",
+   "query": "Gitの認証情報をメモリに一時保存している、裏側の常駐プログラムについて知りたい",
+   "gold": [
+    "http://git-scm.com/docs/git-credential-cache--daemon"
+   ],
+   "category": "git-scm.com"
+  }
+ ]
+}

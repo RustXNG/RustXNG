@@ -1,0 +1,528 @@
+{
+ "version": 1,
+ "description": "Japanese purpose questions about official documentation. Pages were drawn from the documentation catalog with a fixed seed. Never tune against these.",
+ "queries": [
+  {
+   "id": "intent-002",
+   "lang": "ja",
+   "query": "Rustで小さな単位の検査と外側から使う検査を、どこに置いて分ければいいか知りたい",
+   "gold": [
+    "https://doc.rust-lang.org/book/ch11-03-test-organization"
+   ],
+   "category": "doc.rust-lang.org"
+  },
+  {
+   "id": "intent-003",
+   "lang": "ja",
+   "query": "Rustで関数を値として受け渡す書き方や、繰り返し処理を連結する書き方の概要を知りたい",
+   "gold": [
+    "https://doc.rust-lang.org/book/ch13-00-functional-features"
+   ],
+   "category": "doc.rust-lang.org"
+  },
+  {
+   "id": "intent-005",
+   "lang": "ja",
+   "query": "Rustのサーバーで、重いリクエストが来ても他の接続が待たされないようにしたい",
+   "gold": [
+    "https://doc.rust-lang.org/book/ch21-02-multithreaded"
+   ],
+   "category": "doc.rust-lang.org"
+  },
+  {
+   "id": "intent-006",
+   "lang": "ja",
+   "query": "Rustのコマンドラインツールで、起動時に渡された文字列を読み取りたい",
+   "gold": [
+    "https://doc.rust-lang.org/book/ch12-01-accepting-command-line-arguments"
+   ],
+   "category": "doc.rust-lang.org"
+  },
+  {
+   "id": "intent-008",
+   "lang": "ja",
+   "query": "Rustで複数の処理を同時に安全に動かす方法の全体像を知りたい",
+   "gold": [
+    "https://doc.rust-lang.org/book/ch16-00-concurrency"
+   ],
+   "category": "doc.rust-lang.org"
+  },
+  {
+   "id": "intent-009",
+   "lang": "ja",
+   "query": "Rustで一つの値を複数の持ち主で共有し、最後の一人がいなくなったら解放したい",
+   "gold": [
+    "https://doc.rust-lang.org/book/ch15-04-rc"
+   ],
+   "category": "doc.rust-lang.org"
+  },
+  {
+   "id": "intent-011",
+   "lang": "ja",
+   "query": "Rustで大きくなったプロジェクトを複数のライブラリに分け、まとめて管理したい",
+   "gold": [
+    "https://doc.rust-lang.org/book/ch14-03-cargo-workspaces"
+   ],
+   "category": "doc.rust-lang.org"
+  },
+  {
+   "id": "intent-012",
+   "lang": "ja",
+   "query": "Rustで変更不可の参照しか持っていないときに、中の値を書き換えたい",
+   "gold": [
+    "https://doc.rust-lang.org/book/ch15-05-interior-mutability"
+   ],
+   "category": "doc.rust-lang.org"
+  },
+  {
+   "id": "intent-014",
+   "lang": "ja",
+   "query": "Rustで文字列の一部分だけを、コピーせずに参照したい",
+   "gold": [
+    "https://doc.rust-lang.org/book/ch04-03-slices"
+   ],
+   "category": "doc.rust-lang.org"
+  },
+  {
+   "id": "intent-016",
+   "lang": "ja",
+   "query": "Rustの単精度浮動小数点で、1の次に大きい数との差を表す定数",
+   "gold": [
+    "https://doc.rust-lang.org/std/f32/constant.EPSILON"
+   ],
+   "category": "doc.rust-lang.org"
+  },
+  {
+   "id": "intent-018",
+   "lang": "ja",
+   "query": "Rustで複数のスレッドから参照を共有してよい型だと示す印",
+   "gold": [
+    "https://doc.rust-lang.org/std/marker/trait.Sync"
+   ],
+   "category": "doc.rust-lang.org"
+  },
+  {
+   "id": "intent-019",
+   "lang": "ja",
+   "query": "Rustでゼロにならないことを保証した8ビット符号付き整数",
+   "gold": [
+    "https://doc.rust-lang.org/std/num/type.NonZeroI8"
+   ],
+   "category": "doc.rust-lang.org"
+  },
+  {
+   "id": "intent-021",
+   "lang": "ja",
+   "query": "Rustでパニックをまたいでも安全な型だと示す印",
+   "gold": [
+    "https://doc.rust-lang.org/std/panic/trait.UnwindSafe"
+   ],
+   "category": "doc.rust-lang.org"
+  },
+  {
+   "id": "intent-022",
+   "lang": "ja",
+   "query": "Rustのmain関数から終了時の状態番号を返したい",
+   "gold": [
+    "https://doc.rust-lang.org/std/process/struct.ExitCode"
+   ],
+   "category": "doc.rust-lang.org"
+  },
+  {
+   "id": "intent-024",
+   "lang": "ja",
+   "query": "Docker Hubにある組織のリポジトリを一覧にして書き出したい",
+   "gold": [
+    "https://docs.docker.com/docker-hub/repos/manage/export"
+   ],
+   "category": "docs.docker.com"
+  },
+  {
+   "id": "intent-025",
+   "lang": "ja",
+   "query": "Dockerのサンドボックスで、公開済みのキットを使ってエージェントを起動したい",
+   "gold": [
+    "https://docs.docker.com/sandboxes-cli/use-kits"
+   ],
+   "category": "docs.docker.com"
+  },
+  {
+   "id": "intent-028",
+   "lang": "ja",
+   "query": "Dockerでローカルに動かしている言語モデルを、OpenAI互換の窓口から呼び出したい",
+   "gold": [
+    "https://docs.docker.com/ai/model-runner/api-reference"
+   ],
+   "category": "docs.docker.com"
+  },
+  {
+   "id": "intent-029",
+   "lang": "ja",
+   "query": "Dockerサンドボックスの旧APIで、新しいプロセスを開始するリクエスト",
+   "gold": [
+    "https://docs.docker.com/reference/api/sandboxes/legacy/operations/createProcess"
+   ],
+   "category": "docs.docker.com"
+  },
+  {
+   "id": "intent-031",
+   "lang": "ja",
+   "query": "Dockerイメージの脆弱性を調べる追加コマンドを、デスクトップ版なしで導入したい",
+   "gold": [
+    "https://docs.docker.com/scout/install"
+   ],
+   "category": "docs.docker.com"
+  },
+  {
+   "id": "intent-032",
+   "lang": "ja",
+   "query": "Docker Engine APIの応答で、コンテナが使ったCPU時間の合計やコアごとの値を表す項目",
+   "gold": [
+    "https://docs.docker.com/reference/api/engine/version/v1.57/schemas/ContainerCPUUsage"
+   ],
+   "category": "docs.docker.com"
+  },
+  {
+   "id": "intent-034",
+   "lang": "ja",
+   "query": "DockerのAIガバナンスAPIで、組織に新しい規則を追加したい",
+   "gold": [
+    "https://docs.docker.com/reference/api/ai-governance/latest/operations/createPolicy"
+   ],
+   "category": "docs.docker.com"
+  },
+  {
+   "id": "intent-035",
+   "lang": "ja",
+   "query": "二つのDockerイメージの脆弱性やパッケージの違いを見比べたい",
+   "gold": [
+    "https://docs.docker.com/reference/cli/docker/scout/compare"
+   ],
+   "category": "docs.docker.com"
+  },
+  {
+   "id": "intent-037",
+   "lang": "ja",
+   "query": "Docker Desktopの拡張機能から、ファイルを選ぶ画面を出したい",
+   "gold": [
+    "https://docs.docker.com/reference/api/extensions-sdk/Dialog"
+   ],
+   "category": "docs.docker.com"
+  },
+  {
+   "id": "intent-038",
+   "lang": "ja",
+   "query": "Docker Engine APIで、一つのイメージの詳しい情報を取得したい",
+   "gold": [
+    "https://docs.docker.com/reference/api/engine/version/v1.57/operations/ImageInspect"
+   ],
+   "category": "docs.docker.com"
+  },
+  {
+   "id": "intent-040",
+   "lang": "ja",
+   "query": "JavaScriptのファイルシステムAPIで、一番上のディレクトリを取得したい",
+   "gold": [
+    "https://developer.mozilla.org/en-US/docs/Web/API/FileSystem/root"
+   ],
+   "category": "developer.mozilla.org"
+  },
+  {
+   "id": "intent-041",
+   "lang": "ja",
+   "query": "JavaScriptからSVGの四角形の、角の縦方向の丸みを読み取りたい",
+   "gold": [
+    "https://developer.mozilla.org/en-US/docs/Web/API/SVGRectElement/ry"
+   ],
+   "category": "developer.mozilla.org"
+  },
+  {
+   "id": "intent-043",
+   "lang": "ja",
+   "query": "JavaScriptでXMLをXSLTのスタイルシートで変換したい",
+   "gold": [
+    "https://developer.mozilla.org/en-US/docs/Web/API/XSLTProcessor"
+   ],
+   "category": "developer.mozilla.org"
+  },
+  {
+   "id": "intent-044",
+   "lang": "ja",
+   "query": "JavaScriptで画像マップのクリック領域を表す要素を操作したい",
+   "gold": [
+    "https://developer.mozilla.org/en-US/docs/Web/API/HTMLAreaElement"
+   ],
+   "category": "developer.mozilla.org"
+  },
+  {
+   "id": "intent-046",
+   "lang": "ja",
+   "query": "JavaScriptで四隅の点を指定して四角形のオブジェクトを作りたい",
+   "gold": [
+    "https://developer.mozilla.org/en-US/docs/Web/API/DOMQuad/DOMQuad"
+   ],
+   "category": "developer.mozilla.org"
+  },
+  {
+   "id": "intent-047",
+   "lang": "ja",
+   "query": "JavaScriptの古いWebVRで、あるフレームの頭の位置と向きを取得したい",
+   "gold": [
+    "https://developer.mozilla.org/en-US/docs/Web/API/VRFrameData/pose"
+   ],
+   "category": "developer.mozilla.org"
+  },
+  {
+   "id": "intent-049",
+   "lang": "ja",
+   "query": "JavaScriptで、戻る操作のときにページがキャッシュから復元されなかった理由の一つを調べたい",
+   "gold": [
+    "https://developer.mozilla.org/en-US/docs/Web/API/NotRestoredReasonDetails"
+   ],
+   "category": "developer.mozilla.org"
+  },
+  {
+   "id": "intent-050",
+   "lang": "ja",
+   "query": "JavaScriptで、ある要素が属する一番上の親を、シャドウDOMも考えて取得したい",
+   "gold": [
+    "https://developer.mozilla.org/en-US/docs/Web/API/Node/getRootNode"
+   ],
+   "category": "developer.mozilla.org"
+  },
+  {
+   "id": "intent-052",
+   "lang": "ja",
+   "query": "JavaScriptで、SVGの図形をパスに沿って動かす要素を表すインターフェース",
+   "gold": [
+    "https://developer.mozilla.org/en-US/docs/Web/API/SVGAnimateMotionElement"
+   ],
+   "category": "developer.mozilla.org"
+  },
+  {
+   "id": "intent-053",
+   "lang": "ja",
+   "query": "CSSでキーフレームを使って見た目を時間とともに変化させる機能の全体像",
+   "gold": [
+    "https://developer.mozilla.org/en-US/docs/Web/CSS/Guides/Animations"
+   ],
+   "category": "developer.mozilla.org"
+  },
+  {
+   "id": "intent-056",
+   "lang": "ja",
+   "query": "CSSの余白と内側の余白、枠線と幅の関係をまとめて知りたい",
+   "gold": [
+    "https://developer.mozilla.org/en-US/docs/Web/CSS/Guides/Box_model"
+   ],
+   "category": "developer.mozilla.org"
+  },
+  {
+   "id": "intent-057",
+   "lang": "ja",
+   "query": "CSSで箇条書きの記号や番号の付け方を変えたい",
+   "gold": [
+    "https://developer.mozilla.org/en-US/docs/Web/CSS/Guides/Lists"
+   ],
+   "category": "developer.mozilla.org"
+  },
+  {
+   "id": "intent-059",
+   "lang": "ja",
+   "query": "CSSで要素をブロックやインラインなど、どう並べるかを決める機能の全体像",
+   "gold": [
+    "https://developer.mozilla.org/en-US/docs/Web/CSS/Guides/Display"
+   ],
+   "category": "developer.mozilla.org"
+  },
+  {
+   "id": "intent-060",
+   "lang": "ja",
+   "query": "CSSOMで要素の位置や画面の大きさを調べたり、スクロールさせたりする機能の概要",
+   "gold": [
+    "https://developer.mozilla.org/en-US/docs/Web/CSS/Guides/CSSOM_view"
+   ],
+   "category": "developer.mozilla.org"
+  },
+  {
+   "id": "intent-062",
+   "lang": "ja",
+   "query": "NumPyで配列を切り出したとき、元のデータと共有されるのか複製されるのか知りたい",
+   "gold": [
+    "https://numpy.org/doc/stable/user/basics.copies"
+   ],
+   "category": "numpy.org"
+  },
+  {
+   "id": "intent-063",
+   "lang": "ja",
+   "query": "NumPyの古い多項式関数で、割り算の商と余りを求めたい",
+   "gold": [
+    "https://numpy.org/doc/stable/reference/generated/numpy.polydiv"
+   ],
+   "category": "numpy.org"
+  },
+  {
+   "id": "intent-066",
+   "lang": "ja",
+   "query": "NumPyで配列の要素ごとに正接を計算したい",
+   "gold": [
+    "https://numpy.org/doc/stable/reference/generated/numpy.tan"
+   ],
+   "category": "numpy.org"
+  },
+  {
+   "id": "intent-067",
+   "lang": "ja",
+   "query": "NumPyでラゲール多項式をデータに最小二乗で当てはめたい",
+   "gold": [
+    "https://numpy.org/doc/stable/reference/generated/numpy.polynomial.laguerre.lagfit"
+   ],
+   "category": "numpy.org"
+  },
+  {
+   "id": "intent-069",
+   "lang": "ja",
+   "query": "f2pyで、自分で書いたC関数をモジュールに組み込む応用例を見たい",
+   "gold": [
+    "https://numpy.org/doc/stable/f2py/advanced/use_cases"
+   ],
+   "category": "numpy.org"
+  },
+  {
+   "id": "intent-070",
+   "lang": "ja",
+   "query": "NumPyの文字配列で、各要素が十進数字だけかどうか判定したい",
+   "gold": [
+    "https://numpy.org/doc/stable/reference/generated/numpy.char.chararray.isdecimal"
+   ],
+   "category": "numpy.org"
+  },
+  {
+   "id": "intent-072",
+   "lang": "ja",
+   "query": "NumPyの従来の乱数生成器で、ジップの法則に従う値を取り出したい",
+   "gold": [
+    "https://numpy.org/doc/stable/reference/random/generated/numpy.random.RandomState.zipf"
+   ],
+   "category": "numpy.org"
+  },
+  {
+   "id": "intent-073",
+   "lang": "ja",
+   "query": "Pythonの非同期処理で、時間切れや取り消しのときに出る例外の一覧",
+   "gold": [
+    "https://docs.python.org/3/library/asyncio-exceptions"
+   ],
+   "category": "docs.python.org"
+  },
+  {
+   "id": "intent-076",
+   "lang": "ja",
+   "query": "Python標準の機能だけで、ウィンドウのある画面を作りたい",
+   "gold": [
+    "https://docs.python.org/3/library/tkinter"
+   ],
+   "category": "docs.python.org"
+  },
+  {
+   "id": "intent-078",
+   "lang": "ja",
+   "query": "Pythonのプログラムを途中で止めて、一行ずつ動かしながら変数を調べたい",
+   "gold": [
+    "https://docs.python.org/3/library/pdb"
+   ],
+   "category": "docs.python.org"
+  },
+  {
+   "id": "intent-081",
+   "lang": "ja",
+   "query": "Pythonの非同期タスクが、どこから呼ばれて待っているかを調べたい",
+   "gold": [
+    "https://docs.python.org/3/library/asyncio-graph"
+   ],
+   "category": "docs.python.org"
+  },
+  {
+   "id": "intent-082",
+   "lang": "ja",
+   "query": "Pythonで組み立てたメールを、送信できる文字列やバイト列に変換したい",
+   "gold": [
+    "https://docs.python.org/3/library/email.generator"
+   ],
+   "category": "docs.python.org"
+  },
+  {
+   "id": "intent-084",
+   "lang": "ja",
+   "query": "Kubernetesのクラスタに必要な電子証明書の種類と置き場所を知りたい",
+   "gold": [
+    "https://kubernetes.io/docs/setup/best-practices/certificates"
+   ],
+   "category": "kubernetes.io"
+  },
+  {
+   "id": "intent-085",
+   "lang": "ja",
+   "query": "Kubernetesの認証局の証明書を、手作業で新しいものに入れ替えたい",
+   "gold": [
+    "https://kubernetes.io/docs/tasks/tls/manual-rotation-of-ca-certificates"
+   ],
+   "category": "kubernetes.io"
+  },
+  {
+   "id": "intent-087",
+   "lang": "ja",
+   "query": "Kubernetesクラスタを簡単に立ち上げる公式の構築ツールの概要",
+   "gold": [
+    "https://kubernetes.io/docs/reference/setup-tools/kubeadm"
+   ],
+   "category": "kubernetes.io"
+  },
+  {
+   "id": "intent-089",
+   "lang": "ja",
+   "query": "kubeadmで、別の利用者向けの接続設定ファイルを出力したい",
+   "gold": [
+    "https://kubernetes.io/docs/reference/setup-tools/kubeadm/generated/kubeadm_kubeconfig/kubeadm_kubeconfig_user"
+   ],
+   "category": "kubernetes.io"
+  },
+  {
+   "id": "intent-092",
+   "lang": "ja",
+   "query": "PostgreSQLで、全文検索用の辞書を削除したい",
+   "gold": [
+    "https://www.postgresql.org/docs/current/sql-droptsdictionary"
+   ],
+   "category": "www.postgresql.org"
+  },
+  {
+   "id": "intent-093",
+   "lang": "ja",
+   "query": "PostgreSQLで、関数を定義せずにその場限りの手続きを実行したい",
+   "gold": [
+    "https://www.postgresql.org/docs/current/sql-do"
+   ],
+   "category": "www.postgresql.org"
+  },
+  {
+   "id": "intent-095",
+   "lang": "ja",
+   "query": "PostgreSQLで、SELinuxのラベルに基づいてアクセスを制限したい",
+   "gold": [
+    "https://www.postgresql.org/docs/current/sepgsql"
+   ],
+   "category": "www.postgresql.org"
+  },
+  {
+   "id": "intent-097",
+   "lang": "ja",
+   "query": "Gitで、コミットのハッシュをブランチやタグに基づく分かりやすい名前に直したい",
+   "gold": [
+    "http://git-scm.com/docs/git-name-rev"
+   ],
+   "category": "git-scm.com"
+  }
+ ]
+}
