@@ -1,0 +1,569 @@
+{
+ "version": 1,
+ "description": "Held-out questions, fixed before the documentation catalog was built. Never tune ranking or catalog sources against individual misses.",
+ "queries": [
+  {
+   "id": "ho-01",
+   "lang": "en",
+   "query": "go context package cancel",
+   "gold": [
+    "https://pkg.go.dev/context"
+   ],
+   "category": "doc"
+  },
+  {
+   "id": "ho-02",
+   "lang": "en",
+   "query": "effective go style guide",
+   "gold": [
+    "https://go.dev/doc/effective_go"
+   ],
+   "category": "doc"
+  },
+  {
+   "id": "ho-03",
+   "lang": "en",
+   "query": "typescript utility types partial pick",
+   "gold": [
+    "https://www.typescriptlang.org/docs/handbook/utility-types"
+   ],
+   "category": "doc"
+  },
+  {
+   "id": "ho-04",
+   "lang": "en",
+   "query": "vue computed properties guide",
+   "gold": [
+    "https://vuejs.org/guide/essentials/computed"
+   ],
+   "category": "doc"
+  },
+  {
+   "id": "ho-05",
+   "lang": "en",
+   "query": "svelte runes state",
+   "gold": [
+    "https://svelte.dev/docs/svelte/$state"
+   ],
+   "category": "doc"
+  },
+  {
+   "id": "ho-06",
+   "lang": "en",
+   "query": "tailwind css dark mode configuration",
+   "gold": [
+    "https://tailwindcss.com/docs/dark-mode"
+   ],
+   "category": "doc"
+  },
+  {
+   "id": "ho-07",
+   "lang": "en",
+   "query": "pandas merge join concatenate guide",
+   "gold": [
+    "https://pandas.pydata.org/docs/user_guide/merging"
+   ],
+   "category": "doc"
+  },
+  {
+   "id": "ho-08",
+   "lang": "en",
+   "query": "scikit-learn cross validation",
+   "gold": [
+    "https://scikit-learn.org/stable/modules/cross_validation"
+   ],
+   "category": "doc"
+  },
+  {
+   "id": "ho-09",
+   "lang": "en",
+   "query": "pytorch dataloader documentation",
+   "gold": [
+    "https://docs.pytorch.org/docs/stable/data",
+    "https://pytorch.org/docs/stable/data"
+   ],
+   "category": "doc"
+  },
+  {
+   "id": "ho-10",
+   "lang": "en",
+   "query": "scipy optimize minimize",
+   "gold": [
+    "https://docs.scipy.org/doc/scipy/reference/generated/scipy.optimize.minimize.html",
+    "https://docs.scipy.org/doc/scipy/reference/optimize.html"
+   ],
+   "category": "doc"
+  },
+  {
+   "id": "ho-11",
+   "lang": "en",
+   "query": "matplotlib subplots layout",
+   "gold": [
+    "https://matplotlib.org/stable/users/explain/axes",
+    "https://matplotlib.org/stable/api/_as_gen/matplotlib.pyplot.subplots",
+    "https://matplotlib.org/stable/gallery/subplots_axes_and_figures"
+   ],
+   "category": "doc"
+  },
+  {
+   "id": "ho-12",
+   "lang": "en",
+   "query": "pytest fixtures how to",
+   "gold": [
+    "https://docs.pytest.org/en/stable/how-to/fixtures",
+    "https://docs.pytest.org/en/stable/explanation/fixtures"
+   ],
+   "category": "doc"
+  },
+  {
+   "id": "ho-13",
+   "lang": "en",
+   "query": "sqlalchemy session basics",
+   "gold": [
+    "https://docs.sqlalchemy.org/en/20/orm/session_basics",
+    "https://docs.sqlalchemy.org/en/21/orm/session_basics"
+   ],
+   "category": "doc"
+  },
+  {
+   "id": "ho-14",
+   "lang": "en",
+   "query": "celery periodic tasks beat",
+   "gold": [
+    "https://docs.celeryq.dev/en/stable/userguide/periodic-tasks",
+    "https://docs.celeryq.dev/en/latest/userguide/periodic-tasks"
+   ],
+   "category": "doc"
+  },
+  {
+   "id": "ho-15",
+   "lang": "en",
+   "query": "redis sorted sets data type",
+   "gold": [
+    "https://redis.io/docs/latest/develop/data-types/sorted-sets"
+   ],
+   "category": "doc"
+  },
+  {
+   "id": "ho-16",
+   "lang": "en",
+   "query": "sqlite write-ahead logging",
+   "gold": [
+    "https://www.sqlite.org/wal.html",
+    "https://sqlite.org/wal.html"
+   ],
+   "category": "doc"
+  },
+  {
+   "id": "ho-17",
+   "lang": "en",
+   "query": "mariadb create table syntax",
+   "gold": [
+    "https://mariadb.com/docs/server/reference/sql-statements/data-definition/create/create-table",
+    "https://mariadb.com/kb/en/create-table"
+   ],
+   "category": "doc"
+  },
+  {
+   "id": "ho-18",
+   "lang": "en",
+   "query": "terraform s3 backend",
+   "gold": [
+    "https://developer.hashicorp.com/terraform/language/backend/s3"
+   ],
+   "category": "doc"
+  },
+  {
+   "id": "ho-19",
+   "lang": "en",
+   "query": "ansible playbook intro",
+   "gold": [
+    "https://docs.ansible.com/projects/ansible/latest/playbook_guide/playbooks_intro",
+    "https://docs.ansible.com/ansible/latest/playbook_guide/playbooks_intro"
+   ],
+   "category": "doc"
+  },
+  {
+   "id": "ho-20",
+   "lang": "en",
+   "query": "cmake add_executable command",
+   "gold": [
+    "https://cmake.org/cmake/help/latest/command/add_executable"
+   ],
+   "category": "doc"
+  },
+  {
+   "id": "ho-21",
+   "lang": "en",
+   "query": "bash reference manual shell parameter expansion",
+   "gold": [
+    "https://www.gnu.org/software/bash/manual"
+   ],
+   "category": "doc"
+  },
+  {
+   "id": "ho-22",
+   "lang": "en",
+   "query": "zig language reference comptime",
+   "gold": [
+    "https://ziglang.org/documentation"
+   ],
+   "category": "doc"
+  },
+  {
+   "id": "ho-23",
+   "lang": "en",
+   "query": "elixir genserver docs",
+   "gold": [
+    "https://hexdocs.pm/elixir/GenServer",
+    "https://hexdocs.pm/elixir/genservers"
+   ],
+   "category": "doc"
+  },
+  {
+   "id": "ho-24",
+   "lang": "en",
+   "query": "ruby array methods documentation",
+   "gold": [
+    "https://docs.ruby-lang.org/en"
+   ],
+   "category": "doc"
+  },
+  {
+   "id": "ho-25",
+   "lang": "en",
+   "query": "php array_map function manual",
+   "gold": [
+    "https://www.php.net/manual/en/function.array-map.php"
+   ],
+   "category": "doc"
+  },
+  {
+   "id": "ho-26",
+   "lang": "en",
+   "query": "laravel eloquent relationships",
+   "gold": [
+    "https://laravel.com/docs"
+   ],
+   "category": "doc"
+  },
+  {
+   "id": "ho-27",
+   "lang": "en",
+   "query": "rust tokio select macro tutorial",
+   "gold": [
+    "https://tokio.rs/tokio/tutorial/select"
+   ],
+   "category": "doc"
+  },
+  {
+   "id": "ho-28",
+   "lang": "en",
+   "query": "axum rust crate docs",
+   "gold": [
+    "https://docs.rs/axum"
+   ],
+   "category": "doc"
+  },
+  {
+   "id": "ho-29",
+   "lang": "en",
+   "query": "css flexbox mdn guide",
+   "gold": [
+    "https://developer.mozilla.org/en-US/docs/Web/CSS/Guides/Flexible_box_layout",
+    "https://developer.mozilla.org/en-US/docs/Learn_web_development/Core/CSS_layout/Flexbox",
+    "https://developer.mozilla.org/en-US/docs/Web/CSS/CSS_flexible_box_layout"
+   ],
+   "category": "doc"
+  },
+  {
+   "id": "ho-30",
+   "lang": "en",
+   "query": "webpack code splitting",
+   "gold": [
+    "https://webpack.js.org/guides/code-splitting"
+   ],
+   "category": "doc"
+  },
+  {
+   "id": "ho-31",
+   "lang": "en",
+   "query": "jest mock functions",
+   "gold": [
+    "https://jestjs.io/docs/mock-functions",
+    "https://jestjs.io/docs/mock-function-api"
+   ],
+   "category": "doc"
+  },
+  {
+   "id": "ho-32",
+   "lang": "en",
+   "query": "playwright locators",
+   "gold": [
+    "https://playwright.dev/docs/locators"
+   ],
+   "category": "doc"
+  },
+  {
+   "id": "ho-33",
+   "lang": "en",
+   "query": "helm chart template guide",
+   "gold": [
+    "https://helm.sh/docs/chart_template_guide"
+   ],
+   "category": "doc"
+  },
+  {
+   "id": "ho-34",
+   "lang": "en",
+   "query": "prometheus query functions rate",
+   "gold": [
+    "https://prometheus.io/docs/prometheus/latest/querying/functions"
+   ],
+   "category": "doc"
+  },
+  {
+   "id": "ho-35",
+   "lang": "en",
+   "query": "systemd service unit file options",
+   "gold": [
+    "https://www.freedesktop.org/software/systemd/man/latest/systemd.service",
+    "https://man7.org/linux/man-pages/man5/systemd.service"
+   ],
+   "category": "doc"
+  },
+  {
+   "id": "ho-36",
+   "lang": "en",
+   "query": "blender official website download",
+   "gold": [
+    "https://www.blender.org"
+   ],
+   "category": "official"
+  },
+  {
+   "id": "ho-37",
+   "lang": "en",
+   "query": "european space agency official site",
+   "gold": [
+    "https://www.esa.int"
+   ],
+   "category": "official"
+  },
+  {
+   "id": "ho-38",
+   "lang": "en",
+   "query": "world health organization website",
+   "gold": [
+    "https://www.who.int"
+   ],
+   "category": "official"
+  },
+  {
+   "id": "ho-39",
+   "lang": "en",
+   "query": "debian linux download",
+   "gold": [
+    "https://www.debian.org"
+   ],
+   "category": "official"
+  },
+  {
+   "id": "ho-40",
+   "lang": "en",
+   "query": "neovim github repository",
+   "gold": [
+    "https://github.com/neovim/neovim"
+   ],
+   "category": "repo"
+  },
+  {
+   "id": "ho-41",
+   "lang": "en",
+   "query": "fzf junegunn github",
+   "gold": [
+    "https://github.com/junegunn/fzf"
+   ],
+   "category": "repo"
+  },
+  {
+   "id": "ho-42",
+   "lang": "en",
+   "query": "attention is all you need arxiv",
+   "gold": [
+    "https://arxiv.org/abs/1706.03762"
+   ],
+   "category": "paper"
+  },
+  {
+   "id": "ho-43",
+   "lang": "en",
+   "query": "deep residual learning for image recognition paper",
+   "gold": [
+    "https://arxiv.org/abs/1512.03385"
+   ],
+   "category": "paper"
+  },
+  {
+   "id": "ho-44",
+   "lang": "en",
+   "query": "photosynthesis process",
+   "gold": [
+    "https://en.wikipedia.org/wiki/Photosynthesis"
+   ],
+   "category": "wiki"
+  },
+  {
+   "id": "ho-45",
+   "lang": "en",
+   "query": "treaty of westphalia 1648",
+   "gold": [
+    "https://en.wikipedia.org/wiki/Peace_of_Westphalia"
+   ],
+   "category": "wiki"
+  },
+  {
+   "id": "ho-46",
+   "lang": "en",
+   "query": "who was ada lovelace",
+   "gold": [
+    "https://en.wikipedia.org/wiki/Ada_Lovelace"
+   ],
+   "category": "wiki"
+  },
+  {
+   "id": "ho-47",
+   "lang": "ja",
+   "query": "vue 算出プロパティ",
+   "gold": [
+    "https://ja.vuejs.org/guide/essentials/computed"
+   ],
+   "category": "doc"
+  },
+  {
+   "id": "ho-48",
+   "lang": "ja",
+   "query": "react useEffect 使い方 公式",
+   "gold": [
+    "https://ja.react.dev/reference/react/useEffect",
+    "https://ja.react.dev/learn/synchronizing-with-effects"
+   ],
+   "category": "doc"
+  },
+  {
+   "id": "ho-49",
+   "lang": "ja",
+   "query": "python asyncio タスク コルーチン",
+   "gold": [
+    "https://docs.python.org/ja/3/library/asyncio-task",
+    "https://docs.python.org/3/library/asyncio-task"
+   ],
+   "category": "doc"
+  },
+  {
+   "id": "ho-50",
+   "lang": "ja",
+   "query": "django モデル フィールド リファレンス",
+   "gold": [
+    "https://docs.djangoproject.com/ja"
+   ],
+   "category": "doc"
+  },
+  {
+   "id": "ho-51",
+   "lang": "ja",
+   "query": "kubernetes サービス 概念",
+   "gold": [
+    "https://kubernetes.io/ja/docs/concepts/services-networking"
+   ],
+   "category": "doc"
+  },
+  {
+   "id": "ho-52",
+   "lang": "ja",
+   "query": "css グリッドレイアウト mdn",
+   "gold": [
+    "https://developer.mozilla.org/ja/docs/Web/CSS"
+   ],
+   "category": "doc"
+  },
+  {
+   "id": "ho-53",
+   "lang": "ja",
+   "query": "rust 所有権 とは",
+   "gold": [
+    "https://doc.rust-jp.rs/book-ja/ch04-00-understanding-ownership",
+    "https://doc.rust-jp.rs/book-ja/ch04-01-what-is-ownership",
+    "https://doc.rust-lang.org/book/ch04-00-understanding-ownership",
+    "https://doc.rust-lang.org/book/ch04-01-what-is-ownership"
+   ],
+   "category": "doc"
+  },
+  {
+   "id": "ho-54",
+   "lang": "ja",
+   "query": "php 配列 関数 マニュアル",
+   "gold": [
+    "https://www.php.net/manual/ja/ref.array.php",
+    "https://www.php.net/manual/ja/book.array.php"
+   ],
+   "category": "doc"
+  },
+  {
+   "id": "ho-55",
+   "lang": "ja",
+   "query": "国税庁 確定申告",
+   "gold": [
+    "https://www.nta.go.jp",
+    "https://www.keisan.nta.go.jp"
+   ],
+   "category": "official"
+  },
+  {
+   "id": "ho-56",
+   "lang": "ja",
+   "query": "東京大学 公式サイト",
+   "gold": [
+    "https://www.u-tokyo.ac.jp"
+   ],
+   "category": "official"
+  },
+  {
+   "id": "ho-57",
+   "lang": "ja",
+   "query": "任天堂 公式",
+   "gold": [
+    "https://www.nintendo.com/jp",
+    "https://www.nintendo.co.jp"
+   ],
+   "category": "official"
+  },
+  {
+   "id": "ho-58",
+   "lang": "ja",
+   "query": "関ヶ原の戦い",
+   "gold": [
+    "https://ja.wikipedia.org/wiki/%E9%96%A2%E3%83%B6%E5%8E%9F%E3%81%AE%E6%88%A6%E3%81%84"
+   ],
+   "category": "wiki"
+  },
+  {
+   "id": "ho-59",
+   "lang": "ja",
+   "query": "光合成 仕組み",
+   "gold": [
+    "https://ja.wikipedia.org/wiki/%E5%85%89%E5%90%88%E6%88%90"
+   ],
+   "category": "wiki"
+  },
+  {
+   "id": "ho-60",
+   "lang": "ja",
+   "query": "夏目漱石 代表作",
+   "gold": [
+    "https://ja.wikipedia.org/wiki/%E5%A4%8F%E7%9B%AE%E6%BC%B1%E7%9F%B3"
+   ],
+   "category": "wiki"
+  }
+ ]
+}
