@@ -1751,8 +1751,10 @@ impl Searcher {
                     .record_trial_failure(&name, *kind, &self.settings.search, permit);
             }
             (None, Ok(items)) => {
+                // Resting protects remote services; a local miss costs nothing.
+                let count = items.len().max(usize::from(engine.is_offline()));
                 self.states
-                    .record_success(&name, items.len(), elapsed, &self.settings.search)
+                    .record_success(&name, count, elapsed, &self.settings.search)
             }
             (None, Err(kind)) => {
                 Metrics::incr(&self.metrics.engine_errors, 1);
@@ -1799,7 +1801,8 @@ impl Searcher {
                 (Instant::now() < expires).then(|| handle.search_offline(&offline_query, pageno))
             });
             return match tokio::time::timeout_at(expires.into(), task.join_next()).await {
-                Ok(Some(Ok(Some(Ok(items))))) => check_quality(engine.name(), query, items),
+                // Decoy detection is for remote pages, not for a local database.
+                Ok(Some(Ok(Some(Ok(items))))) => Ok(items),
                 Ok(Some(Ok(Some(Err(error))))) => Err(FailureKind::from(&error)),
                 Ok(Some(Err(_)) | None) => Err(FailureKind::Other),
                 Ok(Some(Ok(None))) | Err(_) => Err(FailureKind::Timeout),

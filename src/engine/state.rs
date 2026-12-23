@@ -16,6 +16,8 @@ use crate::settings::{CircuitSettings, Search};
 /// from `search.suspended_times` and later steps never go below it. A
 /// successful request resets the ladder.
 const SUSPENSION_BACKOFF_SECONDS: [u64; 4] = [3_600, 21_600, 86_400, 604_800];
+/// Longest pause after repeated 429s: a rate limit lifts by itself, a block does not.
+const RATE_LIMIT_CEILING_SECONDS: u64 = 7_200;
 
 /// Weight of the newest latency sample in the per-engine EWMA.
 const LATENCY_EWMA_ALPHA: f64 = 0.3;
@@ -721,6 +723,12 @@ impl EngineStates {
                 // shrinks on the second repeat.
                 let seconds = if state.suspension_streak == 0 {
                     configured
+                } else if kind == FailureKind::TooManyRequests {
+                    configured
+                        .saturating_mul(
+                            5_u64.saturating_pow(state.suspension_streak.min(16) as u32),
+                        )
+                        .min(RATE_LIMIT_CEILING_SECONDS.max(configured))
                 } else {
                     SUSPENSION_BACKOFF_SECONDS[(state.suspension_streak as usize)
                         .min(SUSPENSION_BACKOFF_SECONDS.len() - 1)]
@@ -949,7 +957,12 @@ mod tests {
             second > first,
             "a repeated 429 must back off, got {second} after {first}"
         );
-        assert_eq!(second, 21_600);
+        assert_eq!(second, 1_500);
+        for _ in 0..8 {
+            states.record_failure("eng", FailureKind::TooManyRequests, &settings);
+        }
+        let capped = states.record_failure("eng", FailureKind::TooManyRequests, &settings);
+        assert_eq!(capped, RATE_LIMIT_CEILING_SECONDS);
 
         // A soft failure does not advance the hard-block ladder.
         let fresh = EngineStates::new();
