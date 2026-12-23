@@ -48,7 +48,7 @@ VERSION = re.compile(r"^v?\d+(\.(\d+|x))*(\.x)?$|^(master|main|dev|devel|next|ni
 CURRENT = re.compile(r"^(stable|latest|current)$", re.I)
 LOCALE = re.compile(r"^([a-z]{2})([-_][a-z]{2,4})?$", re.I)
 LANGUAGES = set(
-    "ar bg bn ca cs da de el es et fa fi fr he hi hu id it ja ko lt lv ms nb nl no pl pt ro ru sk sl sr sv th tr uk vi zh".split()
+    "ar az be bg bn ca cs da de el es et fa fi fr gr he hi hu id it ja ko lt lv mk ms nb nl no pl pt ro ru sk sl sr sv th tl tr uk uz vi zh".split()
 )
 DOC_LINK = re.compile(
     r"<a\b[^>]*?href=[\"']([^\"'#]+)[\"'][^>]*>\s*(?:<[^>]+>\s*)*"
