@@ -535,7 +535,13 @@ pub(super) fn score_candidate(
         score.spam_penalty = text_weight * spam_penalty(text.title(), &text.body, &result.url);
     }
     if authority_weight > 0.0 {
-        score.authority = authority_weight * (authority(query, &result.url) - 0.5);
+        let mut raw = authority(query, &result.url);
+        // A resolver URL is the canonical page the query asked for by name, so
+        // the canonical-host table must lift it, never penalize it.
+        if result.engines.iter().any(|engine| engine == "resolver") {
+            raw = raw.max(1.0);
+        }
+        score.authority = authority_weight * (raw - 0.5);
     }
     let adjustment = page_language_adjustment(query, &result.url);
     let language = wikipedia_language_penalty(query, &result.url)
@@ -2029,6 +2035,53 @@ mod tests {
             authority("some repo github", "https://github.com/example/repo"),
             0.5
         );
+    }
+
+    #[test]
+    fn resolver_results_keep_a_clean_positive_authority_lift() {
+        let options = RankingOptions {
+            authority: 8.0,
+            ..Default::default()
+        };
+        let authority_of = |engines: &[&str], query: &str, url: &str| {
+            let mut result = SearchResult::new(url, "page");
+            result.engines = engines.iter().map(|engine| (*engine).to_string()).collect();
+            score_candidate(
+                &result,
+                1.0,
+                &query_terms(query),
+                query,
+                &options,
+                &RankingSignals::default(),
+                Utc::now(),
+            )
+            .1
+            .authority
+        };
+        for (query, url) in [
+            ("tokio-rs/tokio github", "https://github.com/tokio-rs/tokio"),
+            ("docs.rs tokio", "https://docs.rs/tokio/latest/tokio/"),
+            ("rust crate anyhow", "https://docs.rs/anyhow/latest/anyhow/"),
+        ] {
+            assert!(
+                authority(query, url) < 0.5,
+                "{query}: the raw table penalizes {url}"
+            );
+            assert!(
+                authority_of(&["web"], query, url) < 0.0,
+                "{query}: an ordinary engine keeps the penalty"
+            );
+            assert_eq!(
+                authority_of(&["resolver"], query, url),
+                4.0,
+                "{query}: a resolver URL gets the full canonical lift"
+            );
+            assert_eq!(
+                authority_of(&["resolver", "web"], query, url),
+                4.0,
+                "{query}: a resolver vote alone floors the merged result"
+            );
+        }
     }
 
     #[test]

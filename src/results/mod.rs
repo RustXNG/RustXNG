@@ -818,19 +818,107 @@ fn is_web_url(value: &str) -> bool {
     }
 }
 
-fn display_preference(url: &str) -> (bool, bool, u8) {
-    let path = url
+/// How strongly one spelling of a document is preferred for display when
+/// merged copies keep a single URL: https beats http, the canonical host of
+/// an alias group beats its aliases, and a page format beats a raw text file.
+fn display_preference(url: &str) -> (bool, u8, u8) {
+    let trimmed = url
         .split(['?', '#'])
         .next()
         .unwrap_or_default()
         .trim_end_matches('/');
-    let format = match path.rsplit_once('.') {
+    let format = match trimmed.rsplit_once('.') {
         Some((_, "xml" | "txt")) => 0,
         Some((_, "html")) => 1,
         _ => 2,
     };
-    let kernel_docs = host_of(url).as_deref() == Some("docs.kernel.org");
-    (url.starts_with("https://"), kernel_docs, format)
+    let host = host_of(url).unwrap_or_default();
+    let path = trimmed
+        .split_once("://")
+        .and_then(|(_, rest)| rest.find('/').map(|start| &rest[start..]))
+        .unwrap_or("");
+    (
+        url.starts_with("https://"),
+        alias_display_rank(&host, path),
+        format,
+    )
+}
+
+/// The RFC number shared by every publisher of one RFC, when the path is an
+/// RFC document (`/rfc/rfc9110.txt`, `/doc/html/rfc9110`, `/html/rfc9110`).
+fn rfc_number(stem: &str) -> Option<&str> {
+    stem.strip_prefix("/doc/html/rfc")
+        .or_else(|| stem.strip_prefix("/html/rfc"))
+        .or_else(|| stem.strip_prefix("/rfc/rfc"))
+        .filter(|number| !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// The zero-padded PEP number of a PEP path (`/pep-0020`, `/dev/peps/pep-0020`).
+fn pep_number(stem: &str) -> Option<&str> {
+    let number = stem
+        .strip_prefix("/pep-")
+        .or_else(|| stem.strip_prefix("/dev/peps/pep-"))?;
+    (number.len() == 4 && number.bytes().all(|b| b.is_ascii_digit())).then_some(number)
+}
+
+/// The arXiv id of a paper path without its version suffix
+/// (`/abs/1706.03762v2`, `/pdf/1706.03762.pdf`), else `None`.
+fn arxiv_paper(path: &str) -> Option<&str> {
+    let id = path.strip_prefix("/abs/").or_else(|| {
+        path.strip_prefix("/pdf/")
+            .map(|id| id.strip_suffix(".pdf").unwrap_or(id))
+    })?;
+    let unversioned = match id.rfind('v') {
+        Some(position) if !id[position + 1..].is_empty() => {
+            if id[position + 1..].bytes().all(|b| b.is_ascii_digit()) {
+                &id[..position]
+            } else {
+                id
+            }
+        }
+        _ => id,
+    };
+    (!unversioned.is_empty()).then_some(unversioned)
+}
+
+/// Where a URL sits inside its canonical-alias group. Merged copies keep the
+/// highest-ranked spelling, so the canonical host beats its alias hosts and an
+/// unversioned abstract page beats the versioned or PDF one.
+fn alias_display_rank(host: &str, path: &str) -> u8 {
+    if host == "docs.kernel.org" {
+        return 3;
+    }
+    let stem = match path.rsplit_once('.') {
+        Some((stem, "html" | "txt" | "xml" | "pdf")) => stem,
+        _ => path,
+    };
+    match host {
+        "rfc-editor.org" | "www.rfc-editor.org" if rfc_number(stem).is_some() => 3,
+        "datatracker.ietf.org"
+        | "www.datatracker.ietf.org"
+        | "tools.ietf.org"
+        | "www.tools.ietf.org"
+        | "ietf.org"
+        | "www.ietf.org"
+            if rfc_number(stem).is_some() =>
+        {
+            1
+        }
+        "peps.python.org" | "www.peps.python.org" if pep_number(stem).is_some() => 3,
+        "python.org" | "www.python.org" if pep_number(stem).is_some() => 1,
+        "doi.org" | "www.doi.org" => 3,
+        "dx.doi.org" | "www.dx.doi.org" => 1,
+        "arxiv.org" | "www.arxiv.org" => {
+            if let Some(id) = path.strip_prefix("/abs/") {
+                if arxiv_paper(path) == Some(id) { 3 } else { 2 }
+            } else if path.starts_with("/pdf/") {
+                1
+            } else {
+                0
+            }
+        }
+        _ => 0,
+    }
 }
 
 /// Merge `other` into `origin`, keeping the richer field of each pair.
@@ -1417,17 +1505,53 @@ fn dedup_key_with(url: &str, strip_variants: bool) -> String {
 
 fn normalize_document_key(host: &mut String, path: &mut String) {
     match host.as_str() {
-        "rfc-editor.org" | "www.rfc-editor.org" => {
+        // Every publisher of one RFC serves the same document, so their keys
+        // fold onto the preferred spelling at rfc-editor.org.
+        "rfc-editor.org"
+        | "www.rfc-editor.org"
+        | "datatracker.ietf.org"
+        | "www.datatracker.ietf.org"
+        | "tools.ietf.org"
+        | "www.tools.ietf.org"
+        | "ietf.org"
+        | "www.ietf.org" => {
             let stem = match path.rsplit_once('.') {
                 Some((stem, "html" | "txt" | "xml")) => stem,
                 _ => path.as_str(),
             };
-            if let Some(number) = stem.strip_prefix("/rfc/rfc")
-                && !number.is_empty()
-                && number.bytes().all(|b| b.is_ascii_digit())
-            {
-                path.truncate(stem.len());
+            if let Some(number) = rfc_number(stem) {
+                *path = format!("/rfc/rfc{number}");
                 *host = "rfc-editor.org".into();
+            }
+        }
+        // PEPs moved from python.org/dev/peps to their own host.
+        "peps.python.org" | "www.peps.python.org" | "python.org" | "www.python.org" => {
+            if let Some(number) = pep_number(path) {
+                *path = format!("/pep-{number}");
+                *host = "peps.python.org".into();
+            }
+        }
+        // A paper's abstract, its versioned abstract and its PDF are one page.
+        "arxiv.org" | "www.arxiv.org" => {
+            *host = "arxiv.org".into();
+            if let Some(id) = arxiv_paper(path) {
+                *path = format!("/abs/{id}");
+            }
+        }
+        // dx.doi.org is the historic resolver alias of doi.org.
+        "doi.org" | "www.doi.org" | "dx.doi.org" | "www.dx.doi.org" => {
+            *host = "doi.org".into();
+        }
+        // A GitHub repo root is case-insensitive upstream; deeper paths are not.
+        "github.com" | "www.github.com" => {
+            let rest = path.strip_prefix('/').unwrap_or_default();
+            if let Some((owner, repo)) = rest.split_once('/')
+                && !owner.is_empty()
+                && !repo.is_empty()
+                && !repo.contains('/')
+            {
+                *host = "github.com".into();
+                path.make_ascii_lowercase();
             }
         }
         "kernel.org" | "www.kernel.org" => {
@@ -1747,6 +1871,168 @@ mod tests {
                 dedup_key(&format!("https://{right}")),
                 "{left} / {right}"
             );
+        }
+    }
+
+    #[test]
+    fn canonical_document_aliases_share_votes_and_prefer_the_canonical_spelling() {
+        for (alias, preferred) in [
+            (
+                "https://datatracker.ietf.org/doc/html/rfc9110",
+                "https://www.rfc-editor.org/rfc/rfc9110",
+            ),
+            (
+                "https://tools.ietf.org/html/rfc9110.txt",
+                "https://www.rfc-editor.org/rfc/rfc9110",
+            ),
+            (
+                "https://www.ietf.org/rfc/rfc9110.txt",
+                "https://www.rfc-editor.org/rfc/rfc9110",
+            ),
+            (
+                "https://www.python.org/dev/peps/pep-0020/",
+                "https://peps.python.org/pep-0020/",
+            ),
+            (
+                "https://arxiv.org/pdf/1706.03762",
+                "https://arxiv.org/abs/1706.03762",
+            ),
+            (
+                "https://arxiv.org/pdf/1706.03762v2.pdf",
+                "https://arxiv.org/abs/1706.03762",
+            ),
+            (
+                "https://arxiv.org/abs/1706.03762v2",
+                "https://arxiv.org/abs/1706.03762",
+            ),
+            (
+                "https://arxiv.org/pdf/hep-ex/9901001",
+                "https://arxiv.org/abs/hep-ex/9901001",
+            ),
+            (
+                "https://dx.doi.org/10.1000/xyz123",
+                "https://doi.org/10.1000/xyz123",
+            ),
+        ] {
+            assert_eq!(dedup_key(alias), dedup_key(preferred), "{alias}");
+            assert_ne!(
+                dedup_key_with(alias, false),
+                dedup_key_with(preferred, false),
+                "alias folding follows DedupPolicy.url_variants"
+            );
+            for [first, second] in [[alias, preferred], [preferred, alias]] {
+                let mut container = ResultContainer::new();
+                container.extend(
+                    "a",
+                    1.0,
+                    vec![result(first, "First"), result(second, "Copy")],
+                );
+                container.extend("b", 1.0, vec![result(second, "Second")]);
+                container.close(|_| 1.0, &[], 0.0, "", 0.0);
+                let [hit] = container.ordered() else {
+                    panic!("unmerged: {first}, {second}")
+                };
+                assert_eq!(hit.url, preferred, "{first} / {second}");
+                assert_eq!(hit.engines, ["a", "b"]);
+                assert_eq!(hit.positions, [1, 1]);
+                assert_eq!(hit.score, 4.0);
+            }
+        }
+    }
+
+    #[test]
+    fn github_repo_roots_merge_across_owner_case() {
+        let upper = "https://github.com/Tokio-RS/Tokio";
+        let lower = "https://github.com/tokio-rs/tokio";
+        assert_eq!(dedup_key(upper), dedup_key(lower));
+        assert_ne!(dedup_key_with(upper, false), dedup_key_with(lower, false));
+        for [first, second] in [[upper, lower], [lower, upper]] {
+            let mut container = ResultContainer::new();
+            container.extend("a", 1.0, vec![result(first, "First")]);
+            container.extend("b", 1.0, vec![result(second, "Second")]);
+            container.close(|_| 1.0, &[], 0.0, "", 0.0);
+            let [hit] = container.ordered() else {
+                panic!("unmerged: {first}, {second}")
+            };
+            assert_eq!(hit.engines, ["a", "b"]);
+            // Case is not a display preference: the first spelling is kept.
+            assert_eq!(hit.url, first);
+        }
+    }
+
+    #[test]
+    fn document_aliases_keep_distinct_documents_apart() {
+        for (left, right) in [
+            (
+                "https://datatracker.ietf.org/doc/html/rfc9110",
+                "https://datatracker.ietf.org/doc/html/rfc9111",
+            ),
+            (
+                "https://www.rfc-editor.org/rfc/rfc9110",
+                "https://www.rfc-editor.org/info/rfc9101",
+            ),
+            (
+                "https://tools.ietf.org/html/rfc9110",
+                "https://tools.ietf.org/id/draft-ietf-httpbis-semantics",
+            ),
+            (
+                "https://www.ietf.org/rfc/rfc9110.txt",
+                "https://www.ietf.org/standards/",
+            ),
+            (
+                "https://peps.python.org/pep-0020/",
+                "https://peps.python.org/pep-0021/",
+            ),
+            (
+                "https://www.python.org/dev/peps/pep-0020/",
+                "https://www.python.org/downloads/",
+            ),
+            (
+                "https://arxiv.org/abs/1706.03762",
+                "https://arxiv.org/abs/1706.03763",
+            ),
+            (
+                "https://arxiv.org/abs/hep-ex/9901001",
+                "https://arxiv.org/abs/hep-ex/9901002",
+            ),
+            (
+                "https://doi.org/10.1000/xyz123",
+                "https://doi.org/10.1000/abc456",
+            ),
+            (
+                "https://github.com/tokio-rs/tokio",
+                "https://github.com/tokio-rs/tokio-util",
+            ),
+            (
+                "https://github.com/tokio-rs/tokio",
+                "https://github.com/tokio-rs/tokio/issues/4941",
+            ),
+        ] {
+            assert_ne!(dedup_key(left), dedup_key(right), "{left} / {right}");
+        }
+    }
+
+    #[test]
+    fn excluded_alias_hosts_do_not_donate_votes() {
+        for (excluded, allowed) in [
+            (
+                "https://datatracker.ietf.org/doc/html/rfc9110",
+                "https://www.rfc-editor.org/rfc/rfc9110",
+            ),
+            (
+                "https://dx.doi.org/10.1000/xyz123",
+                "https://doi.org/10.1000/xyz123",
+            ),
+        ] {
+            let host = host_of(excluded).expect("the excluded URL has a host");
+            let mut container = ResultContainer::new();
+            container.set_domain_filter(&[], &[host]);
+            container.extend("a", 1.0, vec![result(allowed, "Doc")]);
+            container.extend("b", 1.0, vec![result(excluded, "Doc")]);
+            container.close(|_| 1.0, &[], 0.0, "", 0.0);
+            let hit = &container.ordered()[0];
+            assert_eq!(hit.url, allowed);
+            assert_eq!(hit.engines, ["a"]);
         }
     }
 
