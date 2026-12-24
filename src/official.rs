@@ -208,6 +208,102 @@ pub fn entity_id_of(url: &str) -> Option<String> {
     (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())).then(|| id.to_string())
 }
 
+/// Words that ask for an entity's own site without naming it. Longer noises
+/// come first so "公式サイト" is stripped before "公式".
+const SITE_NOISE: &[&str] = &[
+    "公式サイト",
+    "公式",
+    "ホームページ",
+    "official site",
+    "official",
+];
+
+/// Strip a trailing noise suffix from one word ("気象庁公式" -> "気象庁").
+fn strip_site_noise(word: &str) -> &str {
+    let lower = word.to_lowercase();
+    for noise in SITE_NOISE {
+        // Only a suffix, never the whole word: "公式" alone stays to be dropped.
+        if lower.len() > noise.len() && lower.ends_with(noise) {
+            return &word[..word.len() - noise.len()];
+        }
+    }
+    word
+}
+
+/// The subject of an official-site query: the query without the words that
+/// only ask for the site. "気象庁 公式サイト" -> "気象庁",
+/// "npm official site" -> "npm"; empty when nothing but noise remains.
+pub fn official_search_term(query: &str) -> String {
+    let mut kept: Vec<&str> = Vec::new();
+    let mut after_official = false;
+    for word in query.split_whitespace() {
+        let stripped = strip_site_noise(word);
+        let lower = stripped.to_lowercase();
+        if SITE_NOISE.contains(&lower.as_str()) {
+            // "official site": drop a "site" right after "official" too.
+            after_official = lower == "official";
+            continue;
+        }
+        if lower == "site" && after_official {
+            after_official = false;
+            continue;
+        }
+        after_official = false;
+        if !stripped.is_empty() {
+            kept.push(stripped);
+        }
+    }
+    kept.join(" ")
+}
+
+/// The Wikidata `wbsearchentities` API URL for `term` in `language` ("ja",
+/// "en", ...; empty defaults to "en").
+///
+/// How `aggregator.rs` can use this for a Japanese/English official-site
+/// query: call `official_entity_search_url(query, language)`, fetch it, parse
+/// the answer with `parse_wbsearchentities`, turn each candidate into a
+/// `Target::Entity { id, label }` and pass those to `lookup_targets_cached`
+/// with `Kind::Site` to get the P856 official website.
+pub fn wbsearchentities_url(term: &str, language: &str) -> String {
+    let language = if language.is_empty() { "en" } else { language };
+    format!(
+        "https://www.wikidata.org/w/api.php?action=wbsearchentities&search={}&language={}&format=json&type=item&limit=5",
+        crate::engine::util::encode(term),
+        crate::engine::util::encode(language)
+    )
+}
+
+/// The entity-search URL for an official-site query, or `None` when the query
+/// says nothing but "official" words.
+pub fn official_entity_search_url(query: &str, language: &str) -> Option<String> {
+    let term = official_search_term(query);
+    (!term.is_empty()).then(|| wbsearchentities_url(&term, language))
+}
+
+/// Candidate `(QID, label)` pairs from a `wbsearchentities` response, at
+/// most `limit`. Only items (`Q...`) are kept, not properties or lexemes.
+pub fn parse_wbsearchentities(json: &serde_json::Value, limit: usize) -> Vec<(String, String)> {
+    let Some(entries) = json.get("search").and_then(|value| value.as_array()) else {
+        return Vec::new();
+    };
+    entries
+        .iter()
+        .filter_map(|entry| {
+            let id = entry.get("id")?.as_str()?;
+            let digits = id.strip_prefix('Q')?;
+            if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            let label = entry
+                .get("label")
+                .and_then(|value| value.as_str())
+                .unwrap_or(id);
+            Some((id.to_string(), label.to_string()))
+        })
+        .take(limit)
+        .collect()
+}
+
 /// An entity target for Wikidata official-site lookup: either a Wikipedia
 /// article (resolved via `schema:about`) or a direct Wikidata QID.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -651,6 +747,56 @@ mod tests {
             found,
             vec![(1, Kind::Site, "https://example.co.jp/".into())]
         );
+    }
+
+    #[test]
+    fn official_site_words_are_stripped_from_the_subject() {
+        assert_eq!(official_search_term("気象庁 公式"), "気象庁");
+        assert_eq!(official_search_term("気象庁公式サイト"), "気象庁");
+        assert_eq!(official_search_term("気象庁 ホームページ"), "気象庁");
+        assert_eq!(official_search_term("npm official site"), "npm");
+        assert_eq!(official_search_term("Rust Official"), "Rust");
+        assert_eq!(official_search_term("npmofficial"), "npm");
+        // "site" alone is a subject word, not noise.
+        assert_eq!(official_search_term("rust site"), "rust site");
+        assert_eq!(official_search_term("公式"), "");
+        assert_eq!(official_search_term("official site"), "");
+    }
+
+    #[test]
+    fn wbsearchentities_url_encodes_term_and_language() {
+        assert_eq!(
+            wbsearchentities_url("npm", "en"),
+            "https://www.wikidata.org/w/api.php?action=wbsearchentities&search=npm&language=en&format=json&type=item&limit=5"
+        );
+        let url = wbsearchentities_url("気象庁", "ja");
+        assert!(url.contains("language=ja"));
+        assert!(url.contains("search=%E6%B0%97%E8%B1%A1%E5%BA%81"));
+        assert_eq!(
+            official_entity_search_url("気象庁 公式", "ja"),
+            Some(wbsearchentities_url("気象庁", "ja"))
+        );
+        assert_eq!(official_entity_search_url("公式", "ja"), None);
+    }
+
+    #[test]
+    fn wbsearchentities_answers_yield_item_qids_only() {
+        let json = serde_json::json!({"search": [
+            {"id": "Q8169", "label": "気象庁", "description": "Japan Meteorological Agency"},
+            {"id": "P856", "label": "official website"},
+            {"id": "Q42"},
+            {"id": "Qnotanumber", "label": "bad"}
+        ]});
+        assert_eq!(
+            parse_wbsearchentities(&json, 5),
+            vec![
+                ("Q8169".to_string(), "気象庁".to_string()),
+                ("Q42".to_string(), "Q42".to_string()),
+            ]
+        );
+        assert_eq!(parse_wbsearchentities(&json, 1).len(), 1);
+        assert!(parse_wbsearchentities(&serde_json::json!({}), 5).is_empty());
+        assert!(parse_wbsearchentities(&serde_json::json!({"search": "nope"}), 5).is_empty());
     }
 
     #[test]

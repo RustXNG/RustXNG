@@ -147,6 +147,7 @@ pub mod r1337x;
 pub mod r360search_videos;
 pub mod recoll;
 pub mod repology;
+pub mod resolver;
 pub mod rottentomatoes;
 pub mod rumble;
 pub mod semantic_scholar;
