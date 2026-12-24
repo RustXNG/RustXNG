@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
+use crate::cache::Cache;
 use crate::engine::util::ResultBuilder;
 use crate::engine::{
     Engine, EngineDefaults, EngineError, EngineItem, EngineMeta, EngineRequest, EngineResponse,
@@ -54,10 +55,66 @@ impl PubMed {
     /// esearch: the PMIDs of one result page.
     fn esearch_url(&self, query: &Query, pageno: u32) -> String {
         format!(
-            "{EUTILS}/esearch.fcgi?db=pubmed&retmode=json&retmax={PAGE_SIZE}&retstart={}&term={}",
+            "{EUTILS}/esearch.fcgi?db=pubmed&retmode=json&retmax={PAGE_SIZE}&retstart={}&term={}{}",
             (pageno.saturating_sub(1)) * PAGE_SIZE,
-            crate::engine::util::encode(&query.query_text())
+            crate::engine::util::encode(&query.query_text()),
+            self.eutils_id_params()
         )
+    }
+
+    /// efetch: the records of one result page.
+    fn efetch_url(&self, pmids: &[String]) -> String {
+        format!(
+            "{EUTILS}/efetch.fcgi?db=pubmed&retmode=xml&id={}{}",
+            pmids.join(","),
+            self.eutils_id_params()
+        )
+    }
+
+    /// NCBI usage guidelines ask E-utilities callers to identify themselves.
+    fn eutils_id_params(&self) -> String {
+        let tool = self.meta.opt_str("tool").unwrap_or("rustxng");
+        let mut params = format!("&tool={}", crate::engine::util::encode(tool));
+        if let Some(email) = self.meta.opt_str("email").filter(|email| !email.is_empty()) {
+            params.push_str("&email=");
+            params.push_str(&crate::engine::util::encode(email));
+        }
+        params
+    }
+
+    /// esearch for the PMIDs, then efetch for the records, over `network`.
+    fn run(
+        &self,
+        query: &Query,
+        pageno: u32,
+        network: &Network,
+    ) -> Result<Vec<EngineItem>, EngineError> {
+        let timeout = self.meta.timeout.max(Duration::from_secs(2));
+        let esearch = self.esearch_url(query, pageno);
+        let request = async {
+            let deadline = tokio::time::Instant::now() + timeout;
+            let esearch_body = fetch(network, esearch, timeout, self.proxy()).await?;
+            let pmids = parse_ids(&esearch_body);
+            if pmids.is_empty() {
+                return Ok(String::new());
+            }
+            let url = self.efetch_url(&pmids);
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            fetch(network, url, remaining, self.proxy()).await
+        };
+        let efetch_xml = if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.block_on(request)
+        } else {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|error| EngineError::Message(format!("pubmed: runtime: {error}")))?
+                .block_on(request)
+        }?;
+        if efetch_xml.is_empty() {
+            return Ok(Vec::new());
+        }
+        Ok(parse_records(&efetch_xml))
     }
 }
 
@@ -88,35 +145,17 @@ impl Engine for PubMed {
         let transport = TRANSPORT
             .as_ref()
             .map_err(|error| EngineError::Message(error.clone()))?;
-        let timeout = self.meta.timeout.max(Duration::from_secs(2));
-        let esearch = self.esearch_url(query, pageno);
-        let request = async {
-            let deadline = tokio::time::Instant::now() + timeout;
-            let esearch_body = fetch(transport, esearch, timeout, self.proxy()).await?;
-            let pmids = parse_ids(&esearch_body);
-            if pmids.is_empty() {
-                return Ok(String::new());
-            }
-            let url = format!(
-                "{EUTILS}/efetch.fcgi?db=pubmed&retmode=xml&id={}",
-                pmids.join(",")
-            );
-            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-            fetch(transport, url, remaining, self.proxy()).await
-        };
-        let efetch_xml = if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-            runtime.block_on(request)
-        } else {
-            tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .map_err(|error| EngineError::Message(format!("pubmed: runtime: {error}")))?
-                .block_on(request)
-        }?;
-        if efetch_xml.is_empty() {
-            return Ok(Vec::new());
-        }
-        Ok(parse_records(&efetch_xml))
+        self.run(query, pageno, transport)
+    }
+
+    fn search_offline_with(
+        &self,
+        query: &Query,
+        pageno: u32,
+        network: &Network,
+        _cache: Option<&Cache>,
+    ) -> Result<Vec<EngineItem>, EngineError> {
+        self.run(query, pageno, network)
     }
 }
 
@@ -420,5 +459,60 @@ mod tests {
         assert!(engine.is_offline());
         let query = Query::parse("rust", &crate::engine::EngineRegistry::default(), &[]);
         assert!(engine.esearch_url(&query, 2).contains("retstart=10"));
+    }
+
+    #[test]
+    fn esearch_url_identifies_the_caller() {
+        let query = Query::parse("rust", &crate::engine::EngineRegistry::default(), &[]);
+        let config = EngineConfig::new("pubmed", "pubmed", "pub", &["science"]);
+        let engine = PubMed::from_config(&config).expect("engine");
+        let url = engine.esearch_url(&query, 1);
+        assert!(url.contains("tool=rustxng"));
+        assert!(!url.contains("email="));
+
+        let mut config = EngineConfig::new("pubmed", "pubmed", "pub", &["science"]);
+        config.extra.insert(
+            "email".into(),
+            toml::Value::String("contact@example.com".into()),
+        );
+        let engine = PubMed::from_config(&config).expect("engine");
+        let url = engine.esearch_url(&query, 1);
+        assert!(url.contains("tool=rustxng"));
+        assert!(url.contains("email=contact%40example.com"));
+    }
+
+    #[test]
+    fn efetch_url_identifies_the_caller() {
+        let config = EngineConfig::new("pubmed", "pubmed", "pub", &["science"]);
+        let engine = PubMed::from_config(&config).expect("engine");
+        let url = engine.efetch_url(&["111".to_string(), "222".to_string()]);
+        assert!(url.contains("id=111,222"));
+        assert!(url.contains("tool=rustxng"));
+        assert!(!url.contains("email="));
+
+        let mut config = EngineConfig::new("pubmed", "pubmed", "pub", &["science"]);
+        config.extra.insert(
+            "email".into(),
+            toml::Value::String("contact@example.com".into()),
+        );
+        let engine = PubMed::from_config(&config).expect("engine");
+        let url = engine.efetch_url(&["111".to_string()]);
+        assert!(url.contains("tool=rustxng"));
+        assert!(url.contains("email=contact%40example.com"));
+    }
+
+    #[test]
+    fn search_offline_with_routes_through_the_instance_network() {
+        let mut config = EngineConfig::new("pubmed", "pubmed", "pub", &["science"]);
+        // The unusable proxy fails inside the provided network before any
+        // I/O; the TRANSPORT fallback carries no proxy and never raises this.
+        config.proxy = Some("http://".into());
+        let engine: Arc<dyn Engine> = PubMed::from_config(&config).expect("engine");
+        let query = Query::parse("rust", &crate::engine::EngineRegistry::default(), &[]);
+        let network = Network::from_settings(&Settings::default()).expect("network");
+        let error = engine
+            .search_offline_with(&query, 1, &network, None)
+            .unwrap_err();
+        assert!(error.to_string().contains("invalid proxy URL"));
     }
 }

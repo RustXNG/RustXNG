@@ -24,7 +24,6 @@ const DEFAULTS: EngineDefaults = EngineDefaults {
 const BASE_URL: &str = "https://photon.komoot.io/api/";
 const PAGE_SIZE: u32 = 10;
 const RESULT_URL: &str = "https://openstreetmap.org/{osm_type}/{osm_id}";
-const USER_AGENT: &str = "rustxng/0.1 (+https://github.com/RustXNG/RustXNG)";
 /// Languages the Photon index actually carries (upstream list).
 const PHOTON_LANGUAGES: &[&str] = &["de", "en", "fr", "it"];
 
@@ -49,7 +48,6 @@ impl Engine for Photon {
     fn build_request(&self, query: &Query, _pageno: u32) -> Result<EngineRequest, EngineError> {
         let pairs = vec![("q", query.query_text()), ("limit", PAGE_SIZE.to_string())];
         let mut request = EngineRequest::get(format!("{BASE_URL}?{}", query_string(&pairs)))
-            .header("User-Agent", USER_AGENT)
             .header("Accept", "application/json");
         let language = locale_language(&query.locale);
         if PHOTON_LANGUAGES.contains(&language.as_str()) {
@@ -255,5 +253,7 @@ mod tests {
         let request = engine().build_request(&query, 1).unwrap();
         assert!(request.url.contains("&lang=de"));
         assert!(request.url.contains("limit=10"));
+        assert!(!request.headers.contains_key("user-agent"));
+        assert_eq!(request.headers["accept"], "application/json");
     }
 }

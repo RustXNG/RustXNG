@@ -40,8 +40,8 @@ and `--port` also accept the `--flag=value` form.
 ### Profiles
 
 - `standard` — keyless providers that allow automated use (default).
-- `full` — standard plus engines whose terms forbid automated access (private
-  use only; read their terms first).
+- `full` — standard plus policy-reviewed optional BYOK API providers (skipped
+  at startup when no API key is set; operator terms and charges apply).
 - `clean` — your own crawl and Wikipedia-dump indexes only; zero external
   search engines. Requests that read a URL (such as `/scrape`, MCP `read_page`
   or `research` page reads) still fetch it. `/readyz` reports not ready without

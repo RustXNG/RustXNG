@@ -225,9 +225,9 @@ curl --fail --get 'http://127.0.0.1:29483/search' \
 
 | 프로필 | 명령 | 검색원 | 외부 검색 |
 | --- | --- | --- | --- |
-| `standard` | `rustxng` | 문서화된 API, RSS, JSON 엔드포인트를 쓰는 검색원과 내장 공식 문서 카탈로그 등 키 없는 항목 39개, 그리고 로컬 색인. | 있음 |
+| `standard` | `rustxng` | 키 없는 항목 41개(문서화된 API·RSS·JSON 외부 39개 + 내장 공식 문서 카탈로그·식별자 리졸버 로컬 2개)와 로컬 색인. | 있음 |
 | `clean` | `rustxng --profile clean` | 크롤 색인(`rustxng-index`)과 Wikipedia 덤프 색인(`rustxng-wikidump`)만 사용. | 없음 |
-| `full` | `rustxng --profile full` | 추가 HTML 검색원(제한·미확인 약관 포함)과 유료 Exa Search(`EXA_API_KEY` 설정 시). | 있음 |
+| `full` | `rustxng --profile full` | `standard`의 모든 검색원에 이용 조건을 검토한 선택적 BYOK/API 검색원을 추가(예: `EXA_API_KEY` 설정 시 유료 Exa Search). 금지되거나 미검토된 HTML 스크레이퍼는 기본으로 활성화되지 않습니다. | 있음 |
 
 `full`은 제공자 약관을 우회하지 않습니다. 허가된 검색원만 활성화하세요. `clean`은 외부 검색 요청을 보내지 않지만 명시적 본문 가져오기는 외부 통신을 발생시킵니다. [docs/PROVIDERS.md](docs/PROVIDERS.md) · [docs/CLEAN-PROFILE.md](docs/CLEAN-PROFILE.md).
 
@@ -291,6 +291,8 @@ rustxng --config my-settings.toml
 
 데이터셋이 달라 상호 비교나 단일 색인 API(Exa / Tavily 등)와의 직접 비교는 불가능합니다. 재현 절차는 [docs/BENCHMARK.md](docs/BENCHMARK.md)에 있습니다.
 
+주석: 기술 문서 100문항의 정답 페이지는 내장 문서 카탈로그가 다루는 공식 문서 사이트(로컬 색인을 만든 경우 그 시드도)와 겹쳐 RustXNG 자체 검색원에 유리하게 작용합니다. 유의점은 [구성별 비교 기록](docs/COMPARISON-2026-11-04.md)을 참고하세요.
+
 ### MCP compact 형식과 원시 HTTP JSON 비교
 
 저장된 100문항·1,000개 URL을 모두 유지한 중앙값(JSON-RPC 외피 제외, [summary.json](bench/results/issue-resolution-2026-11-05/summary.json)):
@@ -316,5 +318,3 @@ rustxng --config my-settings.toml
 [AGPL-3.0-or-later](LICENSE). SearXNG의 설계와 엔진 동작을 기반으로 하며, 출처 표시는 [NOTICE](NOTICE)에 남아 있습니다. 이 코드 라이선스는 외부 검색 제공자의 데이터 수집·재배포를 허용하지 않습니다.
 
 [Issues](https://github.com/RustXNG/RustXNG/issues) · [Discussions](https://github.com/RustXNG/RustXNG/discussions) · [GOVERNANCE.md](GOVERNANCE.md) · [MAINTAINERS.md](MAINTAINERS.md)
-
-[![技術者倫理 遵守済み](https://img.shields.io/badge/%E6%8A%80%E8%A1%93%E8%80%85%E5%80%AB%E7%90%86-%E9%81%B5%E5%AE%88%E6%B8%88%E3%81%BF-0a0a0a?style=for-the-badge&labelColor=ffffff)](https://技術者倫理.com)

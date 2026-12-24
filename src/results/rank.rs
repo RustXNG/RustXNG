@@ -24,13 +24,20 @@ pub fn query_terms(text: &str) -> Vec<String> {
         if word.is_empty() {
             continue;
         }
-        let is_short_tech = word.is_ascii()
-            && matches!(
-                word,
-                "go" | "js" | "ts" | "jr" | "ai" | "ml" | "db" | "ui" | "os"
-            );
-        if word.chars().count() >= 3 || is_short_tech {
-            terms.push(word.to_string());
+        // A title like "Rust" still matches the topic in "Rustとは".
+        let topic = word.find(|ch: char| !ch.is_ascii()).and_then(|i| {
+            let (prefix, suffix) = word.split_at(i);
+            matches!(suffix, "とは" | "入門" | "使い方" | "の使い方").then_some(prefix)
+        });
+        for term in std::iter::once(word).chain(topic) {
+            if term.chars().count() >= 3
+                || matches!(
+                    term,
+                    "go" | "js" | "ts" | "jr" | "ai" | "ml" | "db" | "ui" | "os"
+                )
+            {
+                terms.push(term.to_string());
+            }
         }
         // Keep CJK bigrams within each non-ASCII run so spaces, punctuation,
         // and Latin tokens never produce cross-boundary phantom bigrams.
@@ -85,15 +92,98 @@ fn is_pricing_query(lower: &str) -> bool {
             .any(|word| PRICING_EN.contains(&word))
 }
 
-/// How many of the query terms appear in the URL + title (0.0 ..= 1.0).
-///
-/// A query term in the path/slug (e.g. `functions-json` for "json functions")
-/// is a strong signal; the helper counts distinct terms present in the
-/// lowercased URL and title.
-pub(crate) fn relevance(url: &str, title: &str, content: &str, terms: &[String]) -> f64 {
+fn introductory_query(lower: &str) -> bool {
+    [
+        "how to",
+        "intro",
+        "introduction",
+        "basics",
+        "getting started",
+        "tutorial",
+        "とは",
+        "入門",
+        "使い方",
+    ]
+    .iter()
+    .any(|term| contains_concept(lower, term))
+}
+
+fn guide_page(text: &PreparedText) -> bool {
+    let url = &text.heading[..text.url_len];
+    let path = url
+        .split(['?', '#'])
+        .next()
+        .unwrap_or_default()
+        .split_once("://")
+        .and_then(|(_, rest)| rest.split_once('/'))
+        .map_or("", |(_, path)| path);
+    [path, text.title()].iter().any(|part| {
+        introductory_query(part)
+            || [
+                "guide",
+                "guides",
+                "tutorials",
+                "concept",
+                "concepts",
+                "getting-started",
+                "book",
+            ]
+            .iter()
+            .any(|term| contains_concept(part, term))
+    })
+}
+
+struct PreparedText {
+    heading: String,
+    url_len: usize,
+    body: String,
+}
+
+impl PreparedText {
+    fn new(url: &str, title: &str, content: &str) -> Self {
+        let mut heading = percent_encoding::percent_decode_str(url)
+            .decode_utf8_lossy()
+            .to_lowercase();
+        let url_len = heading.len();
+        heading.reserve(1 + title.len());
+        heading.push(' ');
+        heading.push_str(&title.to_lowercase());
+        // Truncate before case conversion, which can expand a Unicode scalar.
+        let snippet = if content.len() <= 600 {
+            content
+        } else {
+            let end = content
+                .char_indices()
+                .nth(600)
+                .map_or(content.len(), |(i, _)| i);
+            &content[..end]
+        };
+        Self {
+            heading,
+            url_len,
+            body: snippet.to_lowercase(),
+        }
+    }
+
+    fn title(&self) -> &str {
+        &self.heading[self.url_len + 1..]
+    }
+}
+
+fn relevance(url: &str, title: &str, content: &str, terms: &[String]) -> f64 {
     if terms.is_empty() {
         return 0.0;
     }
+    prepared_relevance(url, &PreparedText::new(url, title, content), terms)
+}
+
+fn prepared_relevance(url: &str, text: &PreparedText, terms: &[String]) -> f64 {
+    if terms.is_empty() {
+        return 0.0;
+    }
+    let heading = text.heading.as_str();
+    let decoded_url = &heading[..text.url_len];
+    let body = text.body.as_str();
     // A bare homepage is rarely the answer to a specific query; its path has no
     // depth and it repeats none of the query in its URL. Deep pages win ties.
     let path_depth = {
@@ -107,24 +197,17 @@ pub(crate) fn relevance(url: &str, title: &str, content: &str, terms: &[String])
             .count()
     };
     let depth_bonus = if path_depth == 0 { 0.0 } else { 0.35 };
-    // Percent-decode so CJK paths (ja.wikipedia.org/wiki/%E5%AF%8C%E5%A3%AB...)
-    // match the query's character bigrams; otherwise Japanese gold URLs score 0.
-    let decoded_url = percent_encoding::percent_decode_str(url)
-        .decode_utf8_lossy()
-        .to_lowercase();
-    let heading = format!("{decoded_url} {}", title.to_lowercase());
     let heading_hits = terms
         .iter()
-        .filter(|term| matches_term(&heading, term.as_str()))
+        .filter(|term| matches_term(heading, term.as_str()))
         .count();
     let heading_coverage = heading_hits as f64 / terms.len() as f64;
     // The snippet is what the agent actually reads. A page whose text talks
     // about the query is a better answer than a page that only mentions it in
     // the URL, so blend the body coverage in at a lower weight.
-    let body: String = content.chars().take(600).collect::<String>().to_lowercase();
     let body_hits = terms
         .iter()
-        .filter(|term| matches_term(&body, term.as_str()))
+        .filter(|term| matches_term(body, term.as_str()))
         .count();
     let body_coverage = body_hits as f64 / terms.len() as f64;
     // Bridge Japanese pricing queries ("料金"/"価格") to English URLs/titles (/pricing, /plans).
@@ -164,13 +247,12 @@ pub(crate) fn relevance(url: &str, title: &str, content: &str, terms: &[String])
             .min(1.0);
     // In mixed-script queries (e.g. CJK boilerplate + Latin product name), a page
     // matching zero Latin terms is almost always a generic stop-word hit.
-    let ascii_terms: Vec<&String> = terms.iter().filter(|t| t.is_ascii()).collect();
-    let has_non_ascii = terms.len() > ascii_terms.len();
-    let mixed_script_miss = has_non_ascii
-        && !ascii_terms.is_empty()
-        && ascii_terms
+    let mixed_script_miss = terms.iter().any(|t| !t.is_ascii())
+        && terms.iter().any(|t| t.is_ascii())
+        && terms
             .iter()
-            .all(|t| !matches_term(&heading, t.as_str()) && !matches_term(&body, t.as_str()));
+            .filter(|t| t.is_ascii())
+            .all(|t| !matches_term(heading, t) && !matches_term(body, t));
     if mixed_script_miss { raw * 0.15 } else { raw }
 }
 
@@ -182,45 +264,17 @@ pub fn relevance_score(result: &SearchResult, terms: &[String]) -> f64 {
 
 /// Drop MDN-only results whose URL, title, and snippet match no content terms
 /// (or no ASCII terms in a mixed-script query).
-pub(super) fn is_unmatched_mdn_result(result: &SearchResult, terms: &[String]) -> bool {
+fn is_unmatched_mdn_result(result: &SearchResult, text: &PreparedText, terms: &[String]) -> bool {
     if result.engines.len() != 1 || !result.engines[0].eq_ignore_ascii_case("mdn") {
         return false;
     }
-    let content_terms: Vec<&str> = terms
-        .iter()
-        .map(String::as_str)
-        .filter(|term| *term != "mdn")
-        .collect();
-    if content_terms.is_empty() {
-        return false;
-    }
-    let decoded_url = percent_encoding::percent_decode_str(&result.url)
-        .decode_utf8_lossy()
-        .to_lowercase();
-    let heading = format!("{decoded_url} {}", result.title.to_lowercase());
-    let body: String = result
-        .content
-        .chars()
-        .take(600)
-        .collect::<String>()
-        .to_lowercase();
-    let matches_any = content_terms
-        .iter()
-        .any(|term| heading.contains(term) || body.contains(term));
-    if !matches_any {
-        return true;
-    }
-    let ascii_terms: Vec<&str> = content_terms
-        .iter()
-        .copied()
-        .filter(|term| term.is_ascii())
-        .collect();
-    let has_non_ascii = content_terms.len() > ascii_terms.len();
-    has_non_ascii
-        && !ascii_terms.is_empty()
-        && ascii_terms
-            .iter()
-            .all(|term| !heading.contains(term) && !body.contains(term))
+    let content_terms = terms.iter().filter(|t| t.as_str() != "mdn");
+    let require_ascii = content_terms.clone().any(|t| t.is_ascii());
+    let mut required = content_terms
+        .filter(|t| !require_ascii || t.is_ascii())
+        .peekable();
+    required.peek().is_some()
+        && !required.any(|term| text.heading.contains(term) || text.body.contains(term))
 }
 
 /// Prepared once per result set. Explicit years do not imply a preference
@@ -228,14 +282,21 @@ pub(super) fn is_unmatched_mdn_result(result: &SearchResult, terms: &[String]) -
 #[derive(Default)]
 pub(super) struct RankingSignals<'a> {
     recent: bool,
+    introductory: bool,
     focus: Vec<&'a str>,
     hints: RankingHints,
+    page_intent: Option<PageIntent>,
 }
 
 impl<'a> RankingSignals<'a> {
-    pub(super) fn new(understanding: Option<&'a QueryUnderstanding>) -> Self {
+    pub(super) fn new(text: &str, understanding: Option<&'a QueryUnderstanding>) -> Self {
+        let lower = text.to_lowercase();
+        let introductory = introductory_query(&lower);
         let Some(query) = understanding else {
-            return Self::default();
+            return Self {
+                introductory,
+                ..Self::default()
+            };
         };
         let mut focus = query.important_terms(0.7);
         focus.extend(query.entities.iter().map(String::as_str));
@@ -243,8 +304,10 @@ impl<'a> RankingSignals<'a> {
         focus.dedup();
         Self {
             recent: query.freshness == Freshness::Recent,
+            introductory,
             focus,
             hints: query.ranking_hints(),
+            page_intent: Some(PageIntent::new(lower)),
         }
     }
 }
@@ -377,7 +440,7 @@ fn spam_penalty(title: &str, snippet: &str, url: &str) -> f64 {
 pub struct ScoreBreakdown {
     /// Engine weights fused with the result's position in each engine.
     pub position: f64,
-    /// Query-term coverage of the URL, title and snippet.
+    /// Query-term coverage adjusted for introductory guides.
     pub relevance: f64,
     /// Agreement between independent engines.
     pub agreement: f64,
@@ -389,7 +452,7 @@ pub struct ScoreBreakdown {
     pub spam_penalty: f64,
     /// Multiplier for deeper result pages; 1 on the first page.
     pub page_factor: f64,
-    /// Canonical-site lift, negative for mirrors.
+    /// Canonical-site lift, negative for mirrors and glossary stub pages.
     pub authority: f64,
     /// Page-language adjustment.
     pub language: f64,
@@ -425,8 +488,7 @@ pub(super) fn score_candidate(
     options: &RankingOptions,
     signals: &RankingSignals,
     now: DateTime<Utc>,
-) -> (f64, ScoreBreakdown) {
-    let rel = relevance_score(result, terms);
+) -> (f64, ScoreBreakdown, bool) {
     let bounded = |weight: f64| {
         if (0.0..=1000.0).contains(&weight) {
             weight
@@ -438,9 +500,20 @@ pub(super) fn score_candidate(
     let consensus_weight = bounded(options.consensus);
     let text_weight = bounded(options.text_match);
     let authority_weight = bounded(options.authority);
+    let text = (!terms.is_empty() || text_weight > 0.0)
+        .then(|| PreparedText::new(&result.url, &result.title, &result.content));
+    let rel = text
+        .as_ref()
+        .map_or(0.0, |text| prepared_relevance(&result.url, text, terms));
+    // Scale existing coverage so a guide with no matches earns nothing.
+    let guide_factor = if signals.introductory && text.as_ref().is_some_and(guide_page) {
+        1.02
+    } else {
+        1.0
+    };
     let mut score = ScoreBreakdown {
         position: if position.is_finite() { position } else { 0.0 },
-        relevance: relevance * rel,
+        relevance: relevance * rel * guide_factor,
         agreement: 0.0,
         text_match: 0.0,
         freshness: 0.0,
@@ -455,32 +528,52 @@ pub(super) fn score_candidate(
         score.agreement =
             consensus_weight * consensus(result.engines.len()) * normalized_rrf(&result.positions);
     }
-    if text_weight > 0.0 {
-        let title_lower = result.title.to_lowercase();
-        let snippet_lower: String = result
-            .content
-            .chars()
-            .take(600)
-            .collect::<String>()
-            .to_lowercase();
-        score.text_match = text_weight * text_match(&title_lower, &snippet_lower, terms, signals);
+    if text_weight > 0.0
+        && let Some(text) = &text
+    {
+        score.text_match = text_weight * text_match(text.title(), &text.body, terms, signals);
         let recency_weight = if signals.recent { 1.0 } else { 0.5 };
         score.freshness =
             recency_weight * score.text_match * freshness(result.published_date.as_deref(), now);
-        score.spam_penalty = text_weight * spam_penalty(&title_lower, &snippet_lower, &result.url);
+        score.spam_penalty = text_weight * spam_penalty(text.title(), &text.body, &result.url);
     }
     if authority_weight > 0.0 {
-        score.authority = authority_weight * (authority(query, &result.url) - 0.5);
+        let mut raw = if let Some(intent) = &signals.page_intent {
+            intent.adjust_authority(result, authority(query, &result.url))
+        } else {
+            // Unanalyzed ranking preserves the original host set for offline replay.
+            authority_with(query, &result.url, |host, domain| {
+                domain != "postgresql.jp" && exact_site_matches(host, domain)
+            })
+        };
+        // Apply the page-type demotion before the resolver floor: a resolver
+        // URL is the page the query named, so it keeps the full canonical lift.
+        raw += glossary_stub_penalty(query, &result.url);
+        if let Some(floor) = official_authority_floor(query, result, rel) {
+            raw = raw.max(floor);
+        }
+        raw += mdn_off_topic_penalty(query, &result.url)
+            + tag_archive_penalty(query, &result.url)
+            + generic_wikipedia_penalty(query, &result.url, &result.title);
+        if result.engines.iter().any(|engine| engine == "resolver") {
+            raw = raw.max(1.0);
+        }
+        score.authority = authority_weight * (raw - 0.5);
     }
     let adjustment = page_language_adjustment(query, &result.url);
     let language = wikipedia_language_penalty(query, &result.url)
         + if adjustment > 0.0 {
-            adjustment * rel
+            // The lift must stay meaningful even when URL/title coverage is
+            // imperfect, so a matching page keeps at least half of it.
+            adjustment * rel.max(0.5)
         } else {
             adjustment
         };
     score.language = relevance * language;
-    (rel, score)
+    let unmatched_mdn = text
+        .as_ref()
+        .is_some_and(|text| is_unmatched_mdn_result(result, text, terms));
+    (rel, score, unmatched_mdn)
 }
 
 /// A brand/site the user names in the query, with its canonical hosts.
@@ -523,7 +616,7 @@ const AUTHORITIES: &[Authority] = &[
     },
     Authority {
         names: &["postgres", "postgresql"],
-        canonical: &["postgresql.org"],
+        canonical: &["postgresql.jp", "postgresql.org"],
     },
     Authority {
         names: &["docker"],
@@ -626,8 +719,32 @@ const AUTHORITIES: &[Authority] = &[
         canonical: &["typescriptlang.org"],
     },
     Authority {
-        names: &["tailwind"],
+        names: &["tailwind", "tailwindcss"],
         canonical: &["tailwindcss.com"],
+    },
+    Authority {
+        names: &["terraform", "hashicorp"],
+        canonical: &["developer.hashicorp.com", "terraform.io"],
+    },
+    Authority {
+        names: &["pytest"],
+        canonical: &["docs.pytest.org", "pytest.org"],
+    },
+    Authority {
+        names: &["sqlalchemy"],
+        canonical: &["docs.sqlalchemy.org", "sqlalchemy.org"],
+    },
+    Authority {
+        names: &["prometheus"],
+        canonical: &["prometheus.io"],
+    },
+    Authority {
+        names: &["cve", "nvd"],
+        canonical: &["nvd.nist.gov", "cve.org"],
+    },
+    Authority {
+        names: &["国税庁"],
+        canonical: &["nta.go.jp"],
     },
     Authority {
         names: &["vite"],
@@ -635,7 +752,7 @@ const AUTHORITIES: &[Authority] = &[
     },
     Authority {
         names: &["pytorch"],
-        canonical: &["pytorch.org"],
+        canonical: &["pytorch.org", "docs.pytorch.org"],
     },
     Authority {
         names: &["tensorflow"],
@@ -773,6 +890,409 @@ const MIRRORS: &[&str] = &[
     "manpages.ubuntu.com",
 ];
 
+/// Queries that genuinely ask for a definition keep glossary pages neutral.
+const DEFINITION_MARKERS: &[&str] = &[
+    "what is",
+    "glossary",
+    "definition",
+    "意味",
+    "用語",
+    "定義",
+    "とは",
+    "용어",
+    "정의",
+];
+
+struct PageIntent {
+    github_query: Option<String>,
+    list: bool,
+    faq: bool,
+    c_api: bool,
+    tutorial: bool,
+}
+
+impl PageIntent {
+    fn new(lower: String) -> Self {
+        let asks = |terms: &[&str]| terms.iter().any(|term| contains_concept(&lower, term));
+        Self {
+            list: asks(&["list", "一覧", "목록"]),
+            faq: asks(&["faq", "frequently asked", "よくある質問"]),
+            c_api: asks(&["c api", "c-api", "cpython", "extension", "c拡張"]),
+            tutorial: asks(&[
+                "tutorial",
+                "入門",
+                "チュートリアル",
+                "입문",
+                "튜토리얼",
+                "getting started",
+            ]),
+            github_query: lower
+                .split_whitespace()
+                .any(|word| word == "github")
+                .then_some(lower),
+        }
+    }
+
+    fn adjust_authority(&self, result: &SearchResult, mut raw: f64) -> f64 {
+        let url = &result.url;
+        let path = url
+            .split(['?', '#'])
+            .next()
+            .unwrap_or_default()
+            .split_once("://")
+            .and_then(|(_, rest)| rest.find('/').map(|start| &rest[start..]))
+            .unwrap_or("");
+        if let Some(lower) = &self.github_query
+            && host_of(url).as_deref() == Some("github.com")
+            && let Some((owner, repo)) = path
+                .trim_start_matches('/')
+                .trim_end_matches('/')
+                .split_once('/')
+            && !matches!(
+                owner,
+                "topics"
+                    | "orgs"
+                    | "users"
+                    | "collections"
+                    | "marketplace"
+                    | "features"
+                    | "settings"
+                    | "sponsors"
+            )
+            && crate::engines::github::valid_repository(owner, repo)
+            && (contains_concept(lower, &repo.to_ascii_lowercase())
+                || contains_concept(lower, &owner.to_ascii_lowercase()))
+        {
+            return 1.0;
+        }
+
+        if (path.starts_with("/wiki/List_of_") || result.title.starts_with("List of "))
+            && host_of(url).is_some_and(|host| domain_matches(&host, "wikipedia.org"))
+            && !self.list
+        {
+            raw -= 0.1;
+        }
+        if path.contains("/faq/") && !self.faq {
+            raw -= 0.08;
+        }
+        if path.contains("/c-api/") && !self.c_api {
+            raw -= 0.08;
+        }
+        if path.contains("/tutorial/") && self.tutorial {
+            raw += 0.06;
+        }
+        raw
+    }
+}
+
+/// Demotion for glossary stub pages (`/glossary/` in the path): they are short
+/// definitions, not the reference or API material a documentation query wants.
+/// Definition-seeking queries (per [`DEFINITION_MARKERS`]) pay nothing.
+fn glossary_stub_penalty(query: &str, url: &str) -> f64 {
+    let lower_url = url.to_lowercase();
+    let path = lower_url
+        .split_once("://")
+        .map_or(lower_url.as_str(), |(_, rest)| {
+            rest.split(['?', '#']).next().unwrap_or(rest)
+        });
+    if !path.contains("/glossary/") {
+        return 0.0;
+    }
+    let lower_query = query.to_lowercase();
+    if DEFINITION_MARKERS
+        .iter()
+        .any(|marker| lower_query.contains(marker))
+    {
+        return 0.0;
+    }
+    -0.08
+}
+
+/// ASCII alphanumeric words of a lowercase query.
+fn ascii_words(lower: &str) -> impl Iterator<Item = &str> {
+    lower
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|word| !word.is_empty())
+}
+
+fn is_cjk_or_hangul(c: char) -> bool {
+    matches!(c,
+        '\u{3040}'..='\u{30ff}' | '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}'
+        | '\u{ac00}'..='\u{d7af}' | '\u{1100}'..='\u{11ff}')
+}
+
+const WEB_DEV_WORDS: &[&str] = &[
+    "mdn",
+    "html",
+    "css",
+    "js",
+    "javascript",
+    "typescript",
+    "dom",
+    "svg",
+    "mathml",
+    "canvas",
+    "webgl",
+    "webgpu",
+    "wasm",
+    "web",
+    "http",
+    "https",
+    "fetch",
+    "promise",
+    "array",
+    "json",
+    "cors",
+    "aria",
+    "api",
+    "django",
+    "express",
+    "react",
+    "url",
+    "cookie",
+    "regex",
+    "worker",
+    "storage",
+    "flexbox",
+    "grid",
+    "selector",
+    "element",
+    "event",
+    "input",
+    "form",
+    "table",
+    "video",
+    "audio",
+    "header",
+    "status",
+    "node",
+    "python",
+    "rust",
+    "code",
+    "error",
+];
+
+const WEB_DEV_CJK: &[&str] = &[
+    "配列",
+    "要素",
+    "タグ",
+    "関数",
+    "非同期",
+    "スタイル",
+    "ブラウザ",
+    "ウェブ",
+    "スクリプト",
+    "正規表現",
+    "イベント",
+    "セレクタ",
+    "フォーム",
+    "クッキー",
+    "ヘッダー",
+    "ステータス",
+    "開発",
+    "フロントエンド",
+    "배열",
+    "함수",
+    "요소",
+    "웹",
+    "브라우저",
+    "스타일",
+    "비동기",
+];
+
+const NON_TECH_WORDS: &[&str] = &[
+    "観光",
+    "図書館",
+    "営業時間",
+    "時刻表",
+    "そば",
+    "うどん",
+    "ラーメン",
+    "カフェ",
+    "ランチ",
+    "レストラン",
+    "駐輪場",
+    "駐車場",
+    "入園料",
+    "運賃",
+    "確定申告",
+    "手数料",
+    "料金",
+    "価格",
+    "旅行",
+    "ホテル",
+    "温泉",
+    "桜",
+    "紅葉",
+    "天気",
+    "맛집",
+    "관광",
+    "도서관",
+    "요금",
+    "영업시간",
+];
+
+/// MDN matches on incidental words (公式, library, time) of regional or
+/// pricing queries; demote it unless the query shows any web-dev signal.
+fn mdn_off_topic_penalty(query: &str, url: &str) -> f64 {
+    if host_of(url).as_deref() != Some("developer.mozilla.org") {
+        return 0.0;
+    }
+    let lower = query.to_lowercase();
+    let tech = ascii_words(&lower).any(|word| WEB_DEV_WORDS.contains(&word))
+        || WEB_DEV_CJK.iter().any(|word| lower.contains(word));
+    if tech {
+        return 0.0;
+    }
+    // CJK queries are allow-listed: any web-dev signal is required to keep MDN.
+    let cjk = lower.chars().any(is_cjk_or_hangul);
+    let non_tech = NON_TECH_WORDS.iter().any(|word| lower.contains(word));
+    if cjk || non_tech { -0.8 } else { 0.0 }
+}
+
+/// Demotes `/tag/`, `/tags/` and `/category/` archive pages unless asked for.
+fn tag_archive_penalty(query: &str, url: &str) -> f64 {
+    let lower_url = url.to_lowercase();
+    let rest = lower_url
+        .split_once("://")
+        .map_or(lower_url.as_str(), |(_, rest)| rest);
+    let path = rest.split(['?', '#']).next().unwrap_or(rest);
+    let path = path.find('/').map_or("", |at| &path[at..]);
+    if !["/tag/", "/tags/", "/category/"]
+        .iter()
+        .any(|segment| path.contains(segment))
+    {
+        return 0.0;
+    }
+    let lower = query.to_lowercase();
+    if ascii_words(&lower).any(|word| matches!(word, "tag" | "tags" | "category"))
+        || lower.contains("タグ")
+        || lower.contains("カテゴリ")
+    {
+        return 0.0;
+    }
+    -0.25
+}
+
+const OFFICIAL_INTENT: &[&str] = &[
+    "公式",
+    "official",
+    "料金",
+    "価格",
+    "手数料",
+    "プラン",
+    "pricing",
+    "price",
+    "fees",
+    "確定申告",
+    "営業時間",
+    "時刻表",
+    "入園料",
+    "運賃",
+];
+
+fn official_intent(lower: &str) -> bool {
+    OFFICIAL_INTENT.iter().any(|word| lower.contains(word))
+        && !ascii_words(lower).any(|word| matches!(word, "github" | "arxiv" | "wikipedia"))
+}
+
+/// Raw authority floor for official-site and public-agency hits on
+/// official, pricing or facility queries.
+fn official_authority_floor(query: &str, result: &SearchResult, rel: f64) -> Option<f64> {
+    let lower = query.to_lowercase();
+    if !official_intent(&lower) {
+        return None;
+    }
+    let official = result
+        .engines
+        .iter()
+        .any(|engine| engine == "official site");
+    // Hosts the query names via AUTHORITIES keep the plain relevance guard.
+    let named = canonical_host_for_query(query).is_some() && authority(query, &result.url) >= 1.0;
+    let min_rel = if named { 0.0 } else { 0.25 };
+    let public = rel > min_rel
+        && host_of(&result.url).is_some_and(|host| {
+            [".go.jp", ".gov", ".lg.jp"]
+                .iter()
+                .any(|suffix| host.ends_with(suffix))
+        });
+    (official || public).then_some(0.95)
+}
+
+const GENERIC_SUBJECT_FILLER: &[&str] = &[
+    "api",
+    "sdk",
+    "cli",
+    "web",
+    "app",
+    "doc",
+    "docs",
+    "documentation",
+    "guide",
+    "manual",
+    "tutorial",
+    "quickstart",
+    "official",
+    "pricing",
+    "price",
+    "plan",
+    "plans",
+    "fee",
+    "fees",
+    "cost",
+    "how",
+    "the",
+    "for",
+    "and",
+    "with",
+    "what",
+    "from",
+    "pro",
+    "max",
+    "free",
+    "new",
+];
+
+/// Demotes Wikipedia articles that mention none of the Latin subject words of
+/// the query (generic topic hits, not the named product).
+fn generic_wikipedia_penalty(query: &str, url: &str, title: &str) -> f64 {
+    if !host_of(url).is_some_and(|host| host.ends_with(".wikipedia.org")) {
+        return 0.0;
+    }
+    let lower = query.to_lowercase();
+    if lower.contains("wikipedia") || ascii_words(&lower).any(|word| word == "wiki") {
+        return 0.0;
+    }
+    let intent = [
+        "料金",
+        "価格",
+        "手数料",
+        "プラン",
+        "pricing",
+        "price",
+        "公式",
+        "official",
+    ]
+    .iter()
+    .any(|word| lower.contains(word));
+    // Mixed-language queries without pricing intent often want the localized article.
+    if !intent && !lower.is_ascii() {
+        return 0.0;
+    }
+    let subjects: Vec<&str> = ascii_words(&lower)
+        .filter(|word| word.len() >= 3 && !GENERIC_SUBJECT_FILLER.contains(word))
+        .collect();
+    if subjects.is_empty() {
+        return 0.0;
+    }
+    let haystack = format!("{url} {title}").to_lowercase();
+    if subjects.iter().any(|word| haystack.contains(word)) {
+        0.0
+    } else {
+        -0.35
+    }
+}
+
 /// Penalty for a Wikipedia edition that does not match the query language.
 ///
 /// A Czech or Gan Wikipedia article is almost never the answer to an English,
@@ -860,15 +1380,23 @@ pub fn page_language(url: &str) -> Option<&'static str> {
 }
 
 /// Score adjustment for a page whose URL names its language: a page in the
-/// query's language is lifted a little, one in a third language pushed down.
-/// English pages are neutral (the usual fallback for documentation).
+/// query's language is lifted, one in a third language pushed down. English
+/// pages are neutral (the usual fallback for documentation). CJK queries get
+/// the stronger lift: their localized docs are the rare pages engines rank
+/// below the English original, and a smaller lift does not close that gap.
 pub(crate) fn page_language_adjustment(query: &str, url: &str) -> f64 {
     let Some(language) = page_language(url) else {
         return 0.0;
     };
     let wanted = query_language(query);
     if language == wanted {
-        if wanted == "en" { 0.0 } else { 0.3 }
+        if wanted == "en" {
+            0.0
+        } else if matches!(wanted, "ja" | "ko" | "zh") {
+            0.45
+        } else {
+            0.3
+        }
     } else if language == "en" {
         0.0
     } else {
@@ -876,23 +1404,26 @@ pub(crate) fn page_language_adjustment(query: &str, url: &str) -> f64 {
     }
 }
 
-/// Match a canonical host.
-///
-/// Most sites run separate services on subdomains (\`users.rust-lang.org\` is the
-/// forum, not the documentation), so only the bare host and its \`www.\` variant
-/// match. Wikipedia is the exception: it is partitioned by language and every
-/// edition is genuinely the same encyclopaedia.
+fn without_locale(host: &str) -> &str {
+    const LOCALES: &[&str] = &[
+        "en", "ja", "ko", "zh", "zh-cn", "zh-tw", "fr", "de", "es", "pt", "it", "ru", "pl", "nl",
+        "sv", "tr", "vi", "id", "uk", "cs",
+    ];
+    match host.split_once('.') {
+        Some((label, rest)) if LOCALES.contains(&label) => rest,
+        _ => host,
+    }
+}
+
+fn exact_site_matches(host: &str, domain: &str) -> bool {
+    host == domain
+        || host.strip_prefix("www.") == Some(domain)
+        || (domain == "wikipedia.org" && domain_matches(host, domain))
+}
+
 fn canonical_matches(host: &str, domain: &str) -> bool {
-    if host == domain || host == format!("www.{domain}") {
-        return true;
-    }
-    if host.strip_prefix("www.") == Some(domain) {
-        return true;
-    }
-    const WHOLE_SITE: &[&str] = &["wikipedia.org"];
-    WHOLE_SITE
-        .iter()
-        .any(|site| domain == *site && domain_matches(host, site))
+    // A preferred host may itself be localized, as with ja.react.dev.
+    exact_site_matches(host, domain) || without_locale(host) == without_locale(domain)
 }
 
 /// The canonical host the query asks for, when it names a known site.
@@ -930,21 +1461,64 @@ fn split_authority_words(lower: &str) -> Vec<&str> {
     words
 }
 
+/// Length of the longest name of `authority` the query mentions.
+fn name_match_length(lower: &str, words: &[&str], authority: &Authority) -> Option<usize> {
+    // Short ASCII names require a whole word; CJK names (>=2 chars) and longer names match substrings.
+    authority
+        .names
+        .iter()
+        .filter(|name| {
+            words.contains(name)
+                || (name.chars().count() >= 6 && lower.contains(*name))
+                || (!name.is_ascii() && name.chars().count() >= 2 && lower.contains(*name))
+        })
+        .map(|name| name.chars().count())
+        .max()
+}
+
+const PARENT_LANGUAGES: &[&str] = &[
+    "python",
+    "python3",
+    "rust",
+    "rustlang",
+    "javascript",
+    "node",
+    "nodejs",
+];
+
+fn is_parent_language(authority: &Authority) -> bool {
+    authority
+        .names
+        .iter()
+        .all(|name| PARENT_LANGUAGES.contains(name))
+}
+
+/// Canonical hosts of every matched authority when a parent-language entry
+/// won over a more specific library (`python pytest` names pytest.org).
+fn specific_library_hosts(lower: &str, winner: &Authority) -> Vec<&'static str> {
+    if !is_parent_language(winner) {
+        return Vec::new();
+    }
+    let words = split_authority_words(lower);
+    let others: Vec<&Authority> = AUTHORITIES
+        .iter()
+        .filter(|other| {
+            !std::ptr::eq(*other, winner)
+                && !is_parent_language(other)
+                && name_match_length(lower, &words, other).is_some()
+        })
+        .collect();
+    others
+        .iter()
+        .flat_map(|other| other.canonical.iter().copied())
+        .collect()
+}
+
 fn named_canonical(lower: &str) -> Option<(&'static Authority, &'static str)> {
     let words = split_authority_words(lower);
     let mut matched: Option<(&Authority, usize)> = None;
     for authority in AUTHORITIES {
-        // Short ASCII names require a whole word; CJK names (>=2 chars) and longer names match substrings.
-        let length = authority
-            .names
-            .iter()
-            .filter(|name| {
-                words.contains(name)
-                    || (name.chars().count() >= 6 && lower.contains(*name))
-                    || (!name.is_ascii() && name.chars().count() >= 2 && lower.contains(*name))
-            })
-            .map(|name| name.chars().count())
-            .max();
+        let length = name_match_length(lower, &words, authority);
         if let Some(length) = length
             && matched.is_none_or(|(_, best)| length > best)
         {
@@ -989,6 +1563,10 @@ fn canonical_host_score(lower: &str, domain: &str, pricing: bool) -> (usize, usi
 /// everything else sits in the middle. This is what separates "the official
 /// page" from "a tutorial that quotes it".
 pub(crate) fn authority(query: &str, url: &str) -> f64 {
+    authority_with(query, url, canonical_matches)
+}
+
+fn authority_with(query: &str, url: &str, matches: impl Fn(&str, &str) -> bool) -> f64 {
     let lower = query.to_lowercase();
     let host = match host_of(url) {
         Some(host) => host,
@@ -998,14 +1576,14 @@ pub(crate) fn authority(query: &str, url: &str) -> f64 {
     let Some((authority, preferred)) = named_canonical(&lower) else {
         return if is_mirror() { 0.2 } else { 0.5 };
     };
-    if canonical_matches(&host, preferred) {
+    if matches(&host, preferred) {
         return 1.0;
     }
     let pricing = is_pricing_query(&lower);
     if let Some(score) = authority
         .canonical
         .iter()
-        .filter(|domain| canonical_matches(&host, domain))
+        .filter(|domain| matches(&host, domain))
         .map(|domain| canonical_host_score(&lower, domain, pricing))
         .max()
     {
@@ -1015,7 +1593,34 @@ pub(crate) fn authority(query: &str, url: &str) -> f64 {
             0.85
         };
     }
+    if specific_library_hosts(&lower, authority)
+        .iter()
+        .any(|domain| matches(&host, domain))
+    {
+        return 1.0;
+    }
+    if host == "developer.mozilla.org" && non_web_topic(&lower) {
+        return 0.395;
+    }
     if is_mirror() { 0.0 } else { 0.4 }
+}
+
+fn non_web_topic(lower: &str) -> bool {
+    // Ambiguous queries such as "array map" can still target browser APIs.
+    let mut non_web = false;
+    for word in lower.split(|c: char| !c.is_ascii_alphanumeric()) {
+        match word {
+            "web" | "js" | "javascript" | "typescript" | "css" | "html" | "html5" | "dom"
+            | "http" | "https" | "svg" | "browser" | "mdn" | "mozilla" | "fetch" | "wasm"
+            | "webassembly" | "webgl" | "websocket" | "react" | "cors" => return false,
+            "rust" | "rustlang" | "python" | "python3" | "linux" | "kernel" | "docker"
+            | "kubernetes" | "postgresql" | "postgres" | "sqlite" | "numpy" | "git" | "tokio" => {
+                non_web = true
+            }
+            _ => {}
+        }
+    }
+    non_web && !lower.contains("ブラウザ") && !lower.contains("ウェブ")
 }
 
 /// Moves results beyond `max_per_host` per site behind the rest, dropping none.
@@ -1145,6 +1750,176 @@ mod tests {
     use super::super::ResultContainer;
     use crate::engine::EngineItem;
 
+    fn authority_total(query: &str, url: &str, title: &str, engines: &[&str]) -> f64 {
+        let result = SearchResult {
+            url: url.into(),
+            title: title.into(),
+            engine: engines[0].into(),
+            engines: engines.iter().map(|e| (*e).into()).collect(),
+            positions: vec![1],
+            ..SearchResult::default()
+        };
+        let options = RankingOptions {
+            authority: 1.0,
+            ..Default::default()
+        };
+        let (_, score, _) = score_candidate(
+            &result,
+            0.0,
+            &query_terms(query),
+            query,
+            &options,
+            &RankingSignals::new(query, None),
+            Utc::now(),
+        );
+        score.total()
+    }
+
+    #[test]
+    fn mdn_allow_list_demotes_cjk_queries_without_web_signal() {
+        let html = "https://developer.mozilla.org/ja/docs/Web/HTML/Element/html";
+        let net = "https://developer.mozilla.org/en-US/docs/Web/API/Network_Information_API";
+        assert_eq!(
+            mdn_off_topic_penalty("パスポート 申請 必要書類", html),
+            -0.8
+        );
+        assert_eq!(mdn_off_topic_penalty("気象庁 台風 情報", net), -0.8);
+        assert_eq!(mdn_off_topic_penalty("mdn javascript 配列", html), 0.0);
+        assert_eq!(mdn_off_topic_penalty("ブラウザ 拡張 作り方", html), 0.0);
+        assert_eq!(mdn_off_topic_penalty("fetch api", html), 0.0);
+    }
+
+    #[test]
+    fn generic_wikipedia_is_demoted_without_pricing_intent() {
+        let freebsd = "https://en.wikipedia.org/wiki/FreeBSD";
+        assert_eq!(
+            generic_wikipedia_penalty("flask quickstart documentation", freebsd, "FreeBSD"),
+            -0.35
+        );
+        assert_eq!(
+            generic_wikipedia_penalty("tcp ip wikipedia", freebsd, "FreeBSD"),
+            0.0
+        );
+        assert_eq!(
+            generic_wikipedia_penalty(
+                "flask quickstart",
+                "https://en.wikipedia.org/wiki/Flask_(web_framework)",
+                "Flask (web framework)"
+            ),
+            0.0
+        );
+    }
+
+    #[test]
+    fn specific_library_beats_parent_language_and_new_authorities() {
+        assert_eq!(
+            authority(
+                "python pytest documentation",
+                "https://docs.pytest.org/en/stable/"
+            ),
+            1.0
+        );
+        assert!(authority("python pytest documentation", "https://example.com/x") < 1.0);
+        for (query, url) in [
+            (
+                "terraform provider docs",
+                "https://developer.hashicorp.com/terraform/docs",
+            ),
+            ("tailwindcss flex", "https://tailwindcss.com/docs/flex"),
+            (
+                "cve-2024 nvd",
+                "https://nvd.nist.gov/vuln/detail/CVE-2024-0001",
+            ),
+            ("国税庁 確定申告", "https://www.nta.go.jp/taxes/"),
+            ("sqlalchemy session", "https://docs.sqlalchemy.org/en/20/"),
+            (
+                "prometheus alerting",
+                "https://prometheus.io/docs/alerting/",
+            ),
+        ] {
+            assert_eq!(authority(query, url), 1.0, "{query}");
+        }
+    }
+
+    #[test]
+    fn mdn_is_demoted_only_for_non_tech_queries() {
+        for (query, url) in [
+            (
+                "新潟市立図書館 営業時間",
+                "https://developer.mozilla.org/ja/docs/Learn/Django/Tutorial/Local_library_website",
+            ),
+            (
+                "東京 観光 公式",
+                "https://developer.mozilla.org/ja/docs/Web/MathML/Tutorials/Quadratic",
+            ),
+            (
+                "富山 路面電車 時刻表",
+                "https://developer.mozilla.org/ja/docs/Web/HTML/Element/time",
+            ),
+        ] {
+            assert_eq!(mdn_off_topic_penalty(query, url), -0.8, "{query}");
+            let other = "https://example.jp/page";
+            assert!(
+                authority_total(query, url, "t", &["mdn"])
+                    < authority_total(query, other, "t", &["bing"]),
+                "{query}"
+            );
+        }
+        let mdn = "https://developer.mozilla.org/en-US/docs/Web/API/Fetch_API";
+        for query in ["mdn javascript 配列", "mdn fetch api", "配列 観光"] {
+            assert_eq!(mdn_off_topic_penalty(query, mdn), 0.0, "{query}");
+        }
+        assert_eq!(
+            mdn_off_topic_penalty("東京 観光", "https://example.jp/"),
+            0.0
+        );
+    }
+
+    #[test]
+    fn official_site_beats_tag_archive() {
+        let query = "国税庁 確定申告 公式";
+        let tag = "https://jisin.jp/tag/国税庁/?hw=確定申告";
+        assert_eq!(tag_archive_penalty(query, tag), -0.25);
+        assert_eq!(tag_archive_penalty("tag 国税庁", tag), 0.0);
+        let official = authority_total(
+            query,
+            "https://www.nta.go.jp/ja",
+            "国税庁",
+            &["official site"],
+        );
+        let tabloid = authority_total(query, tag, "国税庁 確定申告", &["bing"]);
+        assert!(official > tabloid);
+        let gov = authority_total(query, "https://www.nta.go.jp/taxes/", "確定申告", &["bing"]);
+        assert!(gov > tabloid);
+    }
+
+    #[test]
+    fn generic_wikipedia_loses_to_named_product_on_pricing_queries() {
+        let query = "OpenAI API 料金 公式";
+        let wiki = "https://ja.wikipedia.org/wiki/アプリケーションプログラミングインタフェース";
+        assert_eq!(generic_wikipedia_penalty(query, wiki, "API"), -0.35);
+        assert!(
+            authority_total(
+                query,
+                "https://openai.com/api/pricing/",
+                "API Pricing",
+                &["bing"]
+            ) > authority_total(query, wiki, "API", &["wikipedia"])
+        );
+        let query = "Supabase 料金 プラン";
+        let kiro = "https://ja.wikipedia.org/wiki/Kiro";
+        assert_eq!(generic_wikipedia_penalty(query, kiro, "Kiro"), -0.35);
+        assert!(
+            authority_total(query, "https://supabase.com/pricing", "Pricing", &["bing"])
+                > authority_total(query, kiro, "Kiro", &["wikipedia"])
+        );
+        assert_eq!(
+            generic_wikipedia_penalty(query, "https://en.wikipedia.org/wiki/Supabase", "Supabase"),
+            0.0
+        );
+        assert_eq!(generic_wikipedia_penalty("Rust 入門", kiro, "Kiro"), 0.0);
+    }
+
     #[test]
     fn reciprocal_ranks_discount_late_votes_without_counting_sources_twice() {
         assert_eq!(normalized_rrf(&[]), 0.0);
@@ -1174,6 +1949,97 @@ mod tests {
         ] {
             assert_eq!(freshness(raw, now), 0.0);
         }
+    }
+
+    #[test]
+    fn introductory_queries_lift_matching_guides_only() {
+        let score = |query: &str, path: &str, title: &str| {
+            let result = SearchResult::new(format!("https://docs.example/{path}"), title);
+            let options = RankingOptions {
+                relevance: 1.0,
+                ..Default::default()
+            };
+            let (raw, score, _) = score_candidate(
+                &result,
+                1.0,
+                &query_terms(query),
+                query,
+                &options,
+                &RankingSignals::new(query, None),
+                Utc::now(),
+            );
+            assert_eq!(score.total(), 1.0 + score.relevance);
+            (raw, score.relevance)
+        };
+        for query in [
+            "How to use Rust",
+            "Rust intro",
+            "Rust introduction",
+            "Rust basics",
+            "getting started with Rust",
+            "Rust tutorial",
+            "Rustとは",
+            "Rust 入門",
+            "Rustの使い方",
+        ] {
+            let (raw, reference) = score(query, "api", "Rust");
+            assert_eq!(reference, raw);
+            for path in [
+                "guide",
+                "tutorial",
+                "concepts",
+                "intro",
+                "getting-started",
+                "book",
+            ] {
+                let (raw, guide) = score(query, path, "Rust");
+                assert!(guide > reference, "{query} / {path}");
+                assert_eq!(guide, raw * 1.02);
+            }
+        }
+        for title in ["Rust Guide", "Rustとは", "Rust 入門", "Rustの使い方"] {
+            let (raw, guide) = score("Rust basics", "index", title);
+            assert!(guide > raw);
+        }
+        for (query, path) in [
+            ("Rust API", "guide"),
+            ("Rust introspection", "book"),
+            ("Rust basics", "guidebook"),
+            ("Rust basics", "api?q=guide"),
+        ] {
+            let (raw, value) = score(query, path, "Rust");
+            assert_eq!(value, raw);
+        }
+        assert_eq!(score("Rust basics", "guide", "Unrelated"), (0.0, 0.0));
+    }
+
+    #[test]
+    fn mdn_adjustment_is_small_and_requires_a_non_web_topic() {
+        let mdn = "https://developer.mozilla.org/en-US/docs/Web/API";
+        let other = "https://developer.mozilla.org.example.org/api";
+        for query in ["Rust ownership", "Python 入門", "Linux kernel"] {
+            let difference = authority(query, other) - authority(query, mdn);
+            assert!(difference > 0.0 && difference < 0.01, "{query}");
+        }
+        for query in [
+            "array map",
+            "Rust Web",
+            "Rust JS",
+            "Python JavaScript",
+            "Rust CSS",
+            "Linux HTML",
+            "Python DOM",
+            "Rust HTTP/2",
+            "Rust SVG",
+            "Linux browser",
+            "Rust fetch API",
+            "Rust WebAssembly",
+            "Python ブラウザ",
+            "Rust MDN",
+        ] {
+            assert!(authority(query, mdn) >= authority(query, other), "{query}");
+        }
+        assert_eq!(authority("MDN fetch API", mdn), 1.0);
     }
 
     #[test]
@@ -1210,7 +2076,7 @@ mod tests {
         };
         let text = r#"latest "rust release""#;
         let understanding = QueryUnderstanding::analyze(text);
-        let signals = RankingSignals::new(Some(&understanding));
+        let signals = RankingSignals::new(text, Some(&understanding));
         let score = |title: &str, signals: &RankingSignals| {
             let mut hit = SearchResult::new("https://a.test", title);
             hit.published_date = Some("2026-05-01".into());
@@ -1558,6 +2424,22 @@ mod tests {
     }
 
     #[test]
+    fn localized_docs_share_authority_only_across_known_locales() {
+        assert_eq!(authority("react hooks", "https://ko.react.dev/learn"), 1.0);
+        assert_eq!(
+            authority("postgresql 公式", "https://www.postgresql.jp/"),
+            1.0
+        );
+        assert_eq!(
+            canonical_host_for_query("postgresql"),
+            Some("postgresql.org")
+        );
+        assert_eq!(authority("react hooks", "https://evil.react.dev/"), 0.4);
+        assert_eq!(authority("rust", "https://users.rust-lang.org/"), 0.4);
+        assert!(!canonical_matches("ko.ja.react.dev", "ja.react.dev"));
+    }
+
+    #[test]
     fn canonical_subsites_do_not_lend_authority_to_neighbours() {
         // docs.rust-lang.org is exact: the forum next door is not "the docs"
         assert_eq!(
@@ -1696,7 +2578,7 @@ mod tests {
                 consensus: weight,
                 text_match: weight,
             };
-            let (_, breakdown) = score_candidate(
+            let (_, breakdown, _) = score_candidate(
                 &result,
                 f64::INFINITY,
                 &query_terms("rust"),
@@ -1719,7 +2601,7 @@ mod tests {
     #[test]
     fn alias_credit_is_capped_per_concept_and_obeys_snippet_limit() {
         let query = QueryUnderstanding::analyze("ai");
-        let signals = RankingSignals::new(Some(&query));
+        let signals = RankingSignals::new("ai", Some(&query));
         let score = |title: &str, body: &str| {
             let title_lower = title.to_lowercase();
             let snippet_lower: String = body.chars().take(600).collect::<String>().to_lowercase();
@@ -1851,6 +2733,166 @@ mod tests {
         );
     }
 
+    fn page_score(query: &str, url: &str, title: &str) -> ScoreBreakdown {
+        score_candidate(
+            &SearchResult::new(url, title),
+            1.0,
+            &query_terms(query),
+            query,
+            &RankingOptions {
+                authority: 8.0,
+                relevance: 4.0,
+                ..Default::default()
+            },
+            &RankingSignals::new(query, Some(&QueryUnderstanding::analyze(query))),
+            Utc::now(),
+        )
+        .1
+    }
+
+    #[test]
+    fn named_github_repository_beats_project_tutorial() {
+        let query = "tokio-rs tokio GitHub";
+        let repo = "https://github.com/tokio-rs/tokio";
+        let root = page_score(query, repo, "tokio-rs/tokio");
+        let tutorial = page_score(
+            query,
+            "https://tokio.rs/tokio/tutorial/hello-tokio",
+            "Hello Tokio",
+        );
+        assert_eq!(root.authority, 4.0);
+        assert!(root.total() > tutorial.total());
+        for other in ["tokio-rs tokio", "tokio-rs tokio githubish"] {
+            assert!(page_score(other, repo, "Tokio").authority < 0.0);
+        }
+        for path in [
+            "tokio-rs/tokio/issues",
+            "topics/tokio",
+            "tokio-rs",
+            "other/tokio-course",
+        ] {
+            assert!(
+                page_score(query, &format!("https://github.com/{path}"), "Tokio").authority < 0.0
+            );
+        }
+    }
+
+    #[test]
+    fn wikipedia_lists_lose_authority_only_for_non_list_queries() {
+        let article = "https://en.wikipedia.org/wiki/Internet_protocol_suite";
+        let list = "https://en.wikipedia.org/wiki/List_of_TCP_and_UDP_port_numbers";
+        for query in [
+            "tcp ip wikipedia",
+            "tcp ip list wikipedia",
+            "一覧 wikipedia",
+            "목록 wikipedia",
+        ] {
+            let reference = page_score(query, article, "Internet protocol suite").authority;
+            for (url, title) in [(list, "Ports"), (article, "List of ports")] {
+                let score = page_score(query, url, title).authority;
+                if query == "tcp ip wikipedia" {
+                    assert!(score < reference);
+                } else {
+                    assert_eq!(score, reference);
+                }
+            }
+        }
+        assert_eq!(
+            page_score(
+                "tcp ip",
+                "https://example.org/wiki/List_of_TCP",
+                "List of TCP"
+            )
+            .authority,
+            0.0
+        );
+    }
+
+    #[test]
+    fn documentation_page_types_follow_explicit_intent() {
+        let score = |query: &str, path: &str| {
+            page_score(
+                query,
+                &format!("https://docs.python.org/3/{path}/index.html"),
+                "Python",
+            )
+            .authority
+        };
+        for (path, terms) in [
+            ("faq", &["faq", "frequently asked", "よくある質問"][..]),
+            (
+                "c-api",
+                &["c api", "c-api", "cpython", "extension", "c拡張"][..],
+            ),
+        ] {
+            let query = "python list methods documentation";
+            assert!(score(query, path) < score(query, "library"));
+            for term in terms {
+                let query = format!("python {term}");
+                assert_eq!(score(&query, path), score(&query, "library"));
+            }
+        }
+        for term in [
+            "tutorial",
+            "入門",
+            "チュートリアル",
+            "입문",
+            "튜토리얼",
+            "getting started",
+        ] {
+            let query = format!("python {term}");
+            assert!(score(&query, "tutorial") > score(&query, "library"));
+        }
+        assert_eq!(score("python", "tutorial"), score("python", "library"));
+    }
+
+    #[test]
+    fn resolver_results_keep_a_clean_positive_authority_lift() {
+        let options = RankingOptions {
+            authority: 8.0,
+            ..Default::default()
+        };
+        let authority_of = |engines: &[&str], query: &str, url: &str| {
+            let mut result = SearchResult::new(url, "page");
+            result.engines = engines.iter().map(|engine| (*engine).to_string()).collect();
+            score_candidate(
+                &result,
+                1.0,
+                &query_terms(query),
+                query,
+                &options,
+                &RankingSignals::default(),
+                Utc::now(),
+            )
+            .1
+            .authority
+        };
+        for (query, url) in [
+            ("tokio-rs/tokio github", "https://github.com/tokio-rs/tokio"),
+            ("docs.rs tokio", "https://docs.rs/tokio/latest/tokio/"),
+            ("rust crate anyhow", "https://docs.rs/anyhow/latest/anyhow/"),
+        ] {
+            assert!(
+                authority(query, url) < 0.5,
+                "{query}: the raw table penalizes {url}"
+            );
+            assert!(
+                authority_of(&["web"], query, url) < 0.0,
+                "{query}: an ordinary engine keeps the penalty"
+            );
+            assert_eq!(
+                authority_of(&["resolver"], query, url),
+                4.0,
+                "{query}: a resolver URL gets the full canonical lift"
+            );
+            assert_eq!(
+                authority_of(&["resolver", "web"], query, url),
+                4.0,
+                "{query}: a resolver vote alone floors the merged result"
+            );
+        }
+    }
+
     #[test]
     fn relevance_suppresses_zero_hits_and_mixed_script_boilerplate() {
         let ja_terms = query_terms("Cloudflare Workers 料金 プラン");
@@ -1880,7 +2922,28 @@ mod tests {
     }
 
     #[test]
+    fn prepared_text_preserves_unicode_boundaries() {
+        let url = "https://example.org/%C4%B0/%E9%89%84";
+        let title = "İstanbul ΣΟΣ";
+        let content = format!("{}İafter", "日".repeat(599));
+        let text = PreparedText::new(url, title, &content);
+        assert_eq!(
+            &text.heading[..text.url_len],
+            "https://example.org/i\u{307}/鉄"
+        );
+        assert_eq!(text.title(), title.to_lowercase());
+        assert_eq!(
+            text.body,
+            content.chars().take(600).collect::<String>().to_lowercase()
+        );
+    }
+
+    #[test]
     fn unmatched_mdn_filter_drops_noise_and_keeps_relevant_hits() {
+        let is_unmatched_mdn_result = |result: &SearchResult, terms: &[String]| {
+            let text = PreparedText::new(&result.url, &result.title, &result.content);
+            is_unmatched_mdn_result(result, &text, terms)
+        };
         let make = |engines: &[&str], url: &str, title: &str, content: &str| SearchResult {
             url: url.to_string(),
             title: title.to_string(),
@@ -2016,6 +3079,179 @@ mod tests {
         assert!(
             wikipedia_language_penalty("什么是向量检索", "https://en.wikipedia.org/wiki/Vector")
                 < 0.0
+        );
+    }
+
+    #[test]
+    fn glossary_stubs_sink_on_reference_queries_and_stay_neutral_for_definitions() {
+        let reference =
+            "https://developer.mozilla.org/ja/docs/Web/JavaScript/Reference/Global_Objects/Promise";
+        let glossary = "https://developer.mozilla.org/ja/docs/Glossary/Promise";
+        let options = RankingOptions {
+            authority: 8.0,
+            ..Default::default()
+        };
+        let authority_of = |query: &str, url: &str| {
+            let result = SearchResult::new(url, "page");
+            score_candidate(
+                &result,
+                1.0,
+                &query_terms(query),
+                query,
+                &options,
+                &RankingSignals::new(query, None),
+                Utc::now(),
+            )
+            .1
+            .authority
+        };
+        for query in [
+            "javascript promise 使い方",
+            "mdn javascript array",
+            "python typing 使い方",
+        ] {
+            assert!(
+                authority_of(query, glossary) < authority_of(query, reference),
+                "{query}"
+            );
+        }
+        // Definition-seeking queries keep the stub neutral.
+        for query in [
+            "what is a promise",
+            "promise とは",
+            "promise 用語",
+            "promise 정의",
+            "mdn glossary promise",
+        ] {
+            assert_eq!(
+                authority_of(query, glossary),
+                authority_of(query, reference),
+                "{query}"
+            );
+        }
+        assert_eq!(
+            glossary_stub_penalty("python typing 使い方", glossary),
+            -0.08
+        );
+        assert_eq!(
+            glossary_stub_penalty("python typing 使い方", reference),
+            0.0
+        );
+        assert_eq!(
+            glossary_stub_penalty(
+                "python typing 使い方",
+                "https://developer.mozilla.org/ja/docs/Glossary/Python"
+            ),
+            -0.08
+        );
+        assert_eq!(
+            glossary_stub_penalty(
+                "python glossary typing",
+                "https://example.org/glossary-museum"
+            ),
+            0.0
+        );
+        // The real reference still outranks the stub across hosts.
+        assert!(
+            authority_of(
+                "python typing 使い方",
+                "https://docs.python.org/ja/3/library/typing.html"
+            ) > authority_of(
+                "python typing 使い方",
+                "https://developer.mozilla.org/ja/docs/Glossary/Python"
+            )
+        );
+    }
+
+    #[test]
+    fn localized_docs_beat_their_english_twins_on_cjk_queries() {
+        let options = RankingOptions {
+            relevance: 4.0,
+            authority: 8.0,
+            ..Default::default()
+        };
+        let scored = |query: &str, url: &str, title: &str| {
+            let result = SearchResult::new(url, title);
+            score_candidate(
+                &result,
+                1.0,
+                &query_terms(query),
+                query,
+                &options,
+                &RankingSignals::new(query, None),
+                Utc::now(),
+            )
+            .1
+        };
+        // Identical twins: only the locale marker differs, so the language
+        // lift alone decides.
+        for (query, ja_url, en_url) in [
+            (
+                "react hooks 一覧 公式",
+                "https://ja.react.dev/reference/react/hooks",
+                "https://react.dev/reference/react/hooks",
+            ),
+            (
+                "fastapi チュートリアル 日本語",
+                "https://fastapi.tiangolo.com/ja/tutorial/",
+                "https://fastapi.tiangolo.com/learn/",
+            ),
+            (
+                "javascript promise 입문",
+                "https://developer.mozilla.org/ko/docs/Web/JavaScript/Reference/Global_Objects/Promise",
+                "https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Promise",
+            ),
+        ] {
+            let title = "FastAPI チュートリアル";
+            let ja = scored(query, ja_url, title);
+            let en = scored(query, en_url, title);
+            assert!(
+                ja.total() > en.total(),
+                "{query}: {} vs {}",
+                ja.total(),
+                en.total()
+            );
+        }
+        // An English query keeps the English page first.
+        let ja = scored(
+            "fastapi tutorial",
+            "https://fastapi.tiangolo.com/ja/tutorial/",
+            "FastAPI チュートリアル",
+        );
+        let en = scored(
+            "fastapi tutorial",
+            "https://fastapi.tiangolo.com/learn/",
+            "FastAPI チュートリアル",
+        );
+        assert!(en.total() > ja.total());
+        // The lift keeps half its value even when the page matches no term.
+        let zero_rel = scored(
+            "fastapi チュートリアル",
+            "https://fastapi.tiangolo.com/ja/unrelated",
+            "無関係",
+        );
+        assert_eq!(zero_rel.language, 4.0 * 0.45 * 0.5);
+        assert_eq!(
+            page_language_adjustment("react hooks 一覧", "https://ja.react.dev/learn"),
+            0.45
+        );
+        assert_eq!(
+            page_language_adjustment("fastapi チュートリアル", "https://fastapi.tiangolo.com/ja/"),
+            0.45
+        );
+        assert_eq!(
+            page_language_adjustment(
+                "react hooks 입문",
+                "https://developer.mozilla.org/ko/docs/Web"
+            ),
+            0.45
+        );
+        assert_eq!(
+            page_language_adjustment(
+                "react hooks 一覧",
+                "https://developer.mozilla.org/ja/docs/Web"
+            ),
+            0.45
         );
     }
 }

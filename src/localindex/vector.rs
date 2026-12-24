@@ -5,7 +5,7 @@
 //! (version 2), and the normalized vector, followed by the SHA-256 of
 //! everything before it.
 
-use std::cmp::Ordering;
+use std::cmp::{Ordering, Reverse};
 use std::collections::{BinaryHeap, HashMap, HashSet, hash_map::Entry};
 use std::fs::File;
 use std::io::{self, Read};
@@ -44,9 +44,9 @@ const MIN_CANDIDATES: usize = 50;
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct VectorStore {
     dimension: usize,
-    urls: Vec<String>,
+    urls: Vec<Arc<str>>,
     fingerprints: Vec<Option<u64>>,
-    positions: HashMap<String, usize>,
+    positions: HashMap<Arc<str>, usize>,
     values: Vec<f32>,
 }
 
@@ -203,7 +203,6 @@ impl VectorStore {
             return Err("checksum mismatch".to_string());
         }
         let mut rest = &content[HEADER_BYTES..];
-        let mut seen = HashSet::with_capacity(count);
         let mut urls = Vec::with_capacity(count);
         let mut fingerprints = Vec::with_capacity(count);
         let mut positions = HashMap::with_capacity(count);
@@ -215,19 +214,19 @@ impl VectorStore {
             }
             let url = std::str::from_utf8(take(&mut rest, length)?)
                 .map_err(|_| "URL is not UTF-8".to_string())?;
-            if !seen.insert(url) {
+            let url = Arc::<str>::from(url);
+            if positions.insert(Arc::clone(&url), urls.len()).is_some() {
                 return Err(format!("duplicate vector for {url}"));
             }
             let fingerprint = (version == VERSION_V2)
                 .then(|| take_u64(&mut rest))
                 .transpose()?;
-            positions.insert(url.to_string(), urls.len());
-            urls.push(url.to_string());
+            urls.push(url);
             fingerprints.push(fingerprint);
             let start = values.len();
             let (components, _) = take(&mut rest, 4 * dimension)?.as_chunks();
             values.extend(components.iter().copied().map(f32::from_le_bytes));
-            if !(0.99..=1.01).contains(&norm(&values[start..])) {
+            if !has_unit_norm(&values[start..]) {
                 return Err("vector must have unit L2 norm".to_string());
             }
         }
@@ -263,43 +262,81 @@ impl VectorStore {
     }
 
     pub fn urls(&self) -> impl Iterator<Item = &str> {
-        self.urls.iter().map(String::as_str)
+        self.urls.iter().map(AsRef::as_ref)
     }
 
     /// Returns the `top_k` most similar URLs with their cosine similarity.
     ///
     /// A query that is zero, not finite or of another dimension matches nothing.
     pub fn search(&self, query_vec: &[f32], top_k: usize) -> Vec<(String, f32)> {
-        if top_k == 0 {
-            return Vec::new();
+        // Only plain search can discard the tail. Hybrid search may skip stale hits.
+        if (1..=256).contains(&top_k) && top_k * 8 < self.len() {
+            if query_vec.len() != self.dimension {
+                return Vec::new();
+            }
+            let Some(query) = normalized(query_vec) else {
+                return Vec::new();
+            };
+            let mut best = BinaryHeap::with_capacity(top_k);
+            for (vector, url) in self.values.chunks_exact(self.dimension).zip(&self.urls) {
+                let score = dot(vector, &query);
+                if !score.is_finite() {
+                    continue;
+                }
+                let candidate = Reverse(Scored { score, url });
+                if best.len() < top_k {
+                    best.push(candidate);
+                } else if let Some(mut worst) = best.peek_mut()
+                    && candidate < *worst
+                {
+                    *worst = candidate;
+                }
+            }
+            return best
+                .into_sorted_vec()
+                .into_iter()
+                .map(|Reverse(hit)| (hit.url.to_string(), hit.score))
+                .collect();
         }
-        self.ranked(query_vec)
+        self.ranked(query_vec, top_k)
             .take(top_k)
             .map(|(url, score)| (url.to_string(), score))
             .collect()
     }
 
-    /// Every URL by falling similarity, ordered only as far as it is read.
-    fn ranked(&self, query_vec: &[f32]) -> impl Iterator<Item = (&str, f32)> {
-        let query =
-            normalized(query_vec).filter(|query| !self.is_empty() && query.len() == self.dimension);
-        let scored: Vec<Scored<'_>> = query
-            .iter()
-            .flat_map(|query| {
-                self.values
-                    .chunks_exact(self.dimension)
-                    .map(|vector| dot(vector, query))
-            })
-            .zip(&self.urls)
-            .map(|(score, url)| Scored { score, url })
-            .filter(|scored| scored.score.is_finite())
-            .collect();
-        let mut heap = BinaryHeap::from(scored);
-        std::iter::from_fn(move || heap.pop().map(|best| (best.url, best.score)))
+    /// Orders the best matches first and expands only if hybrid search skips stale hits.
+    fn ranked(&self, query_vec: &[f32], limit: usize) -> impl Iterator<Item = (&str, f32)> {
+        let mut scored = Vec::new();
+        if limit > 0
+            && !self.is_empty()
+            && query_vec.len() == self.dimension
+            && let Some(query) = normalized(query_vec)
+        {
+            scored.reserve(self.len());
+            for (vector, url) in self.values.chunks_exact(self.dimension).zip(&self.urls) {
+                let score = dot(vector, &query);
+                if score.is_finite() {
+                    scored.push(Scored { score, url });
+                }
+            }
+        }
+        let mut batch = limit;
+        let mut start = scored.len();
+        std::iter::from_fn(move || {
+            if scored.len() == start && start > 0 {
+                start = start.saturating_sub(batch);
+                if start > 0 {
+                    scored.select_nth_unstable(start);
+                }
+                scored[start..].sort_unstable();
+                batch = batch.saturating_mul(2);
+            }
+            scored.pop().map(|best| (best.url, best.score))
+        })
     }
 }
 
-/// A similarity ordered for a max-heap; equal scores go by URL.
+/// Higher similarity wins, with the lexicographically first URL breaking ties.
 struct Scored<'a> {
     score: f32,
     url: &'a str,
@@ -458,6 +495,26 @@ fn take_u64(rest: &mut &[u8]) -> Result<u64, String> {
     Ok(u64::from_le_bytes(bytes.try_into().expect("eight bytes")))
 }
 
+fn has_unit_norm(vector: &[f32]) -> bool {
+    // At MAX_DIMENSION each f32 lane sums at most 8192 squares (<0.05% relative
+    // error near one). Keep a wider margin and use the original f64 check near either bound.
+    (0.99..=1.01).contains(&norm2(vector)) || (0.99..=1.01).contains(&norm(vector))
+}
+
+fn norm2(vector: &[f32]) -> f32 {
+    // Linked AVX2+FMA kernels win first when built with `native-kernels`.
+    #[cfg(feature = "native-kernels")]
+    if crate::native_kernels::avx2_fma_available() {
+        return crate::native_kernels::asm_norm2_f32(vector);
+    }
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
+        // SAFETY: Both target features were detected above.
+        return unsafe { norm2_avx2_fma(vector) };
+    }
+    dot(vector, vector)
+}
+
 fn norm(vector: &[f32]) -> f64 {
     vector
         .iter()
@@ -479,9 +536,18 @@ fn normalized(vector: &[f32]) -> Option<Vec<f32>> {
 
 /// Dot product using runtime-dispatched SIMD with an 8-lane scalar fallback.
 fn dot(left: &[f32], right: &[f32]) -> f32 {
+    // Linked AVX2+FMA kernels win first when built with `native-kernels`.
+    #[cfg(feature = "native-kernels")]
+    if crate::native_kernels::avx2_fma_available() {
+        return crate::native_kernels::asm_dot_f32(left, right);
+    }
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     {
         if is_x86_feature_detected!("avx2") {
+            if is_x86_feature_detected!("fma") {
+                // SAFETY: Both target features were detected above.
+                return unsafe { dot_avx2_fma(left, right) };
+            }
             // SAFETY: runtime check confirms AVX2 support; slices are read only within min len.
             return unsafe { dot_avx2(left, right) };
         }
@@ -542,6 +608,62 @@ unsafe fn dot_avx2(left: &[f32], right: &[f32]) -> f32 {
             .sum();
         sums.iter().sum::<f32>() + tail
     }
+}
+
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[target_feature(enable = "avx2,fma")]
+#[inline]
+unsafe fn dot_avx2_fma(left: &[f32], right: &[f32]) -> f32 {
+    #[cfg(target_arch = "x86")]
+    use std::arch::x86::*;
+    #[cfg(target_arch = "x86_64")]
+    use std::arch::x86_64::*;
+
+    let len = left.len().min(right.len());
+    let (left, left_tail) = left[..len].as_chunks::<32>();
+    let (right, right_tail) = right[..len].as_chunks::<32>();
+    let mut sums = [_mm256_setzero_ps(); 4];
+    for (a, b) in left.iter().zip(right) {
+        // Independent accumulators hide FMA latency.
+        for (i, sum) in sums.iter_mut().enumerate() {
+            // SAFETY: Each 32-element block contains four complete 8-float loads.
+            unsafe {
+                let x = _mm256_loadu_ps(a.as_ptr().add(i * 8));
+                let y = _mm256_loadu_ps(b.as_ptr().add(i * 8));
+                *sum = _mm256_fmadd_ps(x, y, *sum);
+            }
+        }
+    }
+    let (left, left_tail) = left_tail.as_chunks::<8>();
+    let (right, right_tail) = right_tail.as_chunks::<8>();
+    for (a, b) in left.iter().zip(right) {
+        // SAFETY: Each chunk contains exactly eight floats.
+        unsafe {
+            let x = _mm256_loadu_ps(a.as_ptr());
+            let y = _mm256_loadu_ps(b.as_ptr());
+            sums[0] = _mm256_fmadd_ps(x, y, sums[0]);
+        }
+    }
+    let [a, b, c, d] = sums;
+    let lanes = _mm256_add_ps(_mm256_add_ps(a, b), _mm256_add_ps(c, d));
+    let halves = _mm_add_ps(
+        _mm256_castps256_ps128(lanes),
+        _mm256_extractf128_ps(lanes, 1),
+    );
+    let pairs = _mm_add_ps(halves, _mm_movehl_ps(halves, halves));
+    let mut sum = _mm_cvtss_f32(_mm_add_ss(pairs, _mm_shuffle_ps(pairs, pairs, 1)));
+    for (a, b) in left_tail.iter().zip(right_tail) {
+        sum += a * b;
+    }
+    sum
+}
+
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[target_feature(enable = "avx2,fma")]
+unsafe fn norm2_avx2_fma(values: &[f32]) -> f32 {
+    // Inlining lets each load feed both operands of the FMA.
+    // SAFETY: Both functions require the same target features.
+    unsafe { dot_avx2_fma(values, values) }
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -692,10 +814,7 @@ impl LocalIndex {
         }
         // Only usable vectors take a rank, or stale ones would crowd them out.
         let mut rank = 0;
-        for (url, similarity) in store.ranked(query_vec) {
-            if rank >= candidates {
-                break;
-            }
+        for (url, similarity) in store.ranked(query_vec, candidates) {
             let mut validated_document = None;
             match store.fingerprint(url) {
                 Some(Some(expected)) => {
@@ -733,6 +852,9 @@ impl LocalIndex {
             hits[position].score += contribution(alpha, rank);
             hits[position].semantic = Some(similarity);
             rank += 1;
+            if rank == candidates {
+                break;
+            }
         }
         hits.retain(|hit| hit.score > 0.0);
         hits.sort_by(|left, right| right.score.total_cmp(&left.score));
@@ -792,6 +914,106 @@ mod tests {
     }
 
     #[test]
+    fn ranked_matches_full_sort_including_ties_and_skipped_candidates() {
+        let scores = [0.5, f32::NAN, 0.5, -1.0, 0.0, f32::INFINITY, 1.0, 0.5, -0.5];
+        for n in 0..=scores.len() {
+            let store = VectorStore {
+                dimension: 1,
+                urls: (0..n).rev().map(|i| Arc::from(format!("url{i}"))).collect(),
+                values: scores[..n].to_vec(),
+                ..Default::default()
+            };
+            let mut expected: Vec<_> = store
+                .urls
+                .iter()
+                .zip(&store.values)
+                .filter(|(_, score)| score.is_finite())
+                .map(|(url, score)| (url.to_string(), *score))
+                .collect();
+            expected.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            for limit in [0, 1, 2, 3, n, n + 1, usize::MAX] {
+                assert_eq!(
+                    store.search(&[1.0], limit),
+                    expected[..limit.min(expected.len())]
+                );
+                if limit > 0 {
+                    assert!(
+                        store
+                            .ranked(&[1.0], limit)
+                            .eq(expected.iter().map(|(url, score)| (url.as_str(), *score)))
+                    );
+                }
+            }
+            assert!(store.search(&[f32::NAN], n).is_empty());
+        }
+    }
+
+    #[test]
+    fn bounded_search_matches_ranked_with_ties_and_nonfinite_scores() {
+        let n = 2051;
+        let store = VectorStore {
+            dimension: 1,
+            urls: (0..n).rev().map(|i| Arc::from(format!("url{i}"))).collect(),
+            values: [0.5, f32::NAN, -1.0, f32::INFINITY, 0.0, 0.5]
+                .into_iter()
+                .cycle()
+                .take(n)
+                .collect(),
+            ..Default::default()
+        };
+        for k in [1, 10, 200, 256, 257] {
+            let expected: Vec<_> = store
+                .ranked(&[1.0], k)
+                .take(k)
+                .map(|(url, score)| (url.to_owned(), score.to_bits()))
+                .collect();
+            let actual: Vec<_> = store
+                .search(&[1.0], k)
+                .into_iter()
+                .map(|(url, score)| (url, score.to_bits()))
+                .collect();
+            assert_eq!(actual, expected);
+        }
+        for query in [&[0.0][..], &[f32::NAN], &[1.0, 2.0]] {
+            assert!(store.search(query, 10).is_empty());
+        }
+    }
+
+    #[test]
+    fn ranked_breaks_ties_across_batches_for_wide_vectors() {
+        let query = vec![1.0; 768];
+        let vector = normalized(&query).unwrap();
+        let store = VectorStore {
+            dimension: query.len(),
+            urls: vec!["c".into(), "a".into(), "b".into()],
+            values: vector.repeat(3),
+            ..Default::default()
+        };
+        assert!(
+            store
+                .ranked(&query, 1)
+                .map(|(url, _)| url)
+                .eq(["a", "b", "c"])
+        );
+    }
+
+    #[test]
+    fn unit_norm_matches_f64_at_both_boundaries() {
+        for dimension in [1, 7, 8, 9, 31, 32, 33, 63, 768, MAX_DIMENSION] {
+            for bound in [0.99_f32, 1.01] {
+                let component = bound / (dimension as f32).sqrt();
+                for value in [component.next_down(), component, component.next_up()] {
+                    let vector = vec![value; dimension];
+                    assert_eq!(
+                        has_unit_norm(&vector),
+                        (0.99..=1.01).contains(&norm(&vector))
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn dot_products_cover_every_component() {
         for length in [1, 7, 8, 9, 19] {
             let ones = vec![1.0; length];
@@ -800,7 +1022,7 @@ mod tests {
     }
 
     #[test]
-    fn dot_simd_matches_scalar_across_lengths() {
+    fn dot_matches_scalar_for_exact_products() {
         for length in [0, 1, 7, 8, 9, 15, 16, 17, 127, 384, 768] {
             let a: Vec<f32> = (0..length)
                 .map(|i| ((i % 13) as f32 - 6.0) * 0.25)
@@ -815,6 +1037,41 @@ mod tests {
                 want.to_bits(),
                 "len={length}: {got} != {want}"
             );
+        }
+    }
+
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[test]
+    fn avx2_kernels_match_scalar_across_lengths() {
+        if !is_x86_feature_detected!("avx2") {
+            return;
+        }
+        let mut seed = 0x1234_5678_u32;
+        let mut sample = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed as f32 / u32::MAX as f32 * 2.0 - 1.0
+        };
+        for length in (0..=200).chain(std::iter::repeat_n(768, 64)) {
+            let a: Vec<_> = (0..length).map(|_| sample()).collect();
+            let b: Vec<_> = (0..length).map(|_| sample()).collect();
+            let expected = dot_scalar(&a, &b);
+            // SAFETY: AVX2 was detected above.
+            let exact = unsafe { dot_avx2(&a, &b) };
+            assert_eq!(exact.to_bits(), expected.to_bits(), "len={length}");
+            if is_x86_feature_detected!("fma") {
+                // SAFETY: Both AVX2 and FMA were detected above.
+                let (product, squared) = unsafe { (dot_avx2_fma(&a, &b), norm2_avx2_fma(&a)) };
+                assert_eq!(dot(&a, &b).to_bits(), product.to_bits());
+                assert_eq!(norm2(&a).to_bits(), squared.to_bits());
+                for (got, want) in [(product, expected), (squared, dot_scalar(&a, &a))] {
+                    assert!(
+                        (got - want).abs() <= 1e-4_f32.max(1e-5 * want.abs()),
+                        "len={length}: {got} != {want}"
+                    );
+                }
+            }
         }
     }
 

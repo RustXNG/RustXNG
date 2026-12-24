@@ -5,7 +5,7 @@ import json
 import tomllib
 import unittest
 
-from check_provider_policy import ROOT, identity, spacing_for, validate
+from check_provider_policy import ROOT, identity, profile_settings, spacing_for, validate
 
 
 class ProviderPolicyTests(unittest.TestCase):
@@ -16,6 +16,47 @@ class ProviderPolicyTests(unittest.TestCase):
 
     def test_shipped_standard_passes(self) -> None:
         self.assertEqual(validate(self.settings, self.policy, self.pending), [])
+
+    def test_full_rejects_an_unreviewed_profile_only_engine(self) -> None:
+        for inherit in (True, False):
+            with self.subTest(inherit=inherit):
+                overlay = {
+                    "use_default_settings": inherit,
+                    "engines": [{"name": "unreviewed", "engine": "unreviewed"}],
+                }
+                settings = profile_settings(self.settings, overlay)
+                errors = validate(settings, self.policy, self.pending, "full")
+                self.assertIn("unreviewed: Full provider needs", " ".join(errors))
+
+    def test_operator_key_review_applies_only_to_full(self) -> None:
+        settings = profile_settings(self.settings, {"engines": [{"name": "exaapi", "disabled": False}]})
+        review = self.policy["providers"]["exaapi"]
+        review.update(standard_allowed=False, full_allowed=True, status="reviewed_allowed_with_operator_key")
+        self.assertEqual(validate(settings, self.policy, self.pending, "full"), [])
+        for profile in ("standard", "clean"):
+            errors = validate(settings, self.policy, self.pending, profile)
+            self.assertIn("exaapi must be disabled", " ".join(errors))
+
+    def test_full_requires_a_matching_review_and_source(self) -> None:
+        settings = profile_settings(self.settings, {"engines": [{"name": "exaapi", "disabled": False}]})
+        review = self.policy["providers"]["exaapi"]
+        review.update(standard_allowed=False, full_allowed=True)
+        self.assertIn("affirmative review status", " ".join(validate(settings, self.policy, {}, "full")))
+        review["status"] = "reviewed_allowed_with_operator_key"
+        for field, value, message in (
+            ("source_sha256", "0" * 64, "adapter changed"),
+            ("terms_url", "pending", "valid terms_url"),
+            ("review_date", "9999-12-31", "non-future review_date"),
+        ):
+            with self.subTest(field=field):
+                policy = copy.deepcopy(self.policy)
+                policy["providers"]["exaapi"][field] = value
+                self.assertIn(message, " ".join(validate(settings, policy, {}, "full")))
+
+    def test_profile_cannot_replace_a_blocked_adapter_by_name(self) -> None:
+        overlay = {"engines": [{"name": "bing", "engine": "exaapi", "disabled": False}]}
+        settings = profile_settings(self.settings, overlay)
+        self.assertIn("bing must be disabled", " ".join(validate(settings, self.policy, {}, "full")))
 
     def test_blocked_module_cannot_be_enabled_under_another_name(self) -> None:
         self.settings["engines"].append({"name": "new bing alias", "engine": "bing"})
@@ -76,6 +117,25 @@ class ProviderPolicyTests(unittest.TestCase):
             else:
                 overrides["nominatim.openstreetmap.org"] = millis
             self.assertIn("nominatim.openstreetmap.org requires", " ".join(validate(settings, self.policy, self.pending)))
+
+    def test_duplicate_normalized_spacing_domain_is_rejected(self) -> None:
+        settings = copy.deepcopy(self.settings)
+        settings["outgoing"]["host_spacing_overrides"]["nominatim.openstreetmap.org "] = 0
+        self.assertIn("duplicate normalized domain", " ".join(validate(settings, self.policy, self.pending)))
+
+    def test_overlay_only_entry_requires_explicit_engine(self) -> None:
+        settings = profile_settings(self.settings, {"use_default_settings": False, "engines": [{"name": "wikipedia"}]})
+        self.assertIn("requires an explicit engine type", " ".join(validate(settings, self.policy, self.pending, "full")))
+
+    def test_operator_key_review_rejects_keyless_adapter(self) -> None:
+        settings = profile_settings(self.settings, {"engines": [{"name": "wikipedia", "disabled": False}]})
+        policy = copy.deepcopy(self.policy)
+        policy["providers"]["wikipedia"].update(
+            standard_allowed=False,
+            full_allowed=True,
+            status="reviewed_allowed_with_operator_key",
+        )
+        self.assertIn("startup key gate", " ".join(validate(settings, policy, self.pending, "full")))
 
     def test_longest_domain_override_wins(self) -> None:
         outgoing = {"host_spacing_ms": 0, "host_spacing_overrides": {"openstreetmap.org": 1100, "nominatim.openstreetmap.org": 0}}

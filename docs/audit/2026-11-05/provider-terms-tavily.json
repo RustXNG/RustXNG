@@ -15,7 +15,7 @@
       "conditions": [
         "規約本文の条項抽出が未完了（2026-11-05、headのみ取得）",
         "APIの動作は確認済み（Bearer認証・結果JSON）。規約の確認が済むまで有効化は提案しない",
-        "キーは ~/.dsh/search-keys.env の TAVILY_API_KEY"
+        "キーは環境変数 TAVILY_API_KEY"
       ]
     }
   }

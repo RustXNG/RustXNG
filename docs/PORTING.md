@@ -88,7 +88,6 @@
 | bing news | `bing_news.py` | 上流は内部 JSON（`/news/infinitescrollajax`）。本実装は RSS を使用し、`qft` の期間指定は上流と同じ |
 | wikipedia | `wikipedia.py` | MediaWiki API。上流の REST サマリ取得（インフォボックス）は未移植 |
 | wikidata | `wikidata.py` | `wbsearchentities` のみ |
-| openlibrary | `openlibrary.py` | `search.json` |
 | hackernews | `hackernews.py` | Algolia API。上流と同じ Algolia チューニング（`restrictSearchableAttributes` など）と HN のコメント URL を既定に使用。`link_to_item = false` で記事 URL に切り替え可能 |
 | github | `github.py` | `api.github.com`。`api_key` があれば Authorization を付与 |
 | stackexchange | `stackexchange.py` | `api_site` でサイトを選択（既定 stackoverflow） |

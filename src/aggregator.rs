@@ -1317,8 +1317,11 @@ impl Searcher {
         if mode == SearchMode::LocalFirst && (!engines.is_empty() || routed.is_some()) {
             response.fallback_used = response.fallback_used.map(|_| true);
         }
-        // The official-site lookup starts as soon as Wikipedia has answered,
-        // not after the slowest engine.
+        // Wikipedia articles can lack P856. Run the explicit lookup independently.
+        let mut entity_tasks = tokio::task::JoinSet::new();
+        if external_allowed && !request.site_retry_done {
+            self.start_official_entity_lookup(&request, &mut entity_tasks);
+        }
         let official_tasks = std::sync::Mutex::new(tokio::task::JoinSet::new());
         let start_official = |outcome: &EngineOutcome| {
             if let Ok(mut tasks) = official_tasks.lock() {
@@ -1374,7 +1377,7 @@ impl Searcher {
         for outcome in &outcomes {
             start_official(outcome);
         }
-        let mut official_tasks = official_tasks
+        let official_tasks = official_tasks
             .into_inner()
             .unwrap_or_else(|error| error.into_inner());
 
@@ -1473,27 +1476,16 @@ impl Searcher {
             response.error = Some(index_errors.join("; "));
         }
 
-        if !official_tasks.is_empty() {
-            // It started with Wikipedia's answer; give it a little more time,
-            // never past the search deadline.
-            let wait =
-                deadline
-                    .saturating_duration_since(Instant::now())
-                    .min(Duration::from_millis(
-                        self.settings.search.official_sites_wait_ms,
-                    ));
-            let found = tokio::time::timeout(wait, official_tasks.join_next()).await;
-            if let Ok(Some(Ok(found))) = found {
-                let items: Vec<EngineItem> = found.into_iter().map(EngineItem::Result).collect();
-                response.engines.push("official site".to_string());
-                container.extend(
-                    "official site",
-                    self.settings.search.official_sites_weight,
-                    items,
-                );
-            } else {
-                official_tasks.abort_all();
-            }
+        let wait = Duration::from_millis(self.settings.search.official_sites_wait_ms);
+        if let Some(items) =
+            collect_official_sites([entity_tasks, official_tasks], deadline, wait).await
+        {
+            response.engines.push("official site".to_string());
+            container.extend(
+                "official site",
+                self.settings.search.official_sites_weight,
+                items,
+            );
         }
 
         close(&mut container);
@@ -1592,6 +1584,20 @@ impl Searcher {
         response
     }
 
+    /// Skip clearly unrelated Wikipedia/Wikidata candidates when the query
+    /// names concrete ASCII subject words (e.g. "flask" must not look up
+    /// FreeBSD, and "openai" must not look up Google Cloud).
+    fn target_matches_ascii_subject(subject_tokens: &[String], title: &str, url: &str) -> bool {
+        if subject_tokens.is_empty() {
+            return true;
+        }
+        let title_lower = title.to_lowercase();
+        let url_lower = url.to_lowercase();
+        subject_tokens
+            .iter()
+            .any(|tok| title_lower.contains(tok) || url_lower.contains(tok))
+    }
+
     /// Start the official-site lookup for Wikipedia articles or Wikidata entities.
     fn start_official_lookup(
         &self,
@@ -1612,11 +1618,59 @@ impl Searcher {
         let Ok(items) = &outcome.items else {
             return;
         };
+        const SKIP_ASCII: &[&str] = &[
+            "and",
+            "api",
+            "app",
+            "cli",
+            "cost",
+            "doc",
+            "docs",
+            "documentation",
+            "fee",
+            "fees",
+            "for",
+            "free",
+            "from",
+            "guide",
+            "how",
+            "manual",
+            "max",
+            "new",
+            "official",
+            "plan",
+            "plans",
+            "price",
+            "pricing",
+            "pro",
+            "quickstart",
+            "sdk",
+            "site",
+            "the",
+            "tutorial",
+            "web",
+            "what",
+            "with",
+        ];
+        let subject = crate::official::official_search_term(&request.query.query_text());
+        let subject_tokens: Vec<String> = subject
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|w| w.len() >= 3)
+            .map(str::to_ascii_lowercase)
+            .filter(|w| !SKIP_ASCII.contains(&w.as_str()))
+            .collect();
         let is_wikidata = outcome.engine == "wikidata";
         let targets: Vec<crate::official::Target> = items
             .iter()
             .filter_map(|item| match item {
                 EngineItem::Result(result) if is_wikidata => {
+                    if !Self::target_matches_ascii_subject(
+                        &subject_tokens,
+                        &result.title,
+                        &result.url,
+                    ) {
+                        return None;
+                    }
                     crate::official::entity_id_of(&result.url).map(|id| {
                         crate::official::Target::Entity {
                             id,
@@ -1625,6 +1679,13 @@ impl Searcher {
                     })
                 }
                 EngineItem::Result(result) => {
+                    if !Self::target_matches_ascii_subject(
+                        &subject_tokens,
+                        &result.title,
+                        &result.url,
+                    ) {
+                        return None;
+                    }
                     crate::official::article_of(&result.url).map(crate::official::Target::Article)
                 }
                 _ => None,
@@ -1648,6 +1709,74 @@ impl Searcher {
                 &kinds,
                 OFFICIAL_SITE_BUDGET,
                 &locale,
+            )
+            .await
+        });
+    }
+
+    fn official_site_query(query_text: &str) -> bool {
+        crate::official::wants_official_lookup(query_text)
+    }
+
+    fn start_official_entity_lookup(
+        &self,
+        request: &SearchRequest,
+        tasks: &mut tokio::task::JoinSet<Vec<SearchResult>>,
+    ) {
+        let query_text = request.query.query_text();
+        if !self.settings.search.official_sites
+            || !request.is_general_search()
+            || !tasks.is_empty()
+            || !Self::official_site_query(&query_text)
+        {
+            return;
+        }
+        // wbsearchentities wants a single language code; "" defaults to "en".
+        let language = match request.language.split(['-', '_']).next() {
+            Some("" | "all") | None => String::new(),
+            Some(language) => language.to_string(),
+        };
+        let Some(url) = crate::official::official_entity_search_url(&query_text, &language) else {
+            return;
+        };
+        let network = Arc::clone(&self.network);
+        let cache = Arc::clone(&self.cache);
+        let reader = self.page_reader.clone();
+        let kinds = crate::official::kinds_for(&query_text);
+        let locale = request.language.clone();
+        tasks.spawn(async move {
+            // The entity search shares the official-site budget.
+            let started = Instant::now();
+            let search =
+                crate::engine::EngineRequest::get(url).header("Accept", "application/json");
+            let response = match network
+                .fetch(search, OFFICIAL_SITE_BUDGET, Some(&cache), None)
+                .await
+            {
+                Ok(response) if response.status == 200 => response,
+                Ok(response) => {
+                    tracing::debug!(status = response.status, "official entity search refused");
+                    return Vec::new();
+                }
+                Err(error) => {
+                    tracing::debug!(%error, "official entity search failed");
+                    return Vec::new();
+                }
+            };
+            let Ok(json) = response.json() else {
+                return Vec::new();
+            };
+            let targets: Vec<crate::official::Target> =
+                crate::official::parse_wbsearchentities(&json, crate::official::MAX_ARTICLES)
+                    .into_iter()
+                    .map(|(id, label)| crate::official::Target::Entity { id, label })
+                    .collect();
+            if targets.is_empty() {
+                return Vec::new();
+            }
+            let remaining = OFFICIAL_SITE_BUDGET.saturating_sub(started.elapsed());
+            crate::official::lookup_targets_cached(
+                &network, &cache, &reader, &targets, &kinds, remaining, &locale,
             )
             .await
         });
@@ -1799,10 +1928,19 @@ impl Searcher {
             let offline_query = query.clone();
             let pageno = request.pageno;
             let expires = deadline.min(Instant::now() + timeout);
+            let network = Arc::clone(&self.network);
+            let cache = Arc::clone(&self.cache);
             // Dropping the set aborts a search still queued for a thread.
             let mut task = tokio::task::JoinSet::new();
             task.spawn_blocking(move || {
-                (Instant::now() < expires).then(|| handle.search_offline(&offline_query, pageno))
+                (Instant::now() < expires).then(|| {
+                    handle.search_offline_with(
+                        &offline_query,
+                        pageno,
+                        &network,
+                        Some(cache.as_ref()),
+                    )
+                })
             });
             return match tokio::time::timeout_at(expires.into(), task.join_next()).await {
                 // Decoy detection is for remote pages, not for a local database.
@@ -2650,6 +2788,30 @@ fn failure_kind_from_error_type(error_type: &str) -> FailureKind {
         "resting" => FailureKind::Resting,
         _ => FailureKind::Other,
     }
+}
+
+/// Collects both lookup paths in a fixed order under one shared deadline.
+async fn collect_official_sites(
+    lookups: [tokio::task::JoinSet<Vec<SearchResult>>; 2],
+    deadline: Instant,
+    wait: Duration,
+) -> Option<Vec<EngineItem>> {
+    let now = Instant::now();
+    let expires = now + wait.min(deadline.saturating_duration_since(now));
+    let mut items = None;
+    for mut tasks in lookups {
+        if tasks.is_empty() {
+            continue;
+        }
+        if let Ok(Some(Ok(found))) =
+            tokio::time::timeout_at(expires.into(), tasks.join_next()).await
+        {
+            items
+                .get_or_insert_with(Vec::new)
+                .extend(found.into_iter().map(EngineItem::Result));
+        }
+    }
+    items
 }
 
 /// The answers that are ready by `deadline`; instant ones always are.
@@ -3826,6 +3988,167 @@ mod orchestration_tests {
         searcher.start_official_lookup(&general_req, &wd_outcome, &mut wd_tasks);
         assert_eq!(wd_tasks.len(), 1);
         drop(wd_tasks);
+    }
+
+    #[test]
+    fn official_entity_lookups_want_explicit_official_queries() {
+        assert!(Searcher::official_site_query("気象庁 公式"));
+        assert!(Searcher::official_site_query("npm official site"));
+        assert!(Searcher::official_site_query("Rust Official"));
+        // Plain queries keep their own words as the term.
+        assert!(!Searcher::official_site_query("気象庁 天気"));
+        assert!(!Searcher::official_site_query("rust site"));
+        // Nothing but the official words remains.
+        assert!(!Searcher::official_site_query("公式"));
+        assert!(!Searcher::official_site_query("official site"));
+    }
+
+    #[test]
+    fn official_lookup_skips_unrelated_ascii_subjects() {
+        let flask = vec!["flask".to_string()];
+        assert!(!Searcher::target_matches_ascii_subject(
+            &flask,
+            "FreeBSD",
+            "https://en.wikipedia.org/wiki/FreeBSD"
+        ));
+        assert!(Searcher::target_matches_ascii_subject(
+            &flask,
+            "Flask (web framework)",
+            "https://en.wikipedia.org/wiki/Flask_(web_framework)"
+        ));
+        let openai = vec!["openai".to_string()];
+        assert!(!Searcher::target_matches_ascii_subject(
+            &openai,
+            "Google Cloud",
+            "https://en.wikipedia.org/wiki/Google_Cloud_Platform"
+        ));
+        assert!(Searcher::target_matches_ascii_subject(
+            &openai,
+            "OpenAI",
+            "https://en.wikipedia.org/wiki/OpenAI"
+        ));
+        assert!(Searcher::target_matches_ascii_subject(
+            &[],
+            "国税庁",
+            "https://ja.wikipedia.org/wiki/%E5%9B%BD%E7%A8%8E%E5%BA%81"
+        ));
+    }
+
+    #[test]
+    fn official_entity_lookup_requires_intent_and_a_subject() {
+        for query in [
+            "OpenAI API 料金",
+            "Claude API 料金",
+            "Supabase 料金 プラン",
+            "金沢 兼六園 入園料",
+            "兼六園の営業時間",
+            "JR 時刻表",
+            "JR 運賃",
+            "国税庁 確定申告",
+            "Stripe 手数料",
+            "Acme 価格",
+            "Acme pricing",
+            "Acme Price",
+            "Acme fees",
+        ] {
+            assert!(Searcher::official_site_query(query), "{query}");
+        }
+        for query in [
+            "rust async",
+            "python list methods documentation",
+            "attention is all you need arxiv",
+            "pricing api",
+            "Rust API docs",
+        ] {
+            assert!(!Searcher::official_site_query(query), "{query}");
+        }
+    }
+
+    #[tokio::test]
+    async fn official_entity_lookup_starts_once_for_explicit_general_queries() {
+        let searcher = searcher(vec![]);
+        let mut tasks = tokio::task::JoinSet::new();
+        let plain = SearchRequest::new(query("気象庁 天気", &searcher.registry));
+        searcher.start_official_entity_lookup(&plain, &mut tasks);
+        assert!(tasks.is_empty());
+
+        let mut named = SearchRequest::new(query("気象庁 公式サイト", &searcher.registry));
+        named.engines = vec!["wikipedia".to_string()];
+        searcher.start_official_entity_lookup(&named, &mut tasks);
+        assert!(tasks.is_empty());
+
+        let official = SearchRequest::new(query("気象庁の公式サイト", &searcher.registry));
+        searcher.start_official_entity_lookup(&official, &mut tasks);
+        assert_eq!(tasks.len(), 1);
+        searcher.start_official_entity_lookup(&official, &mut tasks);
+        assert_eq!(tasks.len(), 1);
+        drop(tasks);
+    }
+
+    #[tokio::test]
+    async fn official_lookups_keep_ready_results_when_the_other_path_stalls() {
+        for entity_ready in [true, false] {
+            let mut ready = tokio::task::JoinSet::new();
+            ready.spawn(async { vec![SearchResult::new("https://example.org/", "Example")] });
+            let mut stalled = tokio::task::JoinSet::new();
+            stalled.spawn(std::future::pending());
+            tokio::task::yield_now().await;
+            let lookups = if entity_ready {
+                [ready, stalled]
+            } else {
+                [stalled, ready]
+            };
+            let items = collect_official_sites(lookups, Instant::now(), Duration::ZERO)
+                .await
+                .unwrap();
+            assert_eq!(items.len(), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn official_lookups_merge_overlapping_results_once() {
+        let lookups = ["entity", "article"].map(|source| {
+            let mut tasks = tokio::task::JoinSet::new();
+            tasks.spawn(async move {
+                vec![
+                    SearchResult::new("https://example.org/", "Example"),
+                    SearchResult::new(format!("https://example.org/{source}"), source),
+                ]
+            });
+            tasks
+        });
+        let wait = Duration::from_secs(1);
+        let items = collect_official_sites(lookups, Instant::now() + wait, wait)
+            .await
+            .unwrap();
+        let mut container = ResultContainer::new();
+        container.extend("official site", 1.0, items);
+        assert_eq!(container.main_results().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn resolved_identifiers_rank_first_in_general_search() {
+        let settings = Settings::defaults();
+        let resolver =
+            crate::engines::resolver::Resolver::from_config(settings.engine("resolver").unwrap())
+                .unwrap();
+        let web = FakeEngine::build("web", &["general"], 3, false);
+        let searcher = searcher(vec![web, resolver]);
+        for (text, expected) in [
+            ("rfc 9110", "https://www.rfc-editor.org/rfc/rfc9110"),
+            ("pep 8", "https://peps.python.org/pep-0008/"),
+            ("10.1038/nature12345", "https://doi.org/10.1038/nature12345"),
+            ("tokio-rs/tokio github", "https://github.com/tokio-rs/tokio"),
+        ] {
+            let request = SearchRequest::new(query(text, &searcher.registry));
+            let response = searcher.search(request).await;
+            assert!(
+                response.results.iter().any(|hit| hit.engine == "web"),
+                "{text}"
+            );
+            assert_eq!(response.results[0].engine, "resolver", "{text}");
+            assert_eq!(response.results[0].url, expected, "{text}");
+        }
     }
 
     #[test]

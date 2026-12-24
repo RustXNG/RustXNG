@@ -16,7 +16,6 @@
 //! | `mojeek`              | `mojeek.py`                  |
 //! | `mwmbl`               | `mwmbl.py`                   |
 //! | `npm`                 | `npm.py`                     |
-//! | `openlibrary`         | `openlibrary.py`             |
 //! | `openstreetmap`       | `openstreetmap.py`           |
 //! | `photon`              | `photon.py`                  |
 //! | `pypi`                | `pypi.py`                    |
@@ -53,6 +52,7 @@ pub mod crates;
 pub mod crossref;
 pub mod currency_convert;
 pub mod dailymotion;
+pub mod dblp;
 pub mod deepl;
 pub mod deepseek;
 pub mod deezer;
@@ -101,6 +101,7 @@ pub mod kickass;
 pub mod lemmy;
 pub mod lib_rs;
 pub mod libretranslate;
+pub mod linkup;
 pub mod marginalia;
 #[cfg(feature = "db-engines")]
 pub mod mariadb_server;
@@ -129,6 +130,7 @@ pub mod opensemantic;
 pub mod openstreetmap;
 pub mod openverse;
 pub mod peertube;
+pub mod perplexity;
 pub mod pexels;
 pub mod photon;
 pub mod pinterest;
@@ -147,6 +149,7 @@ pub mod r1337x;
 pub mod r360search_videos;
 pub mod recoll;
 pub mod repology;
+pub mod resolver;
 pub mod rottentomatoes;
 pub mod rumble;
 pub mod semantic_scholar;
@@ -193,8 +196,70 @@ pub mod yandex_api;
 use crate::engine::EngineHandle;
 use crate::settings::EngineConfig;
 
+fn search_bearer(
+    config: &EngineConfig,
+    variable: &str,
+) -> Result<reqwest::header::HeaderValue, String> {
+    let key = [config.api_key.as_deref(), config.opt_str("api_key")]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .find(|key| !key.is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            std::env::var(variable)
+                .ok()
+                .map(|key| key.trim().to_owned())
+                .filter(|key| !key.is_empty())
+        })
+        .ok_or_else(|| format!("{} requires api_key or {variable}", config.engine))?;
+    let mut header = reqwest::header::HeaderValue::from_str(&format!("Bearer {key}"))
+        .map_err(|_| format!("invalid {} API key header", config.engine))?;
+    header.set_sensitive(true);
+    Ok(header)
+}
+
+fn required_api_key(config: &EngineConfig) -> Result<&str, String> {
+    let key = config
+        .api_key
+        .as_deref()
+        .or_else(|| match config.engine.as_str() {
+            "deepl" | "freesound" | "giphy" => config.opt_str("api_key"),
+            _ => None,
+        });
+    key.map(str::trim)
+        .filter(|key| !key.is_empty())
+        .ok_or_else(|| format!("{} requires an api_key", config.engine))
+}
+
+fn required_key_header(config: &EngineConfig) -> Result<reqwest::header::HeaderValue, String> {
+    let key = required_api_key(config)?;
+    let mut header = reqwest::header::HeaderValue::from_str(key)
+        .map_err(|_| format!("invalid {} API key header", config.engine))?;
+    header.set_sensitive(true);
+    Ok(header)
+}
+
 /// Build the engine implementation selected by `config.engine`.
 pub fn build(config: &EngineConfig) -> Result<EngineHandle, String> {
+    // These adapters would otherwise defer missing keys until a search.
+    if matches!(
+        config.engine.as_str(),
+        "chatnoir"
+            | "core"
+            | "deepl"
+            | "flickr"
+            | "freesound"
+            | "giphy"
+            | "pexels"
+            | "pixabay"
+            | "springer"
+            | "unsplash"
+            | "wolframalpha_api"
+            | "yandex_api"
+    ) {
+        required_api_key(config)?;
+    }
     let handle: EngineHandle = match config.engine.as_str() {
         "arxiv" => arxiv::Arxiv::from_config(config)?,
         "bing" => bing::Bing::from_config(config)?,
@@ -203,6 +268,7 @@ pub fn build(config: &EngineConfig) -> Result<EngineHandle, String> {
         "crates" => crates::Crates::from_config(config)?,
         "crossref" => crossref::Crossref::from_config(config)?,
         "dailymotion" => dailymotion::Dailymotion::from_config(config)?,
+        "dblp" => dblp::Dblp::from_config(config)?,
         "deezer" => deezer::Deezer::from_config(config)?,
         "doc_catalog" => doc_catalog::DocCatalog::from_config(config)?,
         "docker_hub" => docker_hub::DockerHub::from_config(config)?,
@@ -216,6 +282,7 @@ pub fn build(config: &EngineConfig) -> Result<EngineHandle, String> {
         "openverse" => openverse::Openverse::from_config(config)?,
         "photon" => photon::Photon::from_config(config)?,
         "pypi" => pypi::PyPi::from_config(config)?,
+        "resolver" => resolver::Resolver::from_config(config)?,
         "semantic_scholar" => semantic_scholar::SemanticScholar::from_config(config)?,
         "stackexchange" => stackexchange::StackExchange::from_config(config)?,
         "wikicommons" => wikicommons::Wikicommons::from_config(config)?,
@@ -341,6 +408,8 @@ pub fn build(config: &EngineConfig) -> Result<EngineHandle, String> {
         "deepl" => deepl::Deepl::from_config(config)?,
         "spotify" => spotify::Spotify::from_config(config)?,
         "exaapi" => exaapi::ExaApi::from_config(config)?,
+        "perplexity" => perplexity::Perplexity::from_config(config)?,
+        "linkup" => linkup::Linkup::from_config(config)?,
         "deepseek" => deepseek::DeepSeek::from_config(config)?,
         "freesound" => freesound::Freesound::from_config(config)?,
         "kagi" => kagi::Kagi::from_config(config)?,
@@ -389,6 +458,139 @@ mod tests {
                 panic!("engine {:?} could not be built: {error}", config.name)
             });
         }
+    }
+
+    #[test]
+    fn search_api_key_precedence() {
+        const KEYS: [&str; 2] = ["PERPLEXITY_API_KEY", "LINKUP_API_KEY"];
+        if KEYS
+            .iter()
+            .any(|key| std::env::var(key).as_deref() != Ok(" ENV "))
+        {
+            let mut test = std::process::Command::new(std::env::current_exe().unwrap());
+            for key in KEYS {
+                test.env(key, " ENV ");
+            }
+            assert!(
+                test.arg("search_api_key_precedence")
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+            return;
+        }
+        let query =
+            crate::query::Query::parse("rust", &crate::engine::EngineRegistry::default(), &[]);
+        for module in ["perplexity", "linkup"] {
+            let mut config = EngineConfig::new(module, module, "test", &["general"]);
+            config.api_key = Some(" ".into());
+            let check = |config: &EngineConfig, expected: &str| {
+                let request = build(config).unwrap().build_request(&query, 1).unwrap();
+                assert_eq!(request.headers["authorization"], expected);
+                assert!(request.headers["authorization"].is_sensitive());
+            };
+            check(&config, "Bearer ENV");
+            config.extra.insert("api_key".into(), " EXTRA ".into());
+            check(&config, "Bearer EXTRA");
+            config.api_key = Some(" PRIMARY ".into());
+            check(&config, "Bearer PRIMARY");
+        }
+    }
+
+    #[test]
+    fn key_gated_engines_reject_missing_keys_at_startup() {
+        // Isolate environment fallbacks without mutating other tests' process.
+        let keys = [
+            "EXA_API_KEY",
+            "CONTEXT_DEV_API_KEY",
+            "TINYFISH_API_KEY",
+            "PERPLEXITY_API_KEY",
+            "LINKUP_API_KEY",
+            "DEEPSEEK_API_KEY",
+        ];
+        if keys.iter().any(|key| std::env::var_os(key).is_some()) {
+            let mut test = std::process::Command::new(std::env::current_exe().unwrap());
+            for key in keys {
+                test.env_remove(key);
+            }
+            assert!(
+                test.arg("key_gated_engines_reject_missing_keys_at_startup")
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+            return;
+        }
+
+        for module in [
+            "exaapi",
+            "context_dev",
+            "tinysearch",
+            "perplexity",
+            "linkup",
+            "deepseek",
+            "braveapi",
+            "marginalia",
+            "astrophysics_data_system",
+            "jina",
+            "kagi",
+            "chatnoir",
+            "core",
+            "deepl",
+            "flickr",
+            "freesound",
+            "giphy",
+            "pexels",
+            "pixabay",
+            "springer",
+            "unsplash",
+            "wolframalpha_api",
+            "yandex_api",
+        ] {
+            let mut config = EngineConfig::new(module, module, "test", &["general"]);
+            if module == "yandex_api" {
+                config.extra.insert("folder_id".into(), "test".into());
+            }
+            let error = build(&config)
+                .err()
+                .unwrap_or_else(|| panic!("{module} accepted a missing key"));
+            assert!(error.contains("key"), "{module}: {error}");
+            config.api_key = Some("test-key".into());
+            build(&config).unwrap_or_else(|error| panic!("{module}: {error}"));
+        }
+    }
+
+    #[test]
+    fn key_headers_reject_blank_or_invalid_values_at_startup() {
+        for module in ["braveapi", "marginalia"] {
+            let mut config = EngineConfig::new(module, module, "test", &["general"]);
+            for key in ["", "  ", "invalid\nkey"] {
+                config.api_key = Some(key.into());
+                assert!(build(&config).is_err(), "{module} accepted an invalid key");
+            }
+        }
+    }
+
+    #[test]
+    fn openalex_defaults_to_keyless_works_search() {
+        let settings = Settings::defaults();
+        let config = settings
+            .engines
+            .iter()
+            .find(|engine| engine.name == "openalex")
+            .unwrap();
+        assert_eq!(
+            config.disabled,
+            Some(true),
+            "openalex stays disabled by default until quota/key policy is configured"
+        );
+        let query =
+            crate::query::Query::parse("rust", &crate::engine::EngineRegistry::default(), &[]);
+        let request = build(config).unwrap().build_request(&query, 1).unwrap();
+        assert!(request.url.starts_with("https://api.openalex.org/works?"));
+        assert!(request.url.contains("search=rust"));
+        assert!(!request.url.contains("api_key="));
+        assert!(!request.url.contains("mailto="));
     }
 
     #[test]

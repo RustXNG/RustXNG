@@ -1,12 +1,11 @@
 //! HTTP layer, ported from `searx/network/`.
 //!
-//! Responsibilities kept from upstream: rotating user agents, per request
-//! timeout, proxies, a redirect limit, retries on transport errors and a
-//! response cache.
+//! Responsibilities kept from upstream: an honest, fixed user agent, per
+//! request timeout, proxies, a redirect limit, retries on transport errors
+//! and a response cache.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use hyper_util::client::proxy::matcher::Matcher;
@@ -18,16 +17,6 @@ use tracing::debug;
 use crate::cache::{Cache, CachedResponse};
 use crate::engine::{EngineRequest, EngineResponse, FailureKind, Method};
 use crate::settings::Settings;
-
-const USER_AGENT_OS: &[&str] = &[
-    "Windows NT 10.0; Win64; x64",
-    "X11; Linux x86_64",
-    "Macintosh; Intel Mac OS X 10.15",
-    "X11; Ubuntu; Linux x86_64",
-];
-const USER_AGENT_VERSIONS: &[&str] = &["157.0", "156.0", "155.0", "154.0"];
-const USER_AGENT_TEMPLATE: &str =
-    "Mozilla/5.0 ({os}; rv:{version}) Gecko/20100101 Firefox/{version}";
 
 #[derive(Debug)]
 pub(crate) enum CappedReadError {
@@ -108,11 +97,9 @@ pub struct Network {
     proxied: std::sync::Mutex<std::collections::HashMap<ProxyKey, reqwest::Client>>,
     /// Settings kept so a proxied client can be rebuilt on demand.
     outgoing: crate::settings::Outgoing,
-    user_agents: Vec<String>,
     suffix: String,
     retries: u32,
-    counter: AtomicUsize,
-    /// Fixed, honest User-Agent used instead of the rotating pool.
+    /// Fixed, honest User-Agent used when `identified_ua` is enabled.
     identified: Option<String>,
     /// The honest User-Agent sent to hosts that publish an API policy, even
     /// when the instance as a whole does not identify itself.
@@ -503,10 +490,8 @@ impl Network {
             media_proxy_blocked,
             proxied: std::sync::Mutex::new(std::collections::HashMap::new()),
             outgoing: outgoing.clone(),
-            user_agents: build_user_agents(),
             suffix: outgoing.useragent_suffix.clone(),
             retries: outgoing.retries,
-            counter: AtomicUsize::new(0),
             api_agent: identified_user_agent(&outgoing.contact),
             identified: outgoing
                 .identified_ua
@@ -650,16 +635,14 @@ impl Network {
         Ok(client)
     }
 
-    /// A different user agent on every call, like upstream's rotation.
+    /// The User-Agent of every engine request. No browser look-alike is ever
+    /// sent: an identifying instance uses `rustxng/<version> (+repo; contact)`,
+    /// otherwise the product-only `rustxng/<version>`.
     pub fn user_agent(&self) -> String {
         if let Some(identified) = &self.identified {
             return identified.clone();
         }
-        if self.user_agents.is_empty() {
-            return default_user_agent();
-        }
-        let index = self.counter.fetch_add(1, Ordering::Relaxed) % self.user_agents.len();
-        format!("{} {}", self.user_agents[index], self.suffix)
+        format!("{} {}", default_user_agent(), self.suffix)
             .trim()
             .to_string()
     }
@@ -965,8 +948,7 @@ impl Network {
         };
         self.wait_for_host_slot(&request.url, timeout).await?;
         let mut headers = self.default_headers();
-        // Hosts that publish an API policy ask clients to name themselves, so
-        // they never see the browser-like rotation.
+        // Documented APIs get the full identity even in product-only mode.
         if is_documented_api_host(&request.url) {
             if let Ok(value) = HeaderValue::from_str(&self.api_agent) {
                 headers.insert(reqwest::header::USER_AGENT, value);
@@ -1151,6 +1133,12 @@ const DOCUMENTED_API_SUFFIXES: &[&str] = &[
     "wiktionary.org",
     "api.github.com",
     "api.context.dev",
+    "api.dblp.org",
+    "api.perplexity.ai",
+    "api.linkup.so",
+    "api.deepseek.com",
+    "api.exa.ai",
+    "api.search.brave.com",
     "api.search.tinyfish.ai",
     "crates.io",
     "pypi.org",
@@ -1203,27 +1191,10 @@ pub fn identified_user_agent(contact: &str) -> String {
     }
 }
 
-/// The default user agent, mirroring upstream's `searxng_useragent`.
+/// The honest product-only User-Agent used when `identified_ua` is disabled:
+/// it still names RustXNG and never imitates a browser.
 pub fn default_user_agent() -> String {
-    build_user_agents()
-        .into_iter()
-        .next()
-        .unwrap_or_else(|| "rustxng".to_string())
-}
-
-/// Build the user agent pool like upstream's `data/useragents.json`.
-fn build_user_agents() -> Vec<String> {
-    let mut agents = Vec::new();
-    for os in USER_AGENT_OS {
-        for version in USER_AGENT_VERSIONS {
-            agents.push(
-                USER_AGENT_TEMPLATE
-                    .replace("{os}", os)
-                    .replace("{version}", version),
-            );
-        }
-    }
-    agents
+    format!("rustxng/{}", env!("CARGO_PKG_VERSION"))
 }
 
 #[cfg(test)]
@@ -1232,6 +1203,7 @@ mod tests {
     use axum::body::Bytes;
     use futures::StreamExt;
     use http_body_util::{BodyStream, Full, StreamBody};
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn split_response() -> reqwest::Response {
         let first = BodyStream::new(Full::new(Bytes::from_static(b"abc")));
@@ -2149,12 +2121,24 @@ mod tests {
     }
 
     #[test]
-    fn user_agents_are_diverse_and_plausible() {
+    fn the_default_user_agent_is_honest_and_never_imitates_a_browser() {
         let network = network_with(|_| {});
         let first = network.user_agent();
-        let second = network.user_agent();
-        assert!(first.starts_with("Mozilla/5.0"));
-        assert_ne!(first, second);
+        assert_eq!(first, network.user_agent());
+        assert!(first.starts_with("rustxng/"), "{first}");
+        assert!(!first.contains("Mozilla"), "{first}");
+    }
+
+    #[test]
+    fn a_non_identified_instance_still_names_itself_honestly() {
+        let network = network_with(|outgoing| {
+            outgoing.identified_ua = false;
+            outgoing.useragent_suffix = "(extra)".into();
+        });
+        let agent = network.user_agent();
+        assert!(agent.starts_with("rustxng/"), "{agent}");
+        assert!(agent.ends_with("(extra)"), "{agent}");
+        assert!(!agent.contains("Mozilla"), "{agent}");
     }
 
     #[tokio::test]
@@ -2402,6 +2386,15 @@ mod tests {
             "https://api2.marginalia-search.com/search"
         ));
         assert!(is_documented_api_host("https://qiita.com/api/v2/items"));
+        assert!(is_documented_api_host("https://photon.komoot.io/api/"));
+        assert!(is_documented_api_host("https://api.perplexity.ai/search"));
+        assert!(is_documented_api_host("https://api.linkup.so/v1/search"));
+        assert!(is_documented_api_host("https://api.deepseek.com/"));
+        assert!(is_documented_api_host("https://api.exa.ai/search"));
+        assert!(is_documented_api_host(
+            "https://api.search.brave.com/res/v1/web/search"
+        ));
+        assert!(!is_documented_api_host("https://api.exa.ai.example.org/"));
         assert!(!is_documented_api_host("https://github.com/search"));
         assert!(!is_documented_api_host("https://evilcrates.io/"));
         assert!(!is_documented_api_host("https://www.bing.com/search"));
@@ -2418,8 +2411,8 @@ mod tests {
         assert!(first.starts_with("rustxng/"), "{first}");
         assert!(first.contains("ops@example.org"));
         assert!(!first.contains("Mozilla"));
-        // The default stays the rotating pool.
-        assert!(network_with(|_| {}).user_agent().starts_with("Mozilla/5.0"));
+        // The unconfigured default identifies itself too.
+        assert!(network_with(|_| {}).user_agent().starts_with("rustxng/"));
     }
 
     #[test]

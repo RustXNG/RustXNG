@@ -1,0 +1,239 @@
+/* x86_64 AVX2+FMA kernels for the optional `native-kernels` feature.
+ * System V AMD64 ABI. Accumulation order matches the Rust dot_avx2_fma
+ * kernel bit-for-bit: four 8-lane accumulators per 32-element block, the
+ * 8-lane loop feeds the first accumulator before combining, and the scalar
+ * tail multiplies and adds separately (no tail FMA). */
+
+    .text
+    .p2align 5
+
+/* float asm_dot_f32(const float *a, const float *b, size_t n)
+ * rdi = a, rsi = b, rdx = n, return xmm0. Safe on n = 0. */
+    .globl asm_dot_f32
+    .type asm_dot_f32, @function
+asm_dot_f32:
+    vxorps  %ymm0, %ymm0, %ymm0
+    vxorps  %ymm1, %ymm1, %ymm1
+    vxorps  %ymm2, %ymm2, %ymm2
+    vxorps  %ymm3, %ymm3, %ymm3
+
+    cmpq    $32, %rdx
+    jb      .Ldot_vec8
+
+.Ldot_loop32:
+    vmovups     (%rdi), %ymm4
+    vfmadd231ps (%rsi), %ymm4, %ymm0
+    vmovups     32(%rdi), %ymm5
+    vfmadd231ps 32(%rsi), %ymm5, %ymm1
+    vmovups     64(%rdi), %ymm6
+    vfmadd231ps 64(%rsi), %ymm6, %ymm2
+    vmovups     96(%rdi), %ymm7
+    vfmadd231ps 96(%rsi), %ymm7, %ymm3
+
+    addq    $128, %rdi
+    addq    $128, %rsi
+    subq    $32, %rdx
+    cmpq    $32, %rdx
+    jae     .Ldot_loop32
+
+.Ldot_vec8:
+    cmpq    $8, %rdx
+    jb      .Ldot_combine
+
+.Ldot_loop8:
+    vmovups     (%rdi), %ymm4
+    vfmadd231ps (%rsi), %ymm4, %ymm0
+    addq    $32, %rdi
+    addq    $32, %rsi
+    subq    $8, %rdx
+    cmpq    $8, %rdx
+    jae     .Ldot_loop8
+
+.Ldot_combine:
+    vaddps  %ymm1, %ymm0, %ymm0
+    vaddps  %ymm3, %ymm2, %ymm2
+    vaddps  %ymm2, %ymm0, %ymm0
+
+    vextractf128 $1, %ymm0, %xmm1
+    vaddps  %xmm1, %xmm0, %xmm0
+    vmovhlps %xmm0, %xmm0, %xmm1
+    vaddps  %xmm1, %xmm0, %xmm0
+    vshufps $1, %xmm0, %xmm0, %xmm1
+    vaddss  %xmm1, %xmm0, %xmm0
+    vzeroupper
+
+    testq   %rdx, %rdx
+    jz      .Ldot_done
+
+.Ldot_tail:
+    vmovss      (%rdi), %xmm1
+    vmulss      (%rsi), %xmm1, %xmm1
+    vaddss      %xmm1, %xmm0, %xmm0
+    addq    $4, %rdi
+    addq    $4, %rsi
+    decq    %rdx
+    jnz     .Ldot_tail
+
+.Ldot_done:
+    ret
+    .size asm_dot_f32, .-asm_dot_f32
+
+    .p2align 5
+
+/* float asm_norm2_f32(const float *a, size_t n)
+ * rdi = a, rsi = n, return xmm0. Safe on n = 0. */
+    .globl asm_norm2_f32
+    .type asm_norm2_f32, @function
+asm_norm2_f32:
+    vxorps  %ymm0, %ymm0, %ymm0
+    vxorps  %ymm1, %ymm1, %ymm1
+    vxorps  %ymm2, %ymm2, %ymm2
+    vxorps  %ymm3, %ymm3, %ymm3
+
+    cmpq    $32, %rsi
+    jb      .Lnorm_vec8
+
+.Lnorm_loop32:
+    vmovups     (%rdi), %ymm4
+    vfmadd231ps %ymm4, %ymm4, %ymm0
+    vmovups     32(%rdi), %ymm5
+    vfmadd231ps %ymm5, %ymm5, %ymm1
+    vmovups     64(%rdi), %ymm6
+    vfmadd231ps %ymm6, %ymm6, %ymm2
+    vmovups     96(%rdi), %ymm7
+    vfmadd231ps %ymm7, %ymm7, %ymm3
+
+    addq    $128, %rdi
+    subq    $32, %rsi
+    cmpq    $32, %rsi
+    jae     .Lnorm_loop32
+
+.Lnorm_vec8:
+    cmpq    $8, %rsi
+    jb      .Lnorm_combine
+
+.Lnorm_loop8:
+    vmovups     (%rdi), %ymm4
+    vfmadd231ps %ymm4, %ymm4, %ymm0
+    addq    $32, %rdi
+    subq    $8, %rsi
+    cmpq    $8, %rsi
+    jae     .Lnorm_loop8
+
+.Lnorm_combine:
+    vaddps  %ymm1, %ymm0, %ymm0
+    vaddps  %ymm3, %ymm2, %ymm2
+    vaddps  %ymm2, %ymm0, %ymm0
+
+    vextractf128 $1, %ymm0, %xmm1
+    vaddps  %xmm1, %xmm0, %xmm0
+    vmovhlps %xmm0, %xmm0, %xmm1
+    vaddps  %xmm1, %xmm0, %xmm0
+    vshufps $1, %xmm0, %xmm0, %xmm1
+    vaddss  %xmm1, %xmm0, %xmm0
+    vzeroupper
+
+    testq   %rsi, %rsi
+    jz      .Lnorm_done
+
+.Lnorm_tail:
+    vmovss      (%rdi), %xmm1
+    vmulss      %xmm1, %xmm1, %xmm1
+    vaddss      %xmm1, %xmm0, %xmm0
+    addq    $4, %rdi
+    decq    %rsi
+    jnz     .Lnorm_tail
+
+.Lnorm_done:
+    ret
+    .size asm_norm2_f32, .-asm_norm2_f32
+
+    .p2align 5
+
+/* void asm_dot_batch_f32(const float *store, const float *query,
+ *                        size_t dim, size_t count, float *out)
+ * rdi = store, rsi = query, rdx = dim, rcx = count, r8 = out.
+ * Computes out[r] = dot(store + r * dim, query, dim); safe on dim = 0
+ * and count = 0. Only caller-saved registers are touched. */
+    .globl asm_dot_batch_f32
+    .type asm_dot_batch_f32, @function
+asm_dot_batch_f32:
+    testq   %rcx, %rcx
+    jz      .Lbatch_done
+
+.Lbatch_row:
+    movq    %rsi, %r11
+    movq    %rdx, %r10
+    vxorps  %ymm0, %ymm0, %ymm0
+    vxorps  %ymm1, %ymm1, %ymm1
+    vxorps  %ymm2, %ymm2, %ymm2
+    vxorps  %ymm3, %ymm3, %ymm3
+
+    cmpq    $32, %r10
+    jb      .Lbatch_vec8
+
+.Lbatch_loop32:
+    vmovups     (%rdi), %ymm4
+    vfmadd231ps (%r11), %ymm4, %ymm0
+    vmovups     32(%rdi), %ymm5
+    vfmadd231ps 32(%r11), %ymm5, %ymm1
+    vmovups     64(%rdi), %ymm6
+    vfmadd231ps 64(%r11), %ymm6, %ymm2
+    vmovups     96(%rdi), %ymm7
+    vfmadd231ps 96(%r11), %ymm7, %ymm3
+
+    addq    $128, %rdi
+    addq    $128, %r11
+    subq    $32, %r10
+    cmpq    $32, %r10
+    jae     .Lbatch_loop32
+
+.Lbatch_vec8:
+    cmpq    $8, %r10
+    jb      .Lbatch_combine
+
+.Lbatch_loop8:
+    vmovups     (%rdi), %ymm4
+    vfmadd231ps (%r11), %ymm4, %ymm0
+    addq    $32, %rdi
+    addq    $32, %r11
+    subq    $8, %r10
+    cmpq    $8, %r10
+    jae     .Lbatch_loop8
+
+.Lbatch_combine:
+    vaddps  %ymm1, %ymm0, %ymm0
+    vaddps  %ymm3, %ymm2, %ymm2
+    vaddps  %ymm2, %ymm0, %ymm0
+
+    vextractf128 $1, %ymm0, %xmm1
+    vaddps  %xmm1, %xmm0, %xmm0
+    vmovhlps %xmm0, %xmm0, %xmm1
+    vaddps  %xmm1, %xmm0, %xmm0
+    vshufps $1, %xmm0, %xmm0, %xmm1
+    vaddss  %xmm1, %xmm0, %xmm0
+    vzeroupper
+
+    testq   %r10, %r10
+    jz      .Lbatch_store
+
+.Lbatch_tail:
+    vmovss      (%rdi), %xmm1
+    vmulss      (%r11), %xmm1, %xmm1
+    vaddss      %xmm1, %xmm0, %xmm0
+    addq    $4, %rdi
+    addq    $4, %r11
+    decq    %r10
+    jnz     .Lbatch_tail
+
+.Lbatch_store:
+    vmovss  %xmm0, (%r8)
+    addq    $4, %r8
+    decq    %rcx
+    jnz     .Lbatch_row
+
+.Lbatch_done:
+    ret
+    .size asm_dot_batch_f32, .-asm_dot_batch_f32
+
+    .section .note.GNU-stack,"",@progbits

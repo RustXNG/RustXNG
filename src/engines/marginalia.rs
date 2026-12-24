@@ -31,12 +31,26 @@ const RESULTS_PER_PAGE: i64 = 20;
 /// Marginalia, an independent search engine for the small web.
 pub struct Marginalia {
     meta: EngineMeta,
+    api_key: reqwest::header::HeaderValue,
 }
 
 impl Marginalia {
     pub fn from_config(config: &EngineConfig) -> Result<Arc<Self>, String> {
-        let meta = EngineMeta::from_config(config, DEFAULTS);
-        Ok(Arc::new(Self { meta }))
+        let api_key = super::required_key_header(config)?;
+        let base = config.base_url.as_deref().unwrap_or(BASE_URL);
+        let is_public = url::Url::parse(base)
+            .ok()
+            .is_some_and(|url| url.host_str() == Some("api2.marginalia-search.com"));
+        if is_public && api_key.to_str().ok() == Some("public") {
+            return Err(
+                "marginalia rejects the shared `public` development key for api2.marginalia-search.com"
+                    .to_string(),
+            );
+        }
+        Ok(Arc::new(Self {
+            meta: EngineMeta::from_config(config, DEFAULTS),
+            api_key,
+        }))
     }
 }
 
@@ -63,14 +77,8 @@ impl Engine for Marginalia {
                 pairs.push(("filter", filter.to_string()));
             }
         }
-        let key = self.meta.api_key.as_deref().unwrap_or_default().trim();
-        if key.is_empty() {
-            return Err(EngineError::Message(
-                "marginalia: an api_key is required (see about.marginalia-search.com)".into(),
-            ));
-        }
         let mut request = EngineRequest::get(format!("{base}/search?{}", query_string(&pairs)));
-        request.set_header("API-Key", key);
+        request.headers.insert("api-key", self.api_key.clone());
         Ok(request)
     }
 
@@ -177,13 +185,7 @@ mod tests {
     }
 
     #[test]
-    fn api_key_is_required_and_empty_bodies_are_ok() {
-        let config = EngineConfig::new("marginalia", "marginalia", "mar", &["general"]);
-        let bare = Marginalia::from_config(&config).expect("engine");
-        assert!(matches!(
-            bare.build_request(&query("rust"), 1),
-            Err(EngineError::Message(_))
-        ));
+    fn empty_results_are_ok_but_invalid_json_is_rejected() {
         let response = EngineResponse::new(200, BASE_URL, br##"{"license":"x"}"##.to_vec());
         assert!(
             engine()
@@ -212,5 +214,15 @@ mod tests {
         assert_eq!(result.metadata["source_license"], "custom contract");
         assert!(!result.metadata.contains_key("source_attribution"));
         assert!(!result.metadata.contains_key("source_terms_url"));
+    }
+
+    #[test]
+    fn public_development_key_is_rejected_for_public_endpoint() {
+        let mut config = EngineConfig::new("marginalia", "marginalia", "mg", &["general"]);
+        config.api_key = Some("public".into());
+        assert!(Marginalia::from_config(&config).is_err());
+
+        config.base_url = Some("https://search.example/api".into());
+        assert!(Marginalia::from_config(&config).is_ok());
     }
 }

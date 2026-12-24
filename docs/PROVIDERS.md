@@ -11,7 +11,7 @@ Bing（検索・ニュース・画像・動画）、Seznam、eBay、Pinterest、
 Flickrの非API経路、Unsplashの内部API経路を既定無効にしました。
 これらの変更は許諾の確認状況に基づく保守上の判断です。
 特にSeznamとRotten Tomatoesは、禁止の断定ではなく適用範囲の確認待ちです。
-この一覧の一部はStandardから除外した後もFullの追加検索元として有効になります。**Fullを選ぶだけで個別の利用許諾が得られるわけではありません。** 禁止・制限された取得方式を利用するには、必要な個別の許可や契約を先に確認してください。利用者の明示的な設定上書きも、提供元の規約を変更しません。
+除外した検索元はFullでも既定で有効にしません。**Fullを選ぶだけで個別の利用許諾が得られるわけではありません。** 禁止・制限された取得方式を利用するには、必要な個別の許可や契約を先に確認してください。利用者の明示的な設定上書きも、提供元の規約を変更しません。
 
 [監査台帳](provider-policy.json)には取得先・方式・一次資料・個別の確認日・条件を記録します。
 新たに確認した一次資料は、[eBayの利用規約](https://www.ebay.com/help/policies/member-behavior-policies/user-agreement?id=4259)、
@@ -50,17 +50,25 @@ Hacker NewsとEurope PMCも台帳に記録しました。
 [EMBL-EBIの規約](https://www.ebi.ac.uk/about/terms-of-use/)は2026-10-14改訂版を確認し、
 第三者の抄録・本文の権利は別に残ることを記録しています。
 
-CIの`python tools/check_provider_policy.py`はStandardを検査します。Cleanは検索時に外部プロバイダーを呼ばないローカル索引専用構成です。Fullは未確認・制限付きの検索元を含むため、Standardと同じ許諾確認済み構成としては扱いません。
-**有効38件すべてに、対象の取得先と用途を限定した確認記録があります。** 未確認・制限対象は既定無効です。
+権利面のリスクが高い検索元（Anna's Archive、Kickass、iQiyi）は、確認の結果がどうであれ既定無効のままにします。
+Anna's Archiveはシャドウライブラリのミラー検索で、ミラー資料の配布可否は規約の確認だけでは解決しません。
+Kickassはトレント索引であり、規約に加えて権利上のリスクが別に残ります（[台帳](provider-policy.json)では未確認として記録）。
+iQiyiは[利用規約](https://www.iqiyi.com/kszt/iQIYI_Partner_Services_Terms_of_Use.html)が事前の明示的な書面同意なしの取得を禁止しています。
+この3件について、有効化を前提とした個別許諾の確認は行いません。
+
+CIの`python tools/check_provider_policy.py`はStandard・Clean・Fullを検査します。Cleanは検索時に外部プロバイダーを呼ばないローカル索引専用構成です。Fullは`full_allowed`または`standard_allowed`の確認記録を持つ任意のBYOK/API検索元のみを追加でき、未確認・制限対象のHTML検索元は含みません。
+**有効41件（外部39件・ローカル検索元2件）すべてに、対象の取得先と用途を限定した確認記録があります。** 未確認・制限対象は既定無効です。
 一般的なMediaWiki/JSONアダプターの確認を別サイトに流用できません。設定の取得先、最低間隔、
 アダプターのソースハッシュを照合し、変更時は一次資料と実装の再確認を必要とします。
 [確認待ち一覧](provider-review-pending.json)は無効な検索元の作業一覧で、例外許可ではありません。
 
-Standardも識別できるUser-Agentを既定で使います。追加したホスト別の間隔は、
+Standardも識別できるUser-Agentを既定で使います。`identified_ua`（既定`true`）では全上流リクエストが `rustxng/<版> (+https://github.com/RustXNG/RustXNG[; 連絡先])` を送り、かつてのブラウザ風ローテーション用UAプールはコードから削除しました。`identified_ua = false` は設定として引き続き受け付けますが、その場合もブラウザを装わない `rustxng/<版>` だけを送ります（ただし文書化されたAPIホスト向けには、各提供元の識別要件に従い連絡先付きの識別UAを維持します）。この互換設定は、ブロックやアクセス制限の回避に使ってはいけません。
+`[outgoing] contact`（メールアドレスまたはURL）を設定すると、識別UAの末尾に運用者への連絡先が付きます。Nominatimなど、クライアントの連絡先を求める公開APIの運用方針に合わせるための設定です。RustXNGはUA偽装・CAPTCHA突破・プロキシ切替で拒否を回避しません。
+追加したホスト別の間隔は、
 crates.io・Repology・Packagist・Wibyが1,100ms、arXiv・Openverseが3,100msです。PubMedは独自の二段階通信が共有制御を通らないため、既定無効にしました。
 固定間隔はIP・アカウント単位の日次/月次枠の代わりにはなりません。429/Retry-Afterと休止も既存の共有経路で扱います。
 
-旧`--profile api`は廃止されました。Exaの有料APIは現在、`--profile full`で追加される検索元の一つです。`EXA_API_KEY`または明示設定したキーがなければ起動時にスキップされます。`lite`検索、10件、500文字のhighlightsを使い、期間指定は`startPublishedDate`へ変換します。**Fullには利用条件が未確認・制限付きのHTML検索元も含まれます。** Exaだけを使いたい場合は、別途利用条件を確認した上で個別の設定を使用してください。料金・アカウントの枠と第三者コンテンツの権利は別です。
+旧`--profile api`は廃止されました。Exaの有料APIは現在、`--profile full`で追加される検索元の一つです。`EXA_API_KEY`または明示設定したキーがなければ起動時にスキップされます。`lite`検索、10件、500文字のhighlightsを使い、期間指定は`startPublishedDate`へ変換します。**FullはStandardに加えて、利用条件を確認済みの任意のBYOK/API検索元だけを追加します。禁止・許諾未確認のHTML検索元はFullでも既定で有効になりません。** Exaだけを使いたい場合は、別途利用条件を確認した上で個別の設定を使用してください。料金・アカウントの枠と第三者コンテンツの権利は別です。
 Open-Meteoの無料経路は非商用限定、Mwmblの返却データはCC BY-NC-SAなど、条件付きの検索元も含みます。
 商用利用・保存・再配布を一括で許可された構成とは説明しません。
 
@@ -117,22 +125,28 @@ Yahoo! JAPANとMojeekのアダプターは残します。利用者が明示的�
 Hacker News（Algolia）と Europe PMC も、自動利用についての規定を確認できませんでした。HN の API ページは規約を載せておらず、Europe PMC の規約ページは 403 を返しました。EMBL-EBI の一般規約は、他の利用者を妨げない範囲での利用を認めています。
 
 **測定**（SealQA 254 問、URL 完全一致、直列 2 秒間隔、1 回、自前索引あり）: hit@1 70、hit@5 116、**hit@10 132（52.0%）**、MRR@10 0.352、エラー 0、中央値 1.4 s。
-クリーン構成は hit@10 123、フル構成（`settings.full.toml`）は 165 です。技術文書 100 問と Exa・Tavily との比較は `docs/COMPARISON-2026-11-04.md` を参照してください。旧監査で、保存済みの結果から Swisscows と Yahoo! JAPAN を除いて試算した値は hit@10 57 でした（新しい検索ではないため、直接は比べられません）。
+クリーン構成（旧`clean-legacy`）は hit@10 123、旧フル版（`full-legacy`、現在の `settings.full.toml` とは別）は 165 です。技術文書 100 問と Exa・Tavily との比較は `docs/COMPARISON-2026-11-04.md` を参照してください。旧監査で、保存済みの結果から Swisscows と Yahoo! JAPAN を除いて試算した値は hit@10 57 でした（新しい検索ではないため、直接は比べられません）。
 正解が Wikipedia 以外の 58 問で取れたのは 2 問です。
 
-## 追加許諾が必要な検索先を含む構成（`settings.full.toml`）
+## 任意のBYOK/API検索元を含む構成（`settings.full.toml`）
 
-既定の設定に、禁止・制限・許諾未確認のため標準で無効にしている検索先を追加する構成です。**個人・家庭内・非公開の運用でも、各提供元の利用規約は免除されません。** 各検索先で想定する自動取得・再利用が明示的に許可されている場合に限り有効化してください。禁止されている取得方式は、適切な個別許諾なしに使わないでください。公開インスタンスへの組み込みは推奨しません。
+`full` は `standard` の全検索元に、利用条件を確認済みの任意のBYOK/API検索元を加えた構成です。
+禁止・許諾未確認のため標準で無効にしているHTML検索元（Yahoo、Yahoo! JAPAN、NAVER、Keenable、fyndなど）は、Fullでも既定で有効になりません。
+**個人・家庭内・非公開の運用でも、各提供元の利用規約は免除されません。** 追加する検索元で想定する自動取得・再利用が明示的に許可されている場合に限り、個別の設定で有効化してください。公開インスタンスへの組み込みは推奨しません。
 
-| 有効にするもの | 既定で無効にしている理由 |
+| 追加される検索元 | 条件 |
 | --- | --- |
-| Yahoo（米国） | 利用規約 2.4(9) が許可のない自動アクセスを禁止 |
-| Yahoo! JAPAN | 公式ヘルプが、インデックス作成目的のクロール等の例外を除きスクレイピングを禁止 |
-| NAVER | 公表規約との整合が未確認 |
-| Keenable | API キーなしで公開エンドポイントを呼ぶ |
-| fynd | 規約未確認 |
+| `exaapi`（要 `EXA_API_KEY`） | 有料の意味検索API。料金・アカウントの枠・第三者コンテンツの権利はExaの利用条件による |
+| `context_dev`（要 `CONTEXT_DEV_API_KEY` または `api_key`） | クレジット課金の検索API。2026-10-26規約で自動API利用・検証公開を許容（手法開示要）。第三者本文の権利は運用者負担 |
+| `deepseek`（要 `DEEPSEEK_API_KEY` または `api_key`） | 従量課金の検索API。2026-04-29規約で外部向け製品への利用を許容。第三者本文の権利は運用者負担 |
+| `braveapi`（`full` では既定無効） | 2026-09-01規約が一時保持のみ（応答キャッシュと競合）・AI評価/ベンチ禁止・利用者拘束を要求するため、個別契約を確認できる運用者オーバーレイでのみ有効化 |
+| `marginalia`（要 `api_key`） | 商用従量キーは商用利用可。無料/非商用キーはCC BY-NC-SA 4.0。開発用 `public` キーは本番・ベンチ不可 |
+| `perplexity`（要 `PERPLEXITY_API_KEY` または `api_key`） | 従量課金の公式 Search API（`POST api.perplexity.ai/search`、既定 `fast` 約$1/1,000回、`web` 約$5/1,000回）。自動取得時の規約ページは403のため、運用者自身で利用条件と第三者コンテンツの権利を確認のこと |
+| `linkup`（要 `LINKUP_API_KEY` または `api_key`） | 従量課金の公式 Search API（`POST api.linkup.so/v1/search`、既定 `standard` 約$5/1,000回）。利用規約ページ未取得のため、運用者自身で利用条件と第三者コンテンツの権利を確認のこと |
 
-2026-11-04 に、既定で無効の一般検索 58 件を 1 件ずつ 5 問で試しました。上の 5 件のほかに結果を返したのは reloado（数分で 429）、ayo・Quark（たびたびタイムアウト）、bing Japan（Bing と同じ結果）です。どれも速度か重複の理由で入れていません。DuckDuckGo、Brave、Mojeek、Qwant、Yandex などは最初の問い合わせから CAPTCHA・アクセス拒否・429 を返すので、この構成でも無効のままです。**RustXNG はこうした拒否を回避しません**（UA の偽装・CAPTCHA の突破・プロキシの切り替えはしません）。
+`tinysearch` は2026-08-17規約が社内利用限定・第三者配布禁止のため、`full` でも無効のままにしています。
+
+2026-11-04 に、既定で無効の一般検索 58 件を 1 件ずつ 5 問で試しました。上のHTML検索元のほかに結果を返したのは reloado（数分で 429）、ayo・Quark（たびたびタイムアウト）、bing Japan（Bing と同じ結果）です。どれも速度か重複の理由で入れていません。DuckDuckGo、Brave、Mojeek、Qwant、Yandex などは最初の問い合わせから CAPTCHA・アクセス拒否・429 を返すので、この構成でも無効のままです。**RustXNG はこうした拒否を回避しません**（UA の偽装・CAPTCHA の突破・プロキシの切り替えはしません）。
 
 比較は `docs/COMPARISON-2026-11-04.md` を参照してください。
 
@@ -144,8 +158,8 @@ Hacker News（Algolia）と Europe PMC も、自動利用についての規定�
 
 ## 全設定エントリの台帳
 
-[機械可読CSV](providers.csv)は同梱設定の全182エントリ（設定上有効39、無効143）を列挙します。[一次資料の確認記録](provider-policy.json)から、
-接続方式・規約URL・確認日・判断を載せます。**182件中53件は `unreviewed` のまま**で、すべて既定無効です。その他の無効な検索元には制限・登録条件などの確認記録があります。有効39件の条件付き確認と、無効な検索元の調査記録は区別します。
+[機械可読CSV](providers.csv)は同梱設定の全186エントリ（設定上有効41、無効145）を列挙します。[一次資料の確認記録](provider-policy.json)から、
+接続方式・規約URL・確認日・判断を載せます。**186件中53件は `unreviewed` のまま**で、すべて既定無効です。その他の無効な検索元には制限・登録条件などの確認記録があります。有効41件の条件付き確認と、無効な検索元の調査記録は区別します。
 
 自動取得を拒否する、検索に失敗し続ける、設定されたXPathを解釈できない、または未確認のまま放置されていた既定無効エントリと専用アダプター（57モジュール・75エントリ）を同梱設定から削除しました。
 
@@ -168,7 +182,7 @@ python3 tools/provider_inventory.py --check
 
 旧SealQAでは統合後の1位結果の代表エンジンが189/254問でYahoo! JAPANでした。この件数は、
 Yahoo! JAPANを外した場合の性能低下量を表すものではありません。
-**その後、2026-11-04に`standard`・`clean`・`full`で再測定しました**（[構成別の比較・条件・限界](COMPARISON-2026-11-04.md)）。同じ254問のhit@10は、`standard`が128〜132、`clean`が123、`full`が165です。どの数値も検索による参考URL到達率で、回答精度や利用許諾の保証ではありません。**保存メタデータのコミットはv0.28.0のリリースコミットと一致していない**ため、リリースバイナリの再測定値とも断定しません。
+**その後、2026-11-04に当時の構成（`standard`・`clean-legacy`・`full-legacy`）で測定しました**（[構成別の比較・条件・限界](COMPARISON-2026-11-04.md)）。同じ254問のhit@10は、当時の`standard`が128〜132、`clean-legacy`が123、`full-legacy`が165です。現行の`full`は禁止・未確認のHTML検索元を含まないため、この165は現行構成の測定値ではありません。どの数値も検索による参考URL到達率で、回答精度や利用許諾の保証ではありません。**保存メタデータのコミットはv0.28.0のリリースコミットと一致していない**ため、リリースバイナリの再測定値とも断定しません。
 
 新しい比較では、未見の設問、取得時刻、キャッシュ・索引の有無、プロバイダーの利用条件を記録して検証します。
 元の観測は履歴として保存し、[URL照合を修正した再集計](BENCHMARK-RESCORE-2026-11-03.md)も別に公開します。
@@ -183,9 +197,13 @@ CAPTCHA・アクセス拒否による休止は固定期間（1日〜15日）を�
 休止中のエンジンは結果ページと JSON の `suspended_engines` に理由と残り秒数を表示します。
 接続先や利用条件は変更していません。
 
+## Optional OpenAlex note
+
+`openalex` has a scoped policy record for keyless works search and now accepts an optional API key via `api_key` or `OPENALEX_API_KEY` (`Authorization: Bearer`), but remains disabled by default because OpenAlex's shared keyless quota is limited (~100 searches/day). Enable it explicitly in an operator overlay after configuring a key or verifying quota needs for your deployment.
+
 ## Optional Context.dev engine
 
-`context_dev` is disabled in the shipped profiles. To enable it explicitly, set
+`context_dev` is disabled in `standard` and `clean`, and enabled in `full` (skipped at startup unless `CONTEXT_DEV_API_KEY` or the engine's `api_key` is set). To enable it outside `full`, set
 `CONTEXT_DEV_API_KEY` (or the engine's `api_key`) and `disabled = false` in its
 `[[engines]]` entry. Calls use account credits; consult your Context account's
 current limits. `results_per_page` defaults to 10 and accepts 1–100.
@@ -193,8 +211,7 @@ current limits. `results_per_page` defaults to 10 and accepts 1–100.
 The engine uses the authenticated [web search API](https://docs.context.dev/api-reference/web-scraping/search.md)
 with query-relevant Highlights as result snippets, falling back to descriptions
 when Highlights are absent. Pagination, language, safe-search, and time-range
-filters are not advertised. This optional adapter does not enable Context in
-Standard, Clean, or Full by default. API access does not grant rights to
+filters are not advertised. API access does not grant rights to
 third-party source content; operators remain responsible for their use.
 
 ## Optional TinySearch engine

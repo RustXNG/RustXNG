@@ -27,12 +27,29 @@ const PAGE_SIZE: u32 = 10;
 /// OpenAlex scholarly works search.
 pub struct OpenAlex {
     meta: EngineMeta,
+    /// Optional premium key; without it the polite pool (`mailto`) is used.
+    api_key: Option<String>,
 }
 
 impl OpenAlex {
     pub fn from_config(config: &EngineConfig) -> Result<Arc<Self>, String> {
+        // Keyless stays valid: OpenAlex answers without a key.
+        let api_key = config
+            .api_key
+            .as_deref()
+            .or_else(|| config.opt_str("api_key"))
+            .map(str::trim)
+            .filter(|key| !key.is_empty())
+            .map(str::to_string)
+            .or_else(|| {
+                std::env::var("OPENALEX_API_KEY")
+                    .ok()
+                    .map(|key| key.trim().to_string())
+                    .filter(|key| !key.is_empty())
+            });
         Ok(Arc::new(Self {
             meta: EngineMeta::from_config(config, DEFAULTS),
+            api_key,
         }))
     }
 }
@@ -64,10 +81,19 @@ impl Engine for OpenAlex {
                 pairs.push(("mailto", mailto.to_string()));
             }
         }
-        Ok(
-            EngineRequest::get(format!("{base}?{}", query_string(&pairs)))
-                .header("Accept", "application/json"),
-        )
+        let mut request = EngineRequest::get(format!("{base}?{}", query_string(&pairs)))
+            .header("Accept", "application/json");
+        if let Some(key) = &self.api_key {
+            // Sensitive so debug output never echoes the key.
+            if let (Ok(name), Ok(mut value)) = (
+                reqwest::header::HeaderName::from_bytes(b"authorization"),
+                reqwest::header::HeaderValue::from_str(&format!("Bearer {key}")),
+            ) {
+                value.set_sensitive(true);
+                request.headers.insert(name, value);
+            }
+        }
+        Ok(request)
     }
 
     fn parse(
@@ -290,5 +316,43 @@ mod tests {
                 request.url
             );
         }
+    }
+
+    #[test]
+    fn sends_the_configured_api_key_as_a_bearer_token() {
+        let mut config = EngineConfig::new("openalex", "openalex", "oa", &["science"]);
+        config.api_key = Some("test-key-123".to_string());
+        let engine = OpenAlex::from_config(&config).unwrap();
+        let query = Query::parse("rust", &crate::engine::EngineRegistry::default(), &[]);
+        let request = engine.build_request(&query, 1).unwrap();
+        let authorization = request.headers.get("authorization").unwrap();
+        assert_eq!(authorization.to_str().unwrap(), "Bearer test-key-123");
+        assert!(authorization.is_sensitive());
+    }
+
+    #[test]
+    fn keyless_requests_send_no_authorization_and_keep_mailto() {
+        // A developer-exported key would break the keyless expectations.
+        if std::env::var("OPENALEX_API_KEY").is_ok() {
+            return;
+        }
+        let query = Query::parse("rust", &crate::engine::EngineRegistry::default(), &[]);
+        let request = engine().build_request(&query, 1).unwrap();
+        assert!(request.headers.get("authorization").is_none());
+        assert!(request.url.contains("mailto=oa%40example.com"));
+    }
+
+    #[test]
+    fn blank_keys_are_ignored() {
+        // A developer-exported key would break the keyless expectations.
+        if std::env::var("OPENALEX_API_KEY").is_ok() {
+            return;
+        }
+        let mut config = EngineConfig::new("openalex", "openalex", "oa", &["science"]);
+        config.api_key = Some("   ".to_string());
+        let engine = OpenAlex::from_config(&config).unwrap();
+        let query = Query::parse("rust", &crate::engine::EngineRegistry::default(), &[]);
+        let request = engine.build_request(&query, 1).unwrap();
+        assert!(request.headers.get("authorization").is_none());
     }
 }
