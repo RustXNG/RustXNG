@@ -217,13 +217,16 @@ impl Default for ResearchSettings {
 
 /// Page fetching backend. `direct` keeps the built-in fetcher that validates
 /// every destination locally. `deepseek` sends the URL to the DeepSeek Fetch
-/// API, which returns Markdown.
+/// Every destination is validated locally under `direct`. `deepseek` sends
+/// the URL to the DeepSeek Fetch API, and `rustcrawl` delegates extraction to
+/// a self-hosted RustCrawl server (`POST /fetch`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum FetchProvider {
     #[default]
     Direct,
     DeepSeek,
+    RustCrawl,
 }
 
 /// Page fetching configuration for MCP `read_page` and HTTP raw content.
@@ -254,6 +257,7 @@ pub struct FetchSettings {
     /// Request timeout for one page fetch, in seconds.
     pub timeout: f64,
     pub deepseek: DeepSeekFetchSettings,
+    pub rustcrawl: RustCrawlFetchSettings,
 }
 
 impl Default for FetchSettings {
@@ -262,6 +266,26 @@ impl Default for FetchSettings {
             provider: FetchProvider::Direct,
             timeout: 20.0,
             deepseek: DeepSeekFetchSettings::default(),
+            rustcrawl: RustCrawlFetchSettings::default(),
+        }
+    }
+}
+
+/// Configuration for the optional self-hosted RustCrawl backend.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(default)]
+pub struct RustCrawlFetchSettings {
+    pub base_url: String,
+    pub api_key: String,
+    pub only_main: bool,
+}
+
+impl Default for RustCrawlFetchSettings {
+    fn default() -> Self {
+        Self {
+            base_url: "http://127.0.0.1:8080".into(),
+            api_key: String::new(),
+            only_main: true,
         }
     }
 }
@@ -3157,6 +3181,25 @@ engines:
         let mut settings = Settings::defaults();
         settings.search.formats.push("yaml".into());
         assert!(settings.validate().is_err());
+    }
+
+    #[test]
+    fn rustcrawl_fetch_settings_are_parsed() {
+        let toml = r#"
+            [fetch]
+            provider = "rustcrawl"
+            timeout = 15
+
+            [fetch.rustcrawl]
+            base_url = "http://127.0.0.1:8080"
+            api_key = "TOK"
+            only_main = false
+        "#;
+        let settings: Settings = toml::from_str(toml).unwrap();
+        assert_eq!(settings.fetch.provider, FetchProvider::RustCrawl);
+        assert_eq!(settings.fetch.rustcrawl.base_url, "http://127.0.0.1:8080");
+        assert_eq!(settings.fetch.rustcrawl.api_key, "TOK");
+        assert!(!settings.fetch.rustcrawl.only_main);
     }
 
     #[test]
