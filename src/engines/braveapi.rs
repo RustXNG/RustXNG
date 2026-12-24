@@ -28,12 +28,14 @@ const DEFAULT_RESULTS_PER_PAGE: u32 = 20;
 /// Brave Search API. Requires an API key.
 pub struct BraveApi {
     meta: EngineMeta,
+    api_key: reqwest::header::HeaderValue,
 }
 
 impl BraveApi {
     pub fn from_config(config: &EngineConfig) -> Result<Arc<Self>, String> {
         Ok(Arc::new(Self {
             meta: EngineMeta::from_config(config, DEFAULTS),
+            api_key: super::required_key_header(config)?,
         }))
     }
 
@@ -76,12 +78,12 @@ impl Engine for BraveApi {
             }
             .to_string(),
         ));
-        let key = self.meta.api_key.as_deref().unwrap_or_default();
-        Ok(
-            EngineRequest::get(format!("{BASE_URL}?{}", query_string(&pairs)))
-                .header("X-Subscription-Token", key)
-                .header("Accept", "application/json"),
-        )
+        let mut request = EngineRequest::get(format!("{BASE_URL}?{}", query_string(&pairs)))
+            .header("Accept", "application/json");
+        request
+            .headers
+            .insert("x-subscription-token", self.api_key.clone());
+        Ok(request)
     }
 
     fn parse(
@@ -122,19 +124,19 @@ impl Engine for BraveApi {
 mod tests {
     use super::*;
 
+    fn engine() -> Arc<BraveApi> {
+        let mut config = EngineConfig::new("braveapi", "braveapi", "braveapi", &["general"]);
+        config.api_key = Some(" KEY ".into());
+        BraveApi::from_config(&config).unwrap()
+    }
+
     #[test]
     fn parses_web_results() {
         let body = r#"{"web":{"results":[
           {"title":"Rust","url":"https://www.rust-lang.org/","description":"A language","age":"1d"}
         ]}}"#;
         let response = EngineResponse::new(200, BASE_URL, body.as_bytes().to_vec());
-        let engine = BraveApi::from_config(&EngineConfig::new(
-            "braveapi",
-            "braveapi",
-            "braveapi",
-            &["general"],
-        ))
-        .unwrap();
+        let engine = engine();
         let items = engine
             .parse(
                 &response,
@@ -153,17 +155,12 @@ mod tests {
 
     #[test]
     fn forwards_safesearch_and_time_range() {
-        let engine = BraveApi::from_config(&EngineConfig::new(
-            "braveapi",
-            "braveapi",
-            "braveapi",
-            &["general"],
-        ))
-        .unwrap();
+        let engine = engine();
         let mut query = Query::parse("rust", &crate::engine::EngineRegistry::default(), &[]);
         query.safesearch = 2;
         query.time_range = Some(TimeRange::Week);
         let request = engine.build_request(&query, 1).unwrap();
+        assert_eq!(request.headers["x-subscription-token"], "KEY");
         assert!(request.url.contains("safesearch=strict"));
         assert!(request.url.contains("time_range=past_week"));
     }

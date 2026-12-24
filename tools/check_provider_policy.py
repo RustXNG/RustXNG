@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check Standard defaults; a documented pending review is not permission approval."""
+"""Check affirmative provider reviews for every shipped profile."""
 from __future__ import annotations
 
 import hashlib
@@ -7,6 +7,8 @@ import json
 import tomllib
 from datetime import date
 from pathlib import Path
+from urllib.parse import urlsplit
+
 from provider_policy import GENERIC_MODULES, adapter_source, review_for
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -34,7 +36,33 @@ def spacing_for(outgoing: dict, host: str) -> int:
     return max(matches, key=lambda item: len(item[0]))[1] if matches else outgoing.get("host_spacing_ms", 0)
 
 
-def validate(settings: dict, policy: dict, pending: dict) -> list[str]:
+def profile_settings(settings: dict, overlay: dict) -> dict:
+    """Mirror the engine and rate limit settings used by the Rust profile loader."""
+    engines = overlay.get("engines", [])
+    if overlay.get("use_default_settings", True):
+        merged = {entry["name"]: entry.copy() for entry in settings["engines"]}
+        for entry in engines:
+            name = entry["name"]
+            if name not in merged:
+                merged[name] = entry.copy()
+                continue
+            # Rust keeps the original adapter and never clears the inactive flag.
+            base = merged[name]
+            module = base.get("engine", name)
+            inactive = base.get("inactive", False) or entry.get("inactive", False)
+            base.update(entry, engine=module, inactive=inactive)
+        engines = list(merged.values())
+    reviewed = {**settings, "engines": engines}
+    for section in ("search", "outgoing"):
+        reviewed[section] = {**settings.get(section, {}), **overlay.get(section, {})}
+    reviewed["outgoing"]["host_spacing_overrides"] = {
+        **settings.get("outgoing", {}).get("host_spacing_overrides", {}),
+        **overlay.get("outgoing", {}).get("host_spacing_overrides", {}),
+    }
+    return reviewed
+
+
+def validate(settings: dict, policy: dict, pending: dict, profile: str = "standard") -> list[str]:
     errors = []
     allowlist = {name.strip().lower() for name in settings.get("search", {}).get("engine_allowlist", [])}
     for engine in settings["engines"]:
@@ -49,10 +77,13 @@ def validate(settings: dict, policy: dict, pending: dict) -> list[str]:
         module = engine.get("engine", name)
         review = review_for(engine, policy)
         allowed = review.get("standard_allowed")
-        if allowed is False:
-            errors.append(f"{name}: {module} must be disabled in Standard ({review.get('decision')})")
-        elif allowed is True:
-            if review.get("status") != "reviewed_allowed_for_scope":
+        full_allowed = profile == "full" and review.get("full_allowed") is True
+        if allowed is False and not full_allowed:
+            errors.append(f"{name}: {module} must be disabled in {profile.title()} ({review.get('decision')})")
+        elif allowed is True or full_allowed:
+            standard_review = allowed is True and review.get("status") == "reviewed_allowed_for_scope"
+            key_review = full_allowed and review.get("status") == "reviewed_allowed_with_operator_key"
+            if not (standard_review or key_review):
                 errors.append(f"{name}: affirmative review status required")
             source = adapter_source(ROOT, module)
             if not source.exists() or hashlib.sha256(source.read_bytes()).hexdigest() != review.get("source_sha256"):
@@ -64,9 +95,18 @@ def validate(settings: dict, policy: dict, pending: dict) -> list[str]:
             for field in ("base_url", "search_url"):
                 if engine.get(field, "") != review.get(field, ""):
                     errors.append(f"{name}: configured {field} needs a separate endpoint review")
-            for field in ("terms_url", "request_url", "access_method", "status", "decision", "conditions"):
+            for field in ("request_url", "access_method", "status", "decision", "conditions"):
                 if not review.get(field):
                     errors.append(f"{name}: reviewed provider needs {field}")
+            try:
+                terms_url = review.get("terms_url")
+                if not isinstance(terms_url, str) or any(c.isspace() for c in terms_url):
+                    raise ValueError("invalid terms URL")
+                terms = urlsplit(terms_url)
+                if terms.scheme not in ("https", "http") or not terms.hostname:
+                    raise ValueError("invalid terms URL")
+            except ValueError:
+                errors.append(f"{name}: reviewed provider needs a valid terms_url")
             try:
                 reviewed_on = date.fromisoformat(review.get("review_date", ""))
                 if reviewed_on > date.today():
@@ -82,7 +122,7 @@ def validate(settings: dict, policy: dict, pending: dict) -> list[str]:
                 if spacing_for(settings.get("outgoing", {}), host) < minimum:
                     errors.append(f"{name}: {host} requires at least {minimum} ms between requests")
         else:
-            errors.append(f"{name}: Standard provider needs an affirmative permission review; a pending snapshot is not approval")
+            errors.append(f"{name}: {profile.title()} provider needs an affirmative permission review; a pending snapshot is not approval")
     return errors
 
 
@@ -90,32 +130,12 @@ def main() -> None:
     settings = tomllib.loads((ROOT / "settings.toml").read_text(encoding="utf-8"))
     policy = json.loads((ROOT / "docs/provider-policy.json").read_text(encoding="utf-8"))
     errors = validate(settings, policy, {})
-    # Only the profiles that claim compliance are checked. The full profile
-    # is the operator explicit opt-in to unreviewed sources and is not held
-    # to this bar; its docs say so.
-    for profile in ("clean",):
+    for profile in ("clean", "full"):
         overlay = tomllib.loads((ROOT / f"settings.{profile}.toml").read_text(encoding="utf-8"))
-        engines = {entry["name"]: entry for entry in overlay.get("engines", [])}
-        if overlay.get("use_default_settings", True) is False:
-            # `use_default_settings = false` replaces the Standard engine set,
-            # so the profile runs exactly the engines its own file lists: none.
-            # Validating the merged Standard set here would check a
-            # configuration that never reaches the runtime.
-            base_engines: list[dict] = []
-        else:
-            base_engines = settings["engines"]
-        reviewed = {**settings, "engines": [{**entry, **engines.get(entry["name"], {})} for entry in base_engines]}
-        for section in ("search", "outgoing"):
-            reviewed[section] = {**settings.get(section, {}), **overlay.get(section, {})}
-            if section == "outgoing":
-                reviewed[section]["host_spacing_overrides"] = {
-                    **settings.get(section, {}).get("host_spacing_overrides", {}),
-                    **overlay.get(section, {}).get("host_spacing_overrides", {}),
-                }
-        errors.extend(validate(reviewed, policy, {}))
+        errors.extend(validate(profile_settings(settings, overlay), policy, {}, profile))
     if errors:
         raise SystemExit("\n".join(errors))
-    print("Standard policy checks passed: every enabled entry has a recorded conditional review.")
+    print("Standard, Clean and Full policy checks passed: every enabled entry has a recorded conditional review.")
 
 
 if __name__ == "__main__":

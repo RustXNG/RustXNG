@@ -193,8 +193,47 @@ pub mod yandex_api;
 use crate::engine::EngineHandle;
 use crate::settings::EngineConfig;
 
+fn required_api_key(config: &EngineConfig) -> Result<&str, String> {
+    let key = config
+        .api_key
+        .as_deref()
+        .or_else(|| match config.engine.as_str() {
+            "deepl" | "freesound" | "giphy" => config.opt_str("api_key"),
+            _ => None,
+        });
+    key.map(str::trim)
+        .filter(|key| !key.is_empty())
+        .ok_or_else(|| format!("{} requires an api_key", config.engine))
+}
+
+fn required_key_header(config: &EngineConfig) -> Result<reqwest::header::HeaderValue, String> {
+    let key = required_api_key(config)?;
+    let mut header = reqwest::header::HeaderValue::from_str(key)
+        .map_err(|_| format!("invalid {} API key header", config.engine))?;
+    header.set_sensitive(true);
+    Ok(header)
+}
+
 /// Build the engine implementation selected by `config.engine`.
 pub fn build(config: &EngineConfig) -> Result<EngineHandle, String> {
+    // These adapters would otherwise defer missing keys until a search.
+    if matches!(
+        config.engine.as_str(),
+        "chatnoir"
+            | "core"
+            | "deepl"
+            | "flickr"
+            | "freesound"
+            | "giphy"
+            | "pexels"
+            | "pixabay"
+            | "springer"
+            | "unsplash"
+            | "wolframalpha_api"
+            | "yandex_api"
+    ) {
+        required_api_key(config)?;
+    }
     let handle: EngineHandle = match config.engine.as_str() {
         "arxiv" => arxiv::Arxiv::from_config(config)?,
         "bing" => bing::Bing::from_config(config)?,
@@ -389,6 +428,92 @@ mod tests {
                 panic!("engine {:?} could not be built: {error}", config.name)
             });
         }
+    }
+
+    #[test]
+    fn key_gated_engines_reject_missing_keys_at_startup() {
+        // Isolate environment fallbacks without mutating other tests' process.
+        let keys = [
+            "EXA_API_KEY",
+            "CONTEXT_DEV_API_KEY",
+            "TINYFISH_API_KEY",
+            "DEEPSEEK_API_KEY",
+        ];
+        if keys.iter().any(|key| std::env::var_os(key).is_some()) {
+            let mut test = std::process::Command::new(std::env::current_exe().unwrap());
+            for key in keys {
+                test.env_remove(key);
+            }
+            assert!(
+                test.arg("key_gated_engines_reject_missing_keys_at_startup")
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+            return;
+        }
+
+        for module in [
+            "exaapi",
+            "context_dev",
+            "tinysearch",
+            "deepseek",
+            "braveapi",
+            "marginalia",
+            "astrophysics_data_system",
+            "jina",
+            "kagi",
+            "chatnoir",
+            "core",
+            "deepl",
+            "flickr",
+            "freesound",
+            "giphy",
+            "pexels",
+            "pixabay",
+            "springer",
+            "unsplash",
+            "wolframalpha_api",
+            "yandex_api",
+        ] {
+            let mut config = EngineConfig::new(module, module, "test", &["general"]);
+            if module == "yandex_api" {
+                config.extra.insert("folder_id".into(), "test".into());
+            }
+            let error = build(&config)
+                .err()
+                .unwrap_or_else(|| panic!("{module} accepted a missing key"));
+            assert!(error.contains("key"), "{module}: {error}");
+            config.api_key = Some("test-key".into());
+            build(&config).unwrap_or_else(|error| panic!("{module}: {error}"));
+        }
+    }
+
+    #[test]
+    fn key_headers_reject_blank_or_invalid_values_at_startup() {
+        for module in ["braveapi", "marginalia"] {
+            let mut config = EngineConfig::new(module, module, "test", &["general"]);
+            for key in ["", "  ", "invalid\nkey"] {
+                config.api_key = Some(key.into());
+                assert!(build(&config).is_err(), "{module} accepted an invalid key");
+            }
+        }
+    }
+
+    #[test]
+    fn openalex_defaults_to_keyless_works_search() {
+        let settings = Settings::defaults();
+        let config = settings
+            .enabled_engines()
+            .find(|engine| engine.name == "openalex")
+            .unwrap();
+        let query =
+            crate::query::Query::parse("rust", &crate::engine::EngineRegistry::default(), &[]);
+        let request = build(config).unwrap().build_request(&query, 1).unwrap();
+        assert!(request.url.starts_with("https://api.openalex.org/works?"));
+        assert!(request.url.contains("search=rust"));
+        assert!(!request.url.contains("api_key="));
+        assert!(!request.url.contains("mailto="));
     }
 
     #[test]

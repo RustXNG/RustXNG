@@ -1157,7 +1157,7 @@ paging = true
 [[engines]]
 name = "openalex"
 engine = "openalex"
-disabled = true # Disabled until endpoint/use conditions are reviewed.
+disabled = false
 shortcut = "oa"
 categories = ["science", "scientific publications"]
 paging = true

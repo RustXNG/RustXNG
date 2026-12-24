@@ -3087,8 +3087,12 @@ engines:
             settings.enabled_engines().any(|engine| engine.name == name)
         };
         assert!(!enabled(&standard, "exaapi"));
-        assert!(!enabled(&standard, "yahoo japan"));
-        assert!(enabled(&full, "yahoo japan"));
+        for name in ["yahoo", "yahoo japan", "naver", "keenable", "fynd"] {
+            assert!(!enabled(&standard, name), "{name} enabled in Standard");
+            assert!(!enabled(&full, name), "{name} enabled in Full");
+        }
+        assert!(enabled(&standard, "openalex"));
+        assert!(standard.enabled_engines().all(|e| enabled(&full, &e.name)));
         assert!(enabled(&full, "exaapi"));
         assert!(enabled(&full, "wikipedia"));
         assert_eq!(clean.enabled_engines().count(), 0, "clean runs no engine");
@@ -3106,7 +3110,7 @@ engines:
         let path = dir.join("settings.toml");
         std::fs::write(
             &path,
-            "[server]\nport = 19999\n[[engines]]\nname = \"yahoo japan\"\ndisabled = true\n",
+            "[server]\nport = 19999\n[[engines]]\nname = \"exaapi\"\ndisabled = true\n",
         )
         .unwrap();
         let settings = Settings::load_profile(Some(&path), Profile::Full).unwrap();
@@ -3116,12 +3120,12 @@ engines:
         assert!(
             !settings
                 .enabled_engines()
-                .any(|engine| engine.name == "yahoo japan")
+                .any(|engine| engine.name == "exaapi")
         );
         assert!(
             settings
                 .enabled_engines()
-                .any(|engine| engine.name == "yahoo")
+                .any(|engine| engine.name == "wikipedia")
         );
     }
 

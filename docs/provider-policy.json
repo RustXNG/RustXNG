@@ -1,6 +1,6 @@
 {
   "checked_at": "2026-11-22",
-  "scope": "Every enabled shipped Standard endpoint requires an affirmative conditional review. Unknown endpoints are disabled. API access and returned-content rights remain distinct.",
+  "scope": "All enabled endpoints in Standard, Clean and Full require an affirmative conditional review. Full also accepts full_allowed with reviewed_allowed_with_operator_key. Unknown endpoints are disabled. API access and returned-content rights remain distinct.",
   "providers": {
     "yahoo_japan": {
       "review_date": "2026-11-03",
@@ -493,19 +493,18 @@
     "openalex": {
       "request_url": "https://api.openalex.org/works",
       "access_method": "Documented REST API",
-      "terms_url": "https://docs.openalex.org/",
-      "documentation_url": "https://github.com/ourresearch/openalex-docs/blob/main/how-to-use-the-api/rate-limits-and-authentication.md",
-      "review_date": "2026-11-05",
+      "terms_url": "https://help.openalex.org/api/authentication/",
+      "documentation_url": "https://help.openalex.org/api/deprecations/",
+      "review_date": "2026-12-24",
       "status": "reviewed_allowed_for_scope",
       "standard_allowed": true,
-      "decision": "free_api_100k_credits_per_day_cc0",
+      "decision": "keyless_basic_works_search_allowed",
       "conditions": [
-        "OpenAlexは無料: 無料ユーザーは最大100,000クレジット/日、100リクエスト/秒。list系エンドポイント (/works?filter= 等) は1リクエスト10クレジット",
-        "mailtoを付けるとpolite poolに入り、安定した応答になる",
-        "OpenAlexのデータはCC0。帰属は義務ではないが推奨される",
-        "検索トラフィックには100,000クレジット/日は十分な枠"
+        "Basic search with numbered pages works without an API key or mailto. The polite pool has been retired.",
+        "Keyless traffic shares a daily budget and rate limits per network. Respect 429 responses and Retry-After.",
+        "OpenAlex data is CC0. Linked publications retain their own licences."
       ],
-      "access_scope": "documented_api_with_credits",
+      "access_scope": "keyless_works_search",
       "review_scope": "Documented search/metadata retrieval and bounded operational caching; operator quotas, content licences and deployment-specific restrictions remain conditions. No blanket storage, commercial-reuse or training licence.",
       "source_sha256": "dd7b8efc1983aff3fb714ef4770976a31234496553db158b76bccd4015e9f551"
     },

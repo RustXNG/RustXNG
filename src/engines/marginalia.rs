@@ -31,12 +31,15 @@ const RESULTS_PER_PAGE: i64 = 20;
 /// Marginalia, an independent search engine for the small web.
 pub struct Marginalia {
     meta: EngineMeta,
+    api_key: reqwest::header::HeaderValue,
 }
 
 impl Marginalia {
     pub fn from_config(config: &EngineConfig) -> Result<Arc<Self>, String> {
-        let meta = EngineMeta::from_config(config, DEFAULTS);
-        Ok(Arc::new(Self { meta }))
+        Ok(Arc::new(Self {
+            meta: EngineMeta::from_config(config, DEFAULTS),
+            api_key: super::required_key_header(config)?,
+        }))
     }
 }
 
@@ -63,14 +66,8 @@ impl Engine for Marginalia {
                 pairs.push(("filter", filter.to_string()));
             }
         }
-        let key = self.meta.api_key.as_deref().unwrap_or_default().trim();
-        if key.is_empty() {
-            return Err(EngineError::Message(
-                "marginalia: an api_key is required (see about.marginalia-search.com)".into(),
-            ));
-        }
         let mut request = EngineRequest::get(format!("{base}/search?{}", query_string(&pairs)));
-        request.set_header("API-Key", key);
+        request.headers.insert("api-key", self.api_key.clone());
         Ok(request)
     }
 
@@ -177,13 +174,7 @@ mod tests {
     }
 
     #[test]
-    fn api_key_is_required_and_empty_bodies_are_ok() {
-        let config = EngineConfig::new("marginalia", "marginalia", "mar", &["general"]);
-        let bare = Marginalia::from_config(&config).expect("engine");
-        assert!(matches!(
-            bare.build_request(&query("rust"), 1),
-            Err(EngineError::Message(_))
-        ));
+    fn empty_results_are_ok_but_invalid_json_is_rejected() {
         let response = EngineResponse::new(200, BASE_URL, br##"{"license":"x"}"##.to_vec());
         assert!(
             engine()
