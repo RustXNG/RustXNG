@@ -32,6 +32,34 @@ const DEFAULTS: EngineDefaults = EngineDefaults {
 
 const CATALOG: &[u8] = include_bytes!("../../data/doc-catalog.tsv.gz");
 const MAX_RESULTS: usize = 5;
+/// Candidates decoded for URL-based rescoring before the final cut.
+const POOL: usize = 3 * MAX_RESULTS;
+/// Share of a score taken from pages under `/faq/` or `/c-api/` nobody asked for.
+const OFF_TOPIC_PENALTY: f64 = 0.45;
+/// Share of a score added to `/tutorial/` and `/guide/` pages for beginner queries.
+const TUTORIAL_LIFT: f64 = 0.3;
+/// Words that name a thing a page documents rather than the page itself.
+const SOFT_TERMS: &[&[u8]] = &[b"method"];
+/// Words asking for a beginner path through the documentation.
+const TUTORIAL_WORDS: &[&str] = &[
+    "tutorial",
+    "getting started",
+    "チュートリアル",
+    "入門",
+    "튜토리얼",
+    "입문",
+];
+/// Words asking for FAQ or C-API pages by name.
+const OFF_TOPIC_WORDS: &[&str] = &[
+    "faq",
+    "c-api",
+    "c api",
+    "capi",
+    "cpython",
+    "unittest",
+    "よくある質問",
+    "자주",
+];
 /// Smallest share of the query's information a page must cover.
 const MIN_COVERAGE: f64 = 0.5;
 /// Weight of a match in the documented names against one in the title.
@@ -263,6 +291,24 @@ struct Catalog {
     row_flags: Vec<u8>,
     block_row_offsets: Vec<u32>,
     blocks: Vec<Box<[u8]>>,
+}
+
+fn path_depth(url: &str) -> usize {
+    url.trim_end_matches('/').matches('/').count()
+}
+
+/// Score shift for pages the query did not ask for, or asked for by kind.
+fn page_kind_bias(url: &str, wants_tutorial: bool, wants_off_topic: bool) -> f64 {
+    let path = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let has = |dir: &str| path.contains(dir);
+    let mut bias = 0.0;
+    if !wants_off_topic && (has("/faq/") || has("/c-api/")) {
+        bias -= OFF_TOPIC_PENALTY;
+    }
+    if wants_tutorial && (has("/tutorial/") || has("/guide/")) {
+        bias += TUTORIAL_LIFT;
+    }
+    bias
 }
 
 fn is_japanese(c: char) -> bool {
@@ -881,6 +927,52 @@ impl Catalog {
         Some(self.row(row as usize, &block))
     }
 
+    /// Shallowest tutorial or guide page whose title names a tutorial.
+    fn tutorial_entry(
+        &self,
+        projects: &HashSet<usize>,
+        japanese: bool,
+        reach: usize,
+    ) -> Option<Row> {
+        let mut ranges: Vec<_> = projects
+            .iter()
+            .map(|&id| (self.projects[id].start, self.projects[id].end))
+            .collect();
+        ranges.sort_unstable();
+        let hits = if japanese {
+            let term = "チュートリアル";
+            self.concept_hits(term.as_bytes(), &["tutorial"], &ranges, true)
+        } else {
+            self.hits(b"tutorial", &ranges).collect()
+        };
+        let mut rows: Vec<u32> = hits
+            .into_iter()
+            .filter(|&(row, title)| {
+                title && (japanese || self.row_flags[row as usize] & JAPANESE == 0)
+            })
+            .map(|(row, _)| row)
+            .take(POOL)
+            .collect();
+        rows.sort_unstable();
+        let mut block = Vec::new();
+        let mut inflate = flate2::Decompress::new(true);
+        let mut best: Option<(bool, usize, usize, Row)> = None;
+        for row in rows {
+            let id = row as usize / BLOCK_ROWS;
+            self.decode_block(id, self.row_end(row as usize), &mut block, &mut inflate);
+            let found = self.row(row as usize, &block);
+            if page_kind_bias(&found.url, true, false) <= 0.0 || path_depth(&found.url) > reach {
+                continue;
+            }
+            let local = self.row_flags[row as usize] & JAPANESE != 0;
+            let key = (!local, path_depth(&found.url), found.url.len());
+            if best.as_ref().is_none_or(|b| key < (b.0, b.1, b.2)) {
+                best = Some((key.0, key.1, key.2, found));
+            }
+        }
+        best.map(|b| b.3)
+    }
+
     fn search(&self, query: &str) -> Vec<Row> {
         let cjk = query.chars().any(is_cjk);
         let japanese = cjk && query.chars().any(is_japanese);
@@ -895,6 +987,9 @@ impl Catalog {
         if projects.is_empty() {
             return Vec::new();
         }
+        let lower = query.to_lowercase();
+        let wants_tutorial = TUTORIAL_WORDS.iter().any(|word| lower.contains(word));
+        let wants_off_topic = OFF_TOPIC_WORDS.iter().any(|word| lower.contains(word));
         let mut seen = HashSet::new();
         let terms: Vec<_> = scratch
             .iter()
@@ -903,13 +998,22 @@ impl Catalog {
             .collect();
         if terms.is_empty() {
             // Only "<project> documentation" asks for the entry point.
-            let lower = query.to_lowercase();
             let wanted = tokens(&lower)
                 .iter()
                 .any(|word| DOCUMENTATION.contains(&word.as_str()))
                 || DOCUMENTATION.iter().any(|word| lower.contains(word));
             return if wanted {
-                self.entry_point(&projects, japanese).into_iter().collect()
+                let entry = self.entry_point(&projects, japanese);
+                // A tutorial counts as an entry point only near the project's own.
+                let reach = entry
+                    .as_ref()
+                    .map_or(usize::MAX, |e| path_depth(&e.url) + 1);
+                let tutorial = if wants_tutorial {
+                    self.tutorial_entry(&projects, japanese, reach)
+                } else {
+                    None
+                };
+                tutorial.or(entry).into_iter().collect()
             } else {
                 Vec::new()
             };
@@ -956,7 +1060,12 @@ impl Catalog {
             } else {
                 (1.0 + f64::from(size) / hits.len() as f64).ln()
             };
-            total += weight;
+            // "list methods" is about lists: the soft word only adds to pages that have it.
+            let soft = terms.len() > 1 && SOFT_TERMS.contains(term);
+            let weight = if soft { weight * 0.15 } else { weight };
+            if !soft {
+                total += weight;
+            }
             contributions.reserve(hits.len());
             for &(row, in_title) in &hits {
                 let share = if in_title { 1.0 } else { KEYWORD_WEIGHT };
@@ -1000,9 +1109,9 @@ impl Catalog {
             candidates.push((coverage + 0.3 * precision.min(1.0) + local + exact, row));
         }
         // Only ties at the cutoff need URLs to decide which rows survive.
-        if candidates.len() > MAX_RESULTS {
+        if candidates.len() > POOL {
             let cutoff = candidates
-                .select_nth_unstable_by(MAX_RESULTS - 1, |a, b| b.0.total_cmp(&a.0))
+                .select_nth_unstable_by(POOL - 1, |a, b| b.0.total_cmp(&a.0))
                 .1
                 .0;
             candidates.retain(|&(score, _)| score >= cutoff);
@@ -1032,7 +1141,11 @@ impl Catalog {
                 self.decode_block(id, groups[group].1, &mut block, &mut inflate);
                 current = group;
             }
-            ranked.push((score, self.row(row as usize, &block)));
+            let row = self.row(row as usize, &block);
+            ranked.push((
+                score + page_kind_bias(&row.url, wants_tutorial, wants_off_topic),
+                row,
+            ));
         }
         ranked.sort_by(|a, b| {
             b.0.total_cmp(&a.0)
@@ -1354,6 +1467,84 @@ acme,acme db\tja\thttps://docs.acme.test/ja/index.html\t入門\t関数
                 "ος"
             ]
         );
+    }
+
+    fn catalog_urls(query: &str) -> Vec<String> {
+        let catalog = catalog().expect("catalog");
+        catalog.search(query).into_iter().map(|r| r.url).collect()
+    }
+
+    #[test]
+    fn list_methods_prefer_tutorial_pages_over_faq_and_c_api() {
+        let urls = catalog_urls("python list methods documentation");
+        let position = |url: &str| urls.iter().position(|u| u == url);
+        assert_eq!(
+            urls[0],
+            "https://docs.python.org/3/tutorial/datastructures.html"
+        );
+        for (i, url) in urls.iter().enumerate() {
+            if url.contains("/faq/") || url.contains("/c-api/") {
+                assert!(
+                    i > position("https://docs.python.org/3/tutorial/datastructures.html").unwrap()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn beginner_queries_lift_the_tutorial_over_faq_index() {
+        for query in ["python 入門 公式", "python チュートリアル"] {
+            assert_eq!(
+                catalog_urls(query)[0],
+                "https://docs.python.org/ja/3/tutorial/index.html",
+                "{query}"
+            );
+        }
+        assert_eq!(
+            catalog_urls("python tutorial")[0],
+            "https://docs.python.org/3/tutorial/index.html"
+        );
+    }
+
+    #[test]
+    fn explicit_faq_queries_still_rank_faq_pages() {
+        let urls = catalog_urls("python faq");
+        assert!(urls.iter().filter(|u| u.contains("/faq/")).count() >= 4);
+        assert!(
+            catalog_urls("python unittest mock")
+                .iter()
+                .all(|u| u.contains("unittest.mock"))
+        );
+    }
+
+    #[test]
+    fn other_projects_keep_their_documented_pages() {
+        assert!(
+            catalog_urls("rust vec methods")[0].starts_with("https://doc.rust-lang.org/std/vec/")
+        );
+        assert_eq!(
+            catalog_urls("django queries")[0],
+            "https://docs.djangoproject.com/en/6.1/topics/db/queries/"
+        );
+        assert!(catalog_urls("kubernetes pods")[0].contains("/pod-v1/"));
+        assert_eq!(
+            catalog_urls("django tutorial"),
+            ["https://www.djangoproject.com/start/"]
+        );
+    }
+
+    #[test]
+    fn page_kind_bias_is_neutral_without_a_matching_directory() {
+        assert_eq!(
+            page_kind_bias("https://a.test/docs/x.html", true, false),
+            0.0
+        );
+        assert!(page_kind_bias("https://a.test/faq/x.html", false, false) < 0.0);
+        assert_eq!(
+            page_kind_bias("https://a.test/faq/x.html", false, true),
+            0.0
+        );
+        assert!(page_kind_bias("https://a.test/guide/x.html", true, false) > 0.0);
     }
 
     #[test]
