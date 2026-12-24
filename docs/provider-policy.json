@@ -231,7 +231,7 @@
       ],
       "access_scope": "documented_api_with_conditions",
       "review_scope": "Documented search/metadata retrieval and bounded operational caching; operator quotas, content licences and deployment-specific restrictions remain conditions. No blanket storage, commercial-reuse or training licence.",
-      "source_sha256": "da746038dde7e802006c7f72e46e53c2f0e7e5b8cda9da82eed73f0f2b60d281",
+      "source_sha256": "e8d65e41e94503fb575805a185ac0c5755ee8f92df3d48c317b63b3e067f159e",
       "authentication": "No credentials sent by this search adapter",
       "quota": "Endpoint limits can change; obey delay and rate-reduction responses",
       "retention_and_redistribution": "Content-license conditions apply to cached and republished text; generally CC BY-SA 4.0 with project and imported-content exceptions",
@@ -259,7 +259,7 @@
       ],
       "access_scope": "documented_api_with_conditions",
       "review_scope": "Documented search/metadata retrieval and bounded operational caching; operator quotas, content licences and deployment-specific restrictions remain conditions. No blanket storage, commercial-reuse or training licence.",
-      "source_sha256": "da746038dde7e802006c7f72e46e53c2f0e7e5b8cda9da82eed73f0f2b60d281"
+      "source_sha256": "e8d65e41e94503fb575805a185ac0c5755ee8f92df3d48c317b63b3e067f159e"
     },
     "wikipedia_any": {
       "request_url": "https://{language}.wikipedia.org/w/api.php (any-words variant)",
@@ -278,7 +278,7 @@
       ],
       "access_scope": "documented_api_with_conditions",
       "review_scope": "Documented search/metadata retrieval and bounded operational caching; operator quotas, content licences and deployment-specific restrictions remain conditions. No blanket storage, commercial-reuse or training licence.",
-      "source_sha256": "da746038dde7e802006c7f72e46e53c2f0e7e5b8cda9da82eed73f0f2b60d281"
+      "source_sha256": "e8d65e41e94503fb575805a185ac0c5755ee8f92df3d48c317b63b3e067f159e"
     },
     "wikidata": {
       "request_url": "https://www.wikidata.org/w/api.php",
@@ -343,7 +343,7 @@
       ],
       "access_scope": "documented_api_with_rate_limits",
       "review_scope": "Documented search/metadata retrieval and bounded operational caching; operator quotas, content licences and deployment-specific restrictions remain conditions. No blanket storage, commercial-reuse or training licence.",
-      "source_sha256": "505d890d038a8335c502f0e6a3001de2bd7dd6decc7ba18fd3b898eaba40d258"
+      "source_sha256": "9330d8dd98e0e5e630ec7989700318bb1464e116a323ada36dce2b732f5ecac2"
     },
     "stackexchange": {
       "request_url": "https://api.stackexchange.com/2.3/search/advanced",
@@ -1666,7 +1666,7 @@
       ],
       "access_scope": "local_data",
       "review_scope": "Links and titles that projects publish for discovery. No licence to the linked pages is implied.",
-      "source_sha256": "3c817c17c1e5bc6572113922967030507f57a394612e11ac8c9f7b5819bb9119"
+      "source_sha256": "38b1a43a6cd1d5349b5e0ee53ae557b127c54b25c30e7682c01ffbcb1263851b"
     },
     "resolver": {
       "request_url": "local://resolver",
