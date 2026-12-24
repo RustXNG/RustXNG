@@ -1317,8 +1317,11 @@ impl Searcher {
         if mode == SearchMode::LocalFirst && (!engines.is_empty() || routed.is_some()) {
             response.fallback_used = response.fallback_used.map(|_| true);
         }
-        // The official-site lookup starts as soon as Wikipedia has answered,
-        // not after the slowest engine.
+        // Wikipedia articles can lack P856. Run the explicit lookup independently.
+        let mut entity_tasks = tokio::task::JoinSet::new();
+        if external_allowed && !request.site_retry_done {
+            self.start_official_entity_lookup(&request, &mut entity_tasks);
+        }
         let official_tasks = std::sync::Mutex::new(tokio::task::JoinSet::new());
         let start_official = |outcome: &EngineOutcome| {
             if let Ok(mut tasks) = official_tasks.lock() {
@@ -1374,12 +1377,7 @@ impl Searcher {
         for outcome in &outcomes {
             start_official(outcome);
         }
-        // A query that names the official site keeps its lookup even when
-        // no Wikipedia or Wikidata result named the entity.
-        if let Ok(mut tasks) = official_tasks.lock() {
-            self.start_official_entity_lookup(&request, &mut tasks);
-        }
-        let mut official_tasks = official_tasks
+        let official_tasks = official_tasks
             .into_inner()
             .unwrap_or_else(|error| error.into_inner());
 
@@ -1478,27 +1476,16 @@ impl Searcher {
             response.error = Some(index_errors.join("; "));
         }
 
-        if !official_tasks.is_empty() {
-            // It started with Wikipedia's answer; give it a little more time,
-            // never past the search deadline.
-            let wait =
-                deadline
-                    .saturating_duration_since(Instant::now())
-                    .min(Duration::from_millis(
-                        self.settings.search.official_sites_wait_ms,
-                    ));
-            let found = tokio::time::timeout(wait, official_tasks.join_next()).await;
-            if let Ok(Some(Ok(found))) = found {
-                let items: Vec<EngineItem> = found.into_iter().map(EngineItem::Result).collect();
-                response.engines.push("official site".to_string());
-                container.extend(
-                    "official site",
-                    self.settings.search.official_sites_weight,
-                    items,
-                );
-            } else {
-                official_tasks.abort_all();
-            }
+        let wait = Duration::from_millis(self.settings.search.official_sites_wait_ms);
+        if let Some(items) =
+            collect_official_sites([entity_tasks, official_tasks], deadline, wait).await
+        {
+            response.engines.push("official site".to_string());
+            container.extend(
+                "official site",
+                self.settings.search.official_sites_weight,
+                items,
+            );
         }
 
         close(&mut container);
@@ -1666,9 +1653,7 @@ impl Searcher {
         !term.is_empty() && term != query_text.split_whitespace().collect::<Vec<_>>().join(" ")
     }
 
-    /// Start the official-site lookup for a query that names the official
-    /// site when no Wikipedia or Wikidata result named the entity: the
-    /// subject is searched on Wikidata directly instead.
+    /// Starts a direct Wikidata search for an explicit official-site query.
     fn start_official_entity_lookup(
         &self,
         request: &SearchRequest,
@@ -2730,6 +2715,30 @@ fn failure_kind_from_error_type(error_type: &str) -> FailureKind {
         "resting" => FailureKind::Resting,
         _ => FailureKind::Other,
     }
+}
+
+/// Collects both lookup paths in a fixed order under one shared deadline.
+async fn collect_official_sites(
+    lookups: [tokio::task::JoinSet<Vec<SearchResult>>; 2],
+    deadline: Instant,
+    wait: Duration,
+) -> Option<Vec<EngineItem>> {
+    let now = Instant::now();
+    let expires = now + wait.min(deadline.saturating_duration_since(now));
+    let mut items = None;
+    for mut tasks in lookups {
+        if tasks.is_empty() {
+            continue;
+        }
+        if let Ok(Some(Ok(found))) =
+            tokio::time::timeout_at(expires.into(), tasks.join_next()).await
+        {
+            items
+                .get_or_insert_with(Vec::new)
+                .extend(found.into_iter().map(EngineItem::Result));
+        }
+    }
+    items
 }
 
 /// The answers that are ready by `deadline`; instant ones always are.
@@ -3922,7 +3931,7 @@ mod orchestration_tests {
     }
 
     #[tokio::test]
-    async fn official_entity_lookup_starts_only_without_a_result_lookup() {
+    async fn official_entity_lookup_starts_once_for_explicit_general_queries() {
         let searcher = searcher(vec![]);
         let mut tasks = tokio::task::JoinSet::new();
         let plain = SearchRequest::new(query("気象庁 天気", &searcher.registry));
@@ -3934,13 +3943,78 @@ mod orchestration_tests {
         searcher.start_official_entity_lookup(&named, &mut tasks);
         assert!(tasks.is_empty());
 
-        let official = SearchRequest::new(query("気象庁 公式サイト", &searcher.registry));
+        let official = SearchRequest::new(query("気象庁の公式サイト", &searcher.registry));
         searcher.start_official_entity_lookup(&official, &mut tasks);
         assert_eq!(tasks.len(), 1);
-        // A lookup already started from results takes precedence.
         searcher.start_official_entity_lookup(&official, &mut tasks);
         assert_eq!(tasks.len(), 1);
         drop(tasks);
+    }
+
+    #[tokio::test]
+    async fn official_lookups_keep_ready_results_when_the_other_path_stalls() {
+        for entity_ready in [true, false] {
+            let mut ready = tokio::task::JoinSet::new();
+            ready.spawn(async { vec![SearchResult::new("https://example.org/", "Example")] });
+            let mut stalled = tokio::task::JoinSet::new();
+            stalled.spawn(std::future::pending());
+            tokio::task::yield_now().await;
+            let lookups = if entity_ready {
+                [ready, stalled]
+            } else {
+                [stalled, ready]
+            };
+            let items = collect_official_sites(lookups, Instant::now(), Duration::ZERO)
+                .await
+                .unwrap();
+            assert_eq!(items.len(), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn official_lookups_merge_overlapping_results_once() {
+        let lookups = ["entity", "article"].map(|source| {
+            let mut tasks = tokio::task::JoinSet::new();
+            tasks.spawn(async move {
+                vec![
+                    SearchResult::new("https://example.org/", "Example"),
+                    SearchResult::new(format!("https://example.org/{source}"), source),
+                ]
+            });
+            tasks
+        });
+        let wait = Duration::from_secs(1);
+        let items = collect_official_sites(lookups, Instant::now() + wait, wait)
+            .await
+            .unwrap();
+        let mut container = ResultContainer::new();
+        container.extend("official site", 1.0, items);
+        assert_eq!(container.main_results().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn resolved_identifiers_rank_first_in_general_search() {
+        let settings = Settings::defaults();
+        let resolver =
+            crate::engines::resolver::Resolver::from_config(settings.engine("resolver").unwrap())
+                .unwrap();
+        let web = FakeEngine::build("web", &["general"], 3, false);
+        let searcher = searcher(vec![web, resolver]);
+        for (text, expected) in [
+            ("rfc 9110", "https://www.rfc-editor.org/rfc/rfc9110"),
+            ("pep 8", "https://peps.python.org/pep-0008/"),
+            ("10.1038/nature12345", "https://doi.org/10.1038/nature12345"),
+            ("tokio-rs/tokio github", "https://github.com/tokio-rs/tokio"),
+        ] {
+            let request = SearchRequest::new(query(text, &searcher.registry));
+            let response = searcher.search(request).await;
+            assert!(
+                response.results.iter().any(|hit| hit.engine == "web"),
+                "{text}"
+            );
+            assert_eq!(response.results[0].engine, "resolver", "{text}");
+            assert_eq!(response.results[0].url, expected, "{text}");
+        }
     }
 
     #[test]

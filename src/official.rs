@@ -208,23 +208,29 @@ pub fn entity_id_of(url: &str) -> Option<String> {
     (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())).then(|| id.to_string())
 }
 
-/// Words that ask for an entity's own site without naming it. Longer noises
-/// come first so "公式サイト" is stripped before "公式".
+/// Longer suffixes must match before shorter ones such as "ホームページ".
 const SITE_NOISE: &[&str] = &[
-    "公式サイト",
-    "公式",
-    "ホームページ",
     "official site",
     "official",
+    "homepage",
+    "公式ウェブサイト",
+    "公式ホームページ",
+    "website",
+    "ホームページ",
+    "公式サイト",
+    "公式ページ",
+    "公式HP",
+    "公式hp",
+    "公式",
 ];
 
-/// Strip a trailing Japanese noise suffix from one word ("気象庁公式" -> "気象庁").
-/// English "official" requires a word boundary so "unofficial" stays intact.
 fn strip_site_noise(word: &str) -> &str {
-    for noise in ["公式サイト", "公式", "ホームページ"] {
-        // Only a suffix, never the whole word: "公式" alone stays to be dropped.
-        if word.len() > noise.len() && word.ends_with(noise) {
-            return &word[..word.len() - noise.len()];
+    // English terms require a word boundary so "unofficial" stays intact.
+    for &noise in SITE_NOISE {
+        if !noise.is_ascii()
+            && let Some(subject) = word.strip_suffix(noise)
+        {
+            return subject.strip_suffix(['の', 'が', 'は']).unwrap_or(subject);
         }
     }
     word
@@ -761,6 +767,31 @@ mod tests {
         assert_eq!(official_search_term("rust site"), "rust site");
         assert_eq!(official_search_term("公式"), "");
         assert_eq!(official_search_term("official site"), "");
+    }
+
+    #[test]
+    fn japanese_particles_are_removed_only_with_site_suffixes() {
+        for suffix in [
+            "の公式サイト",
+            "公式HP",
+            "の公式hp",
+            "が公式ページ",
+            "は公式ウェブサイト",
+            "の公式ホームページ",
+        ] {
+            assert_eq!(official_search_term(&format!("気象庁{suffix}")), "気象庁");
+        }
+        assert_eq!(official_search_term("東京観光の公式HP"), "東京観光");
+        for plain in ["もののけ", "東京の天気", "もの", "滋賀が", "いろは"] {
+            assert_eq!(official_search_term(plain), plain);
+        }
+    }
+
+    #[test]
+    fn english_site_terms_require_whole_words() {
+        assert_eq!(official_search_term("python official website"), "python");
+        assert_eq!(official_search_term("rust homepage"), "rust");
+        assert_eq!(official_search_term("mywebsite"), "mywebsite");
     }
 
     #[test]
