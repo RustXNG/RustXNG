@@ -53,6 +53,7 @@ pub mod crates;
 pub mod crossref;
 pub mod currency_convert;
 pub mod dailymotion;
+pub mod dblp;
 pub mod deepl;
 pub mod deepseek;
 pub mod deezer;
