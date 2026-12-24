@@ -99,7 +99,7 @@ const GENERIC_CJK: &[&str] = &[
     "문서",
 ];
 
-const BLOCK_ROWS: usize = 256;
+const BLOCK_ROWS: usize = 16;
 const JAPANESE: u8 = 1 << 7;
 const HTML: u8 = 1 << 6;
 const TOKEN_MASK: u8 = HTML - 1;
@@ -443,6 +443,32 @@ fn index<R: BufRead>(reader: impl Fn() -> R) -> io::Result<Catalog> {
     Ok(catalog)
 }
 
+/// Merge sorted `base` and `over` by row; `over` wins on the same row.
+fn override_merge(base: &[(u32, bool)], over: &[(u32, bool)], out: &mut Vec<(u32, bool)>) {
+    out.clear();
+    out.reserve(base.len() + over.len());
+    let (mut a, mut b) = (0, 0);
+    while a < base.len() && b < over.len() {
+        match base[a].0.cmp(&over[b].0) {
+            std::cmp::Ordering::Less => {
+                out.push(base[a]);
+                a += 1;
+            }
+            std::cmp::Ordering::Greater => {
+                out.push(over[b]);
+                b += 1;
+            }
+            std::cmp::Ordering::Equal => {
+                out.push(over[b]);
+                a += 1;
+                b += 1;
+            }
+        }
+    }
+    out.extend_from_slice(&base[a..]);
+    out.extend_from_slice(&over[b..]);
+}
+
 impl Catalog {
     fn term_id(&self, word: &[u8]) -> Option<usize> {
         let mut low = 0;
@@ -476,7 +502,7 @@ impl Catalog {
         inflate.reset(true);
         buf.clear();
         let data = &self.blocks[id];
-        // Stop once the furthest requested row end is available.
+        // Stop as soon as the furthest needed row end is available.
         loop {
             buf.reserve(4096);
             let consumed = inflate.total_in() as usize;
@@ -493,6 +519,7 @@ impl Catalog {
         }
     }
 
+    /// End offset of `row` within its block; `usize::MAX` marks the block end.
     fn row_end(&self, row: usize) -> usize {
         if (row + 1) % BLOCK_ROWS == 0 || row + 1 == self.row_flags.len() {
             usize::MAX
@@ -504,7 +531,7 @@ impl Catalog {
     fn row(&self, row: usize, block: &[u8]) -> Row {
         let start = self.block_row_offsets[row] as usize;
         let end = self.row_end(row).min(block.len());
-        // Decode only the requested row slice so partial inflate never splits UTF-8.
+        // Decode only this row slice so partial inflate never splits a later row's UTF-8.
         let text = std::str::from_utf8(&block[start..end]).expect("internally compressed block");
         let (suffix, title) = text.split_once('\t').unwrap();
         let project = self.projects.partition_point(|p| p.end <= row as u32);
@@ -522,6 +549,7 @@ impl Catalog {
     /// The projects a query names, and the words left once names are removed.
     fn projects(&self, query: &str) -> (HashSet<usize>, Vec<Vec<u8>>) {
         let mut rest = query.to_lowercase();
+        // contains() avoids allocating when the query has no CJK filler.
         for word in GENERIC_CJK {
             if rest.contains(word) {
                 rest = rest.replace(word, " ");
@@ -549,7 +577,7 @@ impl Catalog {
         let mut seen = HashSet::new();
         let mut scratch = Tokens::default();
         let mut left = Vec::new();
-        for (word, _taken) in words.iter().zip(&used).filter(|(_, taken)| !**taken) {
+        for (word, _) in words.iter().zip(&used).filter(|(_, taken)| !**taken) {
             scratch.clear();
             tokens_into(word, &mut scratch);
             for (_, token) in scratch.iter() {
@@ -619,29 +647,34 @@ impl Catalog {
                 Vec::new()
             };
         }
-        let ranges: Vec<_> = projects
+        let mut ranges: Vec<_> = projects
             .iter()
             .map(|&id| {
                 let p = &self.projects[id];
                 (p.start, p.end)
             })
             .collect();
+        // Sorted ranges keep hit lists row-ordered for the merges below.
+        ranges.sort_unstable();
         let size: u32 = ranges.iter().map(|(start, end)| end - start).sum();
-        let mut scores: HashMap<u32, f64> = HashMap::new();
+        // (row, share * weight) pairs in term order; one sorted pass per term
+        // replaces the per-row HashMap, keeping the same addition order.
+        let mut contributions: Vec<(u32, f64)> = Vec::new();
         let mut total = 0.0;
         // Page names often join words: "create index" is sql-createindex.
         let joined: Vec<Vec<(u32, bool)>> = terms
             .windows(2)
             .map(|pair| self.hits(&pair.concat(), &ranges))
             .collect();
+        let mut merged: Vec<(u32, bool)> = Vec::new();
         for (position, term) in terms.iter().enumerate() {
-            let mut hits: HashMap<u32, bool> = self.hits(term, &ranges).into_iter().collect();
-            for pair in joined
-                .iter()
-                .take(position + 1)
-                .skip(position.saturating_sub(1))
-            {
-                hits.extend(pair.iter().copied());
+            let first = position.saturating_sub(1);
+            let pairs = &joined[first..(position + 1).min(joined.len())];
+            let mut hits = self.hits(term, &ranges);
+            // Later pairs override earlier ones, which override the term hits.
+            for pair in pairs {
+                override_merge(&hits, pair, &mut merged);
+                std::mem::swap(&mut hits, &mut merged);
             }
             // A word the project never uses says little about which page is meant.
             let weight = if hits.is_empty() {
@@ -650,37 +683,48 @@ impl Catalog {
                 (1.0 + f64::from(size) / hits.len() as f64).ln()
             };
             total += weight;
-            for (row, in_title) in hits {
+            contributions.reserve(hits.len());
+            for &(row, in_title) in &hits {
                 let share = if in_title { 1.0 } else { KEYWORD_WEIGHT };
-                *scores.entry(row).or_default() += share * weight;
+                contributions.push((row, share * weight));
             }
         }
-        let heading_terms: Vec<&[u32]> = {
-            let mut heading = Tokens::default();
-            tokens_into(query, &mut heading);
-            heading
-                .iter()
-                .filter(|(_, word)| !GENERIC.iter().any(|g| g.as_bytes() == *word))
-                .map(|(_, word)| self.postings(word))
-                .collect()
-        };
-        let mut candidates: Vec<_> = scores
-            .into_iter()
-            .filter_map(|(row, score)| {
-                let coverage = score / total;
-                let flags = self.row_flags[row as usize];
-                if coverage < MIN_COVERAGE || (!japanese && flags & JAPANESE != 0) {
-                    return None;
-                }
-                let precision = terms.len() as f64 / (flags & TOKEN_MASK).max(1) as f64;
-                let local = if flags & JAPANESE != 0 { 0.15 } else { 0.0 };
-                let named = heading_terms
-                    .iter()
-                    .all(|rows| rows.binary_search(&((row << 1) | 1)).is_ok());
-                let exact = if named { 0.1 } else { 0.0 };
-                Some((coverage + 0.3 * precision.min(1.0) + local + exact, row))
+        let mut heading = Tokens::default();
+        tokens_into(query, &mut heading);
+        let heading_terms: Vec<&[u32]> = heading
+            .iter()
+            .filter(|(_, word)| {
+                let word = std::str::from_utf8(word).expect("tokenized text");
+                !GENERIC.contains(&word)
             })
+            .map(|(_, word)| self.postings(word))
             .collect();
+        // Stable sort keeps each row's contributions in term order, so the
+        // running sum matches the previous per-row accumulation exactly.
+        contributions.sort_by_key(|&(row, _)| row);
+        let mut candidates: Vec<(f64, u32)> = Vec::new();
+        let mut i = 0;
+        while i < contributions.len() {
+            let row = contributions[i].0;
+            let mut score = contributions[i].1;
+            i += 1;
+            while i < contributions.len() && contributions[i].0 == row {
+                score += contributions[i].1;
+                i += 1;
+            }
+            let coverage = score / total;
+            let flags = self.row_flags[row as usize];
+            if coverage < MIN_COVERAGE || (!japanese && flags & JAPANESE != 0) {
+                continue;
+            }
+            let precision = terms.len() as f64 / (flags & TOKEN_MASK).max(1) as f64;
+            let local = if flags & JAPANESE != 0 { 0.15 } else { 0.0 };
+            let named = heading_terms
+                .iter()
+                .all(|rows| rows.binary_search(&((row << 1) | 1)).is_ok());
+            let exact = if named { 0.1 } else { 0.0 };
+            candidates.push((coverage + 0.3 * precision.min(1.0) + local + exact, row));
+        }
         // Only ties at the cutoff need URLs to decide which rows survive.
         if candidates.len() > MAX_RESULTS {
             let cutoff = candidates
@@ -690,7 +734,7 @@ impl Catalog {
             candidates.retain(|&(score, _)| score >= cutoff);
         }
         candidates.sort_unstable_by_key(|&(_, row)| row);
-        // Inflate each touched block once, stopping at its furthest needed row.
+        // Inflate each touched block once, and only up to its furthest needed row.
         let mut groups: Vec<(usize, usize)> = Vec::new();
         for &(_, row) in &candidates {
             let id = row as usize / BLOCK_ROWS;
@@ -924,6 +968,20 @@ acme,acme db\tja\thttps://docs.acme.test/ja/index.html\t入門\t関数
             let url = url::Url::parse(&row.url).unwrap();
             assert!(matches!(url.scheme(), "http" | "https") && url.has_host());
             assert!(!row.title.is_empty());
+            // Partial inflation up to a row end must yield the same row.
+            if i % 997 == 0 {
+                let mut partial = Vec::new();
+                let mut inflate = flate2::Decompress::new(true);
+                catalog.decode_block(
+                    i / BLOCK_ROWS,
+                    catalog.row_end(i),
+                    &mut partial,
+                    &mut inflate,
+                );
+                let pr = catalog.row(i, &partial);
+                assert_eq!(pr.url, row.url);
+                assert_eq!(pr.title, row.title);
+            }
             Ok(())
         })
         .unwrap();

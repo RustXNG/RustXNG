@@ -1666,7 +1666,7 @@
       ],
       "access_scope": "local_data",
       "review_scope": "Links and titles that projects publish for discovery. No licence to the linked pages is implied.",
-      "source_sha256": "7d2a50bc342c61ecda30121493ba6b69ee2af572be57008c2514af4b1b6723ae"
+      "source_sha256": "aac23b67b3f93feefdcd9beb41007b300ad523e0233f750cb2873f92b33f0459"
     },
     "resolver": {
       "request_url": "local://resolver",
