@@ -256,6 +256,7 @@ pub fn build(config: &EngineConfig) -> Result<EngineHandle, String> {
         "openverse" => openverse::Openverse::from_config(config)?,
         "photon" => photon::Photon::from_config(config)?,
         "pypi" => pypi::PyPi::from_config(config)?,
+        "resolver" => resolver::Resolver::from_config(config)?,
         "semantic_scholar" => semantic_scholar::SemanticScholar::from_config(config)?,
         "stackexchange" => stackexchange::StackExchange::from_config(config)?,
         "wikicommons" => wikicommons::Wikicommons::from_config(config)?,

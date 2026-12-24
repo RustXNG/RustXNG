@@ -227,7 +227,7 @@ Select the source set with `--profile` (default: `standard`):
 
 | Profile | Command | Sources | External search |
 | --- | --- | --- | --- |
-| `standard` | `rustxng` | 39 keyless entries: documented API, RSS, or JSON endpoints and a built-in catalog of official documentation pages, plus local indexes. | Yes |
+| `standard` | `rustxng` | 41 keyless entries: documented API, RSS, or JSON endpoints, a built-in catalog of official documentation pages, and a deterministic identifier resolver, plus local indexes. | Yes |
 | `clean` | `rustxng --profile clean` | Local crawl (`rustxng-index`) and Wikipedia dump (`rustxng-wikidump`) indexes only. | No |
 | `full` | `rustxng --profile full` | All `standard` sources plus policy-reviewed optional BYOK/API sources (for example, billed Exa Search when `EXA_API_KEY` is set). No prohibited or unreviewed HTML scrapers are enabled by default. | Yes |
 

@@ -210,7 +210,7 @@
       "access_method": "MediaWiki Action API",
       "terms_url": "https://foundation.wikimedia.org/wiki/Policy:Terms_of_Use",
       "documentation_url": "https://www.mediawiki.org/wiki/API:Etiquette",
-      "review_date": "2026-12-20",
+      "review_date": "2026-12-24",
       "status": "reviewed_allowed_for_scope",
       "standard_allowed": true,
       "decision": "free_licenses_api_access_expected_identification_required",
@@ -222,7 +222,7 @@
       ],
       "access_scope": "documented_api_with_conditions",
       "review_scope": "Documented search/metadata retrieval and bounded operational caching; operator quotas, content licences and deployment-specific restrictions remain conditions. No blanket storage, commercial-reuse or training licence.",
-      "source_sha256": "7e893f29ff04fa20b48d33c0d4e7ffa6535d798c0ef835aae1806beea637affb",
+      "source_sha256": "a3e8b5a1fce98f2a551794205f166e42cfa47d1b6b7fd9e5290e2ef8e30d3ad5",
       "authentication": "No credentials sent by this search adapter",
       "quota": "Endpoint limits can change; obey delay and rate-reduction responses",
       "retention_and_redistribution": "Content-license conditions apply to cached and republished text; generally CC BY-SA 4.0 with project and imported-content exceptions",
@@ -250,7 +250,7 @@
       ],
       "access_scope": "documented_api_with_conditions",
       "review_scope": "Documented search/metadata retrieval and bounded operational caching; operator quotas, content licences and deployment-specific restrictions remain conditions. No blanket storage, commercial-reuse or training licence.",
-      "source_sha256": "7e893f29ff04fa20b48d33c0d4e7ffa6535d798c0ef835aae1806beea637affb"
+      "source_sha256": "a3e8b5a1fce98f2a551794205f166e42cfa47d1b6b7fd9e5290e2ef8e30d3ad5"
     },
     "wikipedia_any": {
       "request_url": "https://{language}.wikipedia.org/w/api.php (any-words variant)",
@@ -269,7 +269,7 @@
       ],
       "access_scope": "documented_api_with_conditions",
       "review_scope": "Documented search/metadata retrieval and bounded operational caching; operator quotas, content licences and deployment-specific restrictions remain conditions. No blanket storage, commercial-reuse or training licence.",
-      "source_sha256": "7e893f29ff04fa20b48d33c0d4e7ffa6535d798c0ef835aae1806beea637affb"
+      "source_sha256": "a3e8b5a1fce98f2a551794205f166e42cfa47d1b6b7fd9e5290e2ef8e30d3ad5"
     },
     "wikidata": {
       "request_url": "https://www.wikidata.org/w/api.php",
@@ -1634,6 +1634,23 @@
       "access_scope": "local_data",
       "review_scope": "Links and titles that projects publish for discovery. No licence to the linked pages is implied.",
       "source_sha256": "526c3f5aab2142cc5a050a621e0009cba23eafc2bba710076c54f7c5f1f30d72"
+    },
+    "resolver": {
+      "request_url": "local://resolver",
+      "access_method": "Pure local deterministic parsing; no network request at search time",
+      "terms_url": "https://www.rfc-editor.org/rfc/rfc9309",
+      "documentation_url": "https://www.rfc-editor.org/",
+      "review_date": "2026-12-24",
+      "status": "reviewed_allowed_for_scope",
+      "standard_allowed": true,
+      "decision": "canonical_identifier_urls_only_no_requests",
+      "conditions": [
+        "Makes no outbound HTTP request; constructs canonical URLs for RFC, PEP, arXiv ID, DOI, GitHub owner/repo, docs.rs crate, and pkg.go.dev module queries only",
+        "No permission to fetch, store, or redistribute linked destination pages is implied"
+      ],
+      "access_scope": "local_data",
+      "review_scope": "Local string formatting of public identifier URLs only. Destination site terms govern any subsequent fetch.",
+      "source_sha256": "e466b7fea420da5a100b061a99eb2a2868414c16146eb588b83718393163b62d"
     }
   },
   "engines": {

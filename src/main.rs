@@ -931,10 +931,10 @@ impl StopSignals {
 fn profile_notice(profile: Profile) -> Option<&'static str> {
     match profile {
         Profile::Full => Some(
-            "NOTICE: the `full` profile enables HTML providers whose terms may forbid \
-             automated access, in addition to the standard set. Review each provider's \
-             conditions in docs/PROVIDERS.md before sending queries; personal use does \
-             not override provider terms.",
+            "NOTICE: the `full` profile adds policy-reviewed optional API providers \
+             (skipped at startup when their API key is unset) to the standard set. \
+             Review each provider's terms, billing, and data-reuse conditions in \
+             docs/PROVIDERS.md before sending queries.",
         ),
         Profile::Standard | Profile::Clean => None,
     }
@@ -1006,7 +1006,7 @@ mod tests {
     #[test]
     fn full_profile_notice_warns_about_provider_terms() {
         let notice = profile_notice(Profile::Full).expect("full prints a notice");
-        assert!(notice.contains("HTML providers"), "{notice}");
+        assert!(notice.contains("optional API providers"), "{notice}");
         assert!(notice.contains("docs/PROVIDERS.md"), "{notice}");
         assert!(notice.contains("terms"), "{notice}");
         assert!(profile_notice(Profile::Standard).is_none());

@@ -315,6 +315,15 @@ shortcut = "docs"
 categories = ["general", "it"]
 weight = 2.0
 
+# Deterministic identifier resolver (RFC, PEP, arXiv ID, DOI, GitHub repo,
+# docs.rs crate, pkg.go.dev module). Pure local parsing; no requests.
+[[engines]]
+name = "resolver"
+engine = "resolver"
+shortcut = "id"
+categories = ["general", "it"]
+weight = 2.0
+
 [[engines]]
 name = "mwmbl"
 engine = "mwmbl"
