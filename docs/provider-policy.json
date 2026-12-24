@@ -246,7 +246,7 @@
       ],
       "access_scope": "conditional_api",
       "review_scope": "Documented search/metadata retrieval and bounded operational caching; operator quotas, content licences and deployment-specific restrictions remain conditions. No blanket storage, commercial-reuse or training licence.",
-      "source_sha256": "acb831988e162ff7a8010a96f18058c66fda48f672e3184daee496dea48da4d3"
+      "source_sha256": "e9740fd7e11b502be63d69a976f9519cebf59e87854545ff68fe53a981b482cb"
     },
     "wikipedia": {
       "request_url": "https://{language}.wikipedia.org/w/api.php",
@@ -569,7 +569,7 @@
       ],
       "access_scope": "documented_api_with_usage_guidelines",
       "review_scope": "Documented search/metadata retrieval and bounded operational caching; operator quotas, content licences and deployment-specific restrictions remain conditions. No blanket storage, commercial-reuse or training licence.",
-      "source_sha256": "cae35692c22594ada13839a0c7c0b562d13e941828f9fc2aa30767c0e00ac02a"
+      "source_sha256": "084c68451cf9c256cbe14ec1e87916310144a02396a165d4ec817295501a4e51"
     },
     "open_meteo": {
       "request_url": "https://api.open-meteo.com/v1/forecast",
@@ -1648,7 +1648,7 @@
         "Triggered only on Japanese queries to avoid unnecessary requests"
       ],
       "access_scope": "documented_public_government_api",
-      "source_sha256": "b361418812d6b6a1542bd1e926497d987b5902d15da30100c66754474625c07a"
+      "source_sha256": "bb13d9073a5924d17ea2a6b05576a710fbbe65ee8f07f72a16f6062ba008d1ff"
     },
     "context_dev": {
       "review_date": "2026-12-24",
@@ -1717,7 +1717,7 @@
       ],
       "access_scope": "local_data",
       "review_scope": "Local string formatting of public identifier URLs only. Destination site terms govern any subsequent fetch.",
-      "source_sha256": "f33c0a74d4dfa135adeb27b1681a1089bd4ce44f63ace8c364cc92b8ea79cde5"
+      "source_sha256": "46188b9e7fae185c5017a3405bab1775e6b47a04bc396b7cdc58f8a81bfeb750"
     },
     "dblp": {
       "request_url": "https://api.dblp.org/v1/search/publ/api",
