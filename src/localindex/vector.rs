@@ -5,8 +5,8 @@
 //! (version 2), and the normalized vector, followed by the SHA-256 of
 //! everything before it.
 
-use std::cmp::Ordering;
-use std::collections::{HashMap, HashSet, hash_map::Entry};
+use std::cmp::{Ordering, Reverse};
+use std::collections::{BinaryHeap, HashMap, HashSet, hash_map::Entry};
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::Path;
@@ -44,9 +44,9 @@ const MIN_CANDIDATES: usize = 50;
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct VectorStore {
     dimension: usize,
-    urls: Vec<String>,
+    urls: Vec<Arc<str>>,
     fingerprints: Vec<Option<u64>>,
-    positions: HashMap<String, usize>,
+    positions: HashMap<Arc<str>, usize>,
     values: Vec<f32>,
 }
 
@@ -203,7 +203,6 @@ impl VectorStore {
             return Err("checksum mismatch".to_string());
         }
         let mut rest = &content[HEADER_BYTES..];
-        let mut seen = HashSet::with_capacity(count);
         let mut urls = Vec::with_capacity(count);
         let mut fingerprints = Vec::with_capacity(count);
         let mut positions = HashMap::with_capacity(count);
@@ -215,14 +214,14 @@ impl VectorStore {
             }
             let url = std::str::from_utf8(take(&mut rest, length)?)
                 .map_err(|_| "URL is not UTF-8".to_string())?;
-            if !seen.insert(url) {
+            let url = Arc::<str>::from(url);
+            if positions.insert(Arc::clone(&url), urls.len()).is_some() {
                 return Err(format!("duplicate vector for {url}"));
             }
             let fingerprint = (version == VERSION_V2)
                 .then(|| take_u64(&mut rest))
                 .transpose()?;
-            positions.insert(url.to_string(), urls.len());
-            urls.push(url.to_string());
+            urls.push(url);
             fingerprints.push(fingerprint);
             let start = values.len();
             let (components, _) = take(&mut rest, 4 * dimension)?.as_chunks();
@@ -263,13 +262,42 @@ impl VectorStore {
     }
 
     pub fn urls(&self) -> impl Iterator<Item = &str> {
-        self.urls.iter().map(String::as_str)
+        self.urls.iter().map(AsRef::as_ref)
     }
 
     /// Returns the `top_k` most similar URLs with their cosine similarity.
     ///
     /// A query that is zero, not finite or of another dimension matches nothing.
     pub fn search(&self, query_vec: &[f32], top_k: usize) -> Vec<(String, f32)> {
+        // Only plain search can discard the tail. Hybrid search may skip stale hits.
+        if (1..=256).contains(&top_k) && top_k * 8 < self.len() {
+            if query_vec.len() != self.dimension {
+                return Vec::new();
+            }
+            let Some(query) = normalized(query_vec) else {
+                return Vec::new();
+            };
+            let mut best = BinaryHeap::with_capacity(top_k);
+            for (vector, url) in self.values.chunks_exact(self.dimension).zip(&self.urls) {
+                let score = dot(vector, &query);
+                if !score.is_finite() {
+                    continue;
+                }
+                let candidate = Reverse(Scored { score, url });
+                if best.len() < top_k {
+                    best.push(candidate);
+                } else if let Some(mut worst) = best.peek_mut()
+                    && candidate < *worst
+                {
+                    *worst = candidate;
+                }
+            }
+            return best
+                .into_sorted_vec()
+                .into_iter()
+                .map(|Reverse(hit)| (hit.url.to_string(), hit.score))
+                .collect();
+        }
         self.ranked(query_vec, top_k)
             .take(top_k)
             .map(|(url, score)| (url.to_string(), score))
@@ -891,7 +919,7 @@ mod tests {
         for n in 0..=scores.len() {
             let store = VectorStore {
                 dimension: 1,
-                urls: (0..n).rev().map(|i| format!("url{i}")).collect(),
+                urls: (0..n).rev().map(|i| Arc::from(format!("url{i}"))).collect(),
                 values: scores[..n].to_vec(),
                 ..Default::default()
             };
@@ -900,7 +928,7 @@ mod tests {
                 .iter()
                 .zip(&store.values)
                 .filter(|(_, score)| score.is_finite())
-                .map(|(url, score)| (url.clone(), *score))
+                .map(|(url, score)| (url.to_string(), *score))
                 .collect();
             expected.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
             for limit in [0, 1, 2, 3, n, n + 1, usize::MAX] {
@@ -917,6 +945,37 @@ mod tests {
                 }
             }
             assert!(store.search(&[f32::NAN], n).is_empty());
+        }
+    }
+
+    #[test]
+    fn bounded_search_matches_ranked_with_ties_and_nonfinite_scores() {
+        let n = 2051;
+        let store = VectorStore {
+            dimension: 1,
+            urls: (0..n).rev().map(|i| Arc::from(format!("url{i}"))).collect(),
+            values: [0.5, f32::NAN, -1.0, f32::INFINITY, 0.0, 0.5]
+                .into_iter()
+                .cycle()
+                .take(n)
+                .collect(),
+            ..Default::default()
+        };
+        for k in [1, 10, 200, 256, 257] {
+            let expected: Vec<_> = store
+                .ranked(&[1.0], k)
+                .take(k)
+                .map(|(url, score)| (url.to_owned(), score.to_bits()))
+                .collect();
+            let actual: Vec<_> = store
+                .search(&[1.0], k)
+                .into_iter()
+                .map(|(url, score)| (url, score.to_bits()))
+                .collect();
+            assert_eq!(actual, expected);
+        }
+        for query in [&[0.0][..], &[f32::NAN], &[1.0, 2.0]] {
+            assert!(store.search(query, 10).is_empty());
         }
     }
 

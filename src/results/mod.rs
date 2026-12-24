@@ -1304,6 +1304,42 @@ fn body_grams(content: &str) -> Option<Vec<u128>> {
     const MIN_CHARS: usize = 80;
     const GRAM: usize = 4;
     const MASK: u128 = (1 << (21 * GRAM)) - 1;
+
+    fn sorted<T: Ord>(mut keys: Vec<T>) -> Option<Vec<T>> {
+        if keys.len() < MIN_CHARS - GRAM + 1 {
+            return None;
+        }
+        keys.sort_unstable();
+        keys.dedup();
+        Some(keys)
+    }
+
+    let capacity = content.len().min(1024);
+    if content.is_ascii() {
+        if content.len() < MIN_CHARS {
+            return None;
+        }
+        let mut bytes = content
+            .bytes()
+            .filter(u8::is_ascii_alphanumeric)
+            .map(|b| b.to_ascii_lowercase());
+        let mut key = u32::from_be_bytes([0, bytes.next()?, bytes.next()?, bytes.next()?]);
+        let mut keys = Vec::with_capacity(capacity);
+        for byte in bytes {
+            key = (key << 8) | u32::from(byte);
+            keys.push(key);
+        }
+        // Big-endian ASCII keys sort in Unicode order. Widen only the unique grams.
+        return Some(
+            sorted(keys)?
+                .into_iter()
+                .map(|key| {
+                    let [a, b, c, d] = key.to_be_bytes().map(u128::from);
+                    (a << 63) | (b << 42) | (c << 21) | d
+                })
+                .collect(),
+        );
+    }
     let mut normalized = content
         .chars()
         .filter(|character| character.is_alphanumeric())
@@ -1312,17 +1348,12 @@ fn body_grams(content: &str) -> Option<Vec<u128>> {
     for _ in 1..GRAM {
         key = (key << 21) | u128::from(normalized.next()?);
     }
-    let mut keys = Vec::with_capacity(content.len().min(1024));
+    let mut keys = Vec::with_capacity(capacity);
     normalized.for_each(|character| {
         key = ((key << 21) | u128::from(character)) & MASK;
         keys.push(key);
     });
-    if keys.len() < MIN_CHARS - GRAM + 1 {
-        return None;
-    }
-    keys.sort_unstable();
-    keys.dedup();
-    Some(keys)
+    sorted(keys)
 }
 
 /// Search engines wrap outbound links in their own redirector
@@ -3382,6 +3413,9 @@ mod tests {
             "aB3".into(),
             "abcd".into(),
             "A".repeat(79),
+            "A!".repeat(79),
+            "Z9-a".repeat(27),
+            (0..=127).map(char::from).cycle().take(2048).collect(),
             "Ab01".repeat(20),
             "abcDEF 123, 456!".repeat(10),
             "漢字かなカナ中文".repeat(10),
