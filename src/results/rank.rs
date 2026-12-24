@@ -549,6 +549,12 @@ pub(super) fn score_candidate(
         // Apply the page-type demotion before the resolver floor: a resolver
         // URL is the page the query named, so it keeps the full canonical lift.
         raw += glossary_stub_penalty(query, &result.url);
+        if let Some(floor) = official_authority_floor(query, result, rel) {
+            raw = raw.max(floor);
+        }
+        raw += mdn_off_topic_penalty(query, &result.url)
+            + tag_archive_penalty(query, &result.url)
+            + generic_wikipedia_penalty(query, &result.url, &result.title);
         if result.engines.iter().any(|engine| engine == "resolver") {
             raw = raw.max(1.0);
         }
@@ -978,6 +984,213 @@ fn glossary_stub_penalty(query: &str, url: &str) -> f64 {
     -0.08
 }
 
+/// ASCII alphanumeric words of a lowercase query.
+fn ascii_words(lower: &str) -> impl Iterator<Item = &str> {
+    lower
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|word| !word.is_empty())
+}
+
+const WEB_DEV_WORDS: &[&str] = &[
+    "mdn",
+    "html",
+    "css",
+    "js",
+    "javascript",
+    "typescript",
+    "dom",
+    "svg",
+    "mathml",
+    "canvas",
+    "webgl",
+    "webgpu",
+    "wasm",
+    "web",
+    "http",
+    "https",
+    "fetch",
+    "promise",
+    "array",
+    "json",
+    "cors",
+    "aria",
+    "api",
+    "django",
+    "express",
+    "react",
+    "node",
+    "python",
+    "rust",
+];
+
+const WEB_DEV_CJK: &[&str] = &[
+    "配列",
+    "要素",
+    "タグ",
+    "関数",
+    "非同期",
+    "スタイル",
+    "ブラウザ",
+    "ウェブ",
+    "スクリプト",
+    "배열",
+    "함수",
+    "요소",
+    "웹",
+];
+
+const NON_TECH_WORDS: &[&str] = &[
+    "観光",
+    "図書館",
+    "営業時間",
+    "時刻表",
+    "そば",
+    "うどん",
+    "ラーメン",
+    "カフェ",
+    "ランチ",
+    "レストラン",
+    "駐輪場",
+    "駐車場",
+    "入園料",
+    "運賃",
+    "確定申告",
+    "手数料",
+    "料金",
+    "価格",
+    "旅行",
+    "ホテル",
+    "温泉",
+    "桜",
+    "紅葉",
+    "天気",
+    "맛집",
+    "관광",
+    "도서관",
+    "요금",
+    "영업시간",
+];
+
+/// MDN matches on incidental words (公式, library, time) of regional or
+/// pricing queries; demote it unless the query shows any web-dev signal.
+fn mdn_off_topic_penalty(query: &str, url: &str) -> f64 {
+    if host_of(url).as_deref() != Some("developer.mozilla.org") {
+        return 0.0;
+    }
+    let lower = query.to_lowercase();
+    let tech = ascii_words(&lower).any(|word| WEB_DEV_WORDS.contains(&word))
+        || WEB_DEV_CJK.iter().any(|word| lower.contains(word));
+    let non_tech = NON_TECH_WORDS.iter().any(|word| lower.contains(word));
+    if !tech && non_tech { -0.8 } else { 0.0 }
+}
+
+/// Demotes `/tag/`, `/tags/` and `/category/` archive pages unless asked for.
+fn tag_archive_penalty(query: &str, url: &str) -> f64 {
+    let lower_url = url.to_lowercase();
+    let rest = lower_url
+        .split_once("://")
+        .map_or(lower_url.as_str(), |(_, rest)| rest);
+    let path = rest.split(['?', '#']).next().unwrap_or(rest);
+    let path = path.find('/').map_or("", |at| &path[at..]);
+    if !["/tag/", "/tags/", "/category/"]
+        .iter()
+        .any(|segment| path.contains(segment))
+    {
+        return 0.0;
+    }
+    let lower = query.to_lowercase();
+    if ascii_words(&lower).any(|word| matches!(word, "tag" | "tags" | "category"))
+        || lower.contains("タグ")
+        || lower.contains("カテゴリ")
+    {
+        return 0.0;
+    }
+    -0.25
+}
+
+const OFFICIAL_INTENT: &[&str] = &[
+    "公式",
+    "official",
+    "料金",
+    "価格",
+    "手数料",
+    "プラン",
+    "pricing",
+    "price",
+    "fees",
+    "確定申告",
+    "営業時間",
+    "時刻表",
+    "入園料",
+    "運賃",
+];
+
+fn official_intent(lower: &str) -> bool {
+    OFFICIAL_INTENT.iter().any(|word| lower.contains(word))
+        && !ascii_words(lower).any(|word| matches!(word, "github" | "arxiv" | "wikipedia"))
+}
+
+/// Raw authority floor for official-site and public-agency hits on
+/// official, pricing or facility queries.
+fn official_authority_floor(query: &str, result: &SearchResult, rel: f64) -> Option<f64> {
+    let lower = query.to_lowercase();
+    if !official_intent(&lower) {
+        return None;
+    }
+    let official = result
+        .engines
+        .iter()
+        .any(|engine| engine == "official site");
+    let public = rel > 0.0
+        && host_of(&result.url).is_some_and(|host| {
+            [".go.jp", ".gov", ".lg.jp"]
+                .iter()
+                .any(|suffix| host.ends_with(suffix))
+        });
+    (official || public).then_some(0.95)
+}
+
+const GENERIC_SUBJECT_FILLER: &[&str] = &[
+    "api", "sdk", "cli", "web", "app", "doc", "docs", "official", "pricing", "price", "plan",
+    "plans", "fee", "fees", "cost", "pro", "max", "free", "new",
+];
+
+/// Demotes Wikipedia articles that mention none of the Latin subject words of
+/// a pricing or official query (generic topic hits, not the named product).
+fn generic_wikipedia_penalty(query: &str, url: &str, title: &str) -> f64 {
+    if !host_of(url).is_some_and(|host| host.ends_with(".wikipedia.org")) {
+        return 0.0;
+    }
+    let lower = query.to_lowercase();
+    let intent = [
+        "料金",
+        "価格",
+        "手数料",
+        "プラン",
+        "pricing",
+        "price",
+        "公式",
+        "official",
+    ]
+    .iter()
+    .any(|word| lower.contains(word));
+    if !intent || lower.contains("wikipedia") {
+        return 0.0;
+    }
+    let subjects: Vec<&str> = ascii_words(&lower)
+        .filter(|word| word.len() >= 3 && !GENERIC_SUBJECT_FILLER.contains(word))
+        .collect();
+    if subjects.is_empty() {
+        return 0.0;
+    }
+    let haystack = format!("{url} {title}").to_lowercase();
+    if subjects.iter().any(|word| haystack.contains(word)) {
+        0.0
+    } else {
+        -0.35
+    }
+}
+
 /// Penalty for a Wikipedia edition that does not match the query language.
 ///
 /// A Czech or Gan Wikipedia article is almost never the answer to an English,
@@ -1385,6 +1598,110 @@ mod tests {
 
     use super::super::ResultContainer;
     use crate::engine::EngineItem;
+
+    fn authority_total(query: &str, url: &str, title: &str, engines: &[&str]) -> f64 {
+        let result = SearchResult {
+            url: url.into(),
+            title: title.into(),
+            engine: engines[0].into(),
+            engines: engines.iter().map(|e| (*e).into()).collect(),
+            positions: vec![1],
+            ..SearchResult::default()
+        };
+        let options = RankingOptions {
+            authority: 1.0,
+            ..Default::default()
+        };
+        let (_, score, _) = score_candidate(
+            &result,
+            0.0,
+            &query_terms(query),
+            query,
+            &options,
+            &RankingSignals::new(query, None),
+            Utc::now(),
+        );
+        score.total()
+    }
+
+    #[test]
+    fn mdn_is_demoted_only_for_non_tech_queries() {
+        for (query, url) in [
+            (
+                "新潟市立図書館 営業時間",
+                "https://developer.mozilla.org/ja/docs/Learn/Django/Tutorial/Local_library_website",
+            ),
+            (
+                "東京 観光 公式",
+                "https://developer.mozilla.org/ja/docs/Web/MathML/Tutorials/Quadratic",
+            ),
+            (
+                "富山 路面電車 時刻表",
+                "https://developer.mozilla.org/ja/docs/Web/HTML/Element/time",
+            ),
+        ] {
+            assert_eq!(mdn_off_topic_penalty(query, url), -0.8, "{query}");
+            let other = "https://example.jp/page";
+            assert!(
+                authority_total(query, url, "t", &["mdn"])
+                    < authority_total(query, other, "t", &["bing"]),
+                "{query}"
+            );
+        }
+        let mdn = "https://developer.mozilla.org/en-US/docs/Web/API/Fetch_API";
+        for query in ["mdn javascript 配列", "mdn fetch api", "配列 観光"] {
+            assert_eq!(mdn_off_topic_penalty(query, mdn), 0.0, "{query}");
+        }
+        assert_eq!(
+            mdn_off_topic_penalty("東京 観光", "https://example.jp/"),
+            0.0
+        );
+    }
+
+    #[test]
+    fn official_site_beats_tag_archive() {
+        let query = "国税庁 確定申告 公式";
+        let tag = "https://jisin.jp/tag/国税庁/?hw=確定申告";
+        assert_eq!(tag_archive_penalty(query, tag), -0.25);
+        assert_eq!(tag_archive_penalty("tag 国税庁", tag), 0.0);
+        let official = authority_total(
+            query,
+            "https://www.nta.go.jp/ja",
+            "国税庁",
+            &["official site"],
+        );
+        let tabloid = authority_total(query, tag, "国税庁 確定申告", &["bing"]);
+        assert!(official > tabloid);
+        let gov = authority_total(query, "https://www.nta.go.jp/taxes/", "確定申告", &["bing"]);
+        assert!(gov > tabloid);
+    }
+
+    #[test]
+    fn generic_wikipedia_loses_to_named_product_on_pricing_queries() {
+        let query = "OpenAI API 料金 公式";
+        let wiki = "https://ja.wikipedia.org/wiki/アプリケーションプログラミングインタフェース";
+        assert_eq!(generic_wikipedia_penalty(query, wiki, "API"), -0.35);
+        assert!(
+            authority_total(
+                query,
+                "https://openai.com/api/pricing/",
+                "API Pricing",
+                &["bing"]
+            ) > authority_total(query, wiki, "API", &["wikipedia"])
+        );
+        let query = "Supabase 料金 プラン";
+        let kiro = "https://ja.wikipedia.org/wiki/Kiro";
+        assert_eq!(generic_wikipedia_penalty(query, kiro, "Kiro"), -0.35);
+        assert!(
+            authority_total(query, "https://supabase.com/pricing", "Pricing", &["bing"])
+                > authority_total(query, kiro, "Kiro", &["wikipedia"])
+        );
+        assert_eq!(
+            generic_wikipedia_penalty(query, "https://en.wikipedia.org/wiki/Supabase", "Supabase"),
+            0.0
+        );
+        assert_eq!(generic_wikipedia_penalty("Rust 入門", kiro, "Kiro"), 0.0);
+    }
 
     #[test]
     fn reciprocal_ranks_discount_late_votes_without_counting_sources_twice() {
