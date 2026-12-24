@@ -92,11 +92,143 @@ const GENERIC_CJK: &[&str] = &[
     "日本語",
     "とは",
     "サイト",
-    "チュートリアル",
     "ガイド",
     "方法",
+    "一覧",
+    "書き方",
+    "参照",
+    "手順",
+    "概要",
+    "基本",
+    "解説",
     "공식",
+    "가이드",
+    "입문",
+    "레퍼런스",
+    "참조",
+    "설명",
+    "사용법",
+    "기본",
+    "개요",
+    "목록",
+    "한국어",
+    "방법",
     "문서",
+];
+
+// Sorted by source. English aliases use the same singular forms as tokens_into.
+const CJK_TERMS: &[(&str, &[&str])] = &[
+    ("インストール", &["install"]),
+    ("インデックス", &["index", "indexing"]),
+    ("エラー", &["error"]),
+    ("カーネル", &["kernel"]),
+    ("キャッシュ", &["cache", "caching"]),
+    ("クエリ", &["query"]),
+    ("クラス", &["class"]),
+    ("コンパイラ", &["compiler"]),
+    ("コンパイル", &["compile", "compiler"]),
+    ("ジェネリクス", &["generic"]),
+    ("スキーマ", &["schema"]),
+    ("スケジューラ", &["scheduler"]),
+    ("スレッド", &["thread"]),
+    ("チュートリアル", &["tutorial"]),
+    ("テスト", &["test", "testing"]),
+    ("ディレクティブ", &["directive"]),
+    ("デプロイ", &["deploy", "deployment"]),
+    ("トレイト", &["trait"]),
+    ("ネットワーク", &["network"]),
+    ("ハンドブック", &["handbook"]),
+    ("パッケージ", &["package"]),
+    ("ファイル", &["file"]),
+    ("フック", &["hook"]),
+    ("マイグレーション", &["migration"]),
+    ("マクロ", &["macro"]),
+    ("マニフェスト", &["manifest"]),
+    ("ミドルウェア", &["middleware"]),
+    ("メソッド", &["method"]),
+    ("メモリ", &["memory"]),
+    ("モジュール", &["module"]),
+    ("ライフタイム", &["lifetime"]),
+    ("ランタイム", &["runtime"]),
+    ("リスト", &["list"]),
+    ("ルーティング", &["routing", "route"]),
+    ("ログ", &["log", "logging"]),
+    ("並列", &["concurrency", "parallel"]),
+    ("例外", &["exception"]),
+    ("借用", &["borrowing", "borrow"]),
+    ("列挙型", &["enum"]),
+    ("型", &["type"]),
+    ("型ヒント", &["typing", "type"]),
+    ("所有権", &["ownership"]),
+    ("文字列", &["string"]),
+    ("日付", &["date", "datetime"]),
+    ("検索", &["search"]),
+    ("構造体", &["struct"]),
+    ("正規表現", &["regex"]),
+    ("索引", &["indexing", "index"]),
+    ("設定", &["config", "configuration"]),
+    ("認証", &["auth", "authentication"]),
+    ("辞書", &["dict", "dictionary"]),
+    ("配列", &["array"]),
+    ("関数", &["function"]),
+    ("非同期", &["async", "asynchronous"]),
+    ("非同期処理", &["async", "promise"]),
+    ("검색", &["search"]),
+    ("구조체", &["struct"]),
+    ("날짜", &["date", "datetime"]),
+    ("네트워크", &["network"]),
+    ("딕셔너리", &["dict", "dictionary"]),
+    ("라우팅", &["routing", "route"]),
+    ("라이프타임", &["lifetime"]),
+    ("러스트", &["rust"]),
+    ("런타임", &["runtime"]),
+    ("로그", &["log", "logging"]),
+    ("리스트", &["list"]),
+    ("마이그레이션", &["migration"]),
+    ("매니페스트", &["manifest"]),
+    ("매크로", &["macro"]),
+    ("메모리", &["memory"]),
+    ("메서드", &["method"]),
+    ("모듈", &["module"]),
+    ("문자열", &["string"]),
+    ("미들웨어", &["middleware"]),
+    ("배열", &["array"]),
+    ("배포", &["deploy", "deployment"]),
+    ("병렬", &["concurrency", "parallel"]),
+    ("비동기", &["async", "asynchronous"]),
+    ("비동기처리", &["async", "promise"]),
+    ("빌림", &["borrowing", "borrow"]),
+    ("설정", &["config", "configuration"]),
+    ("설치", &["install"]),
+    ("소유권", &["ownership"]),
+    ("스레드", &["thread"]),
+    ("스케줄러", &["scheduler"]),
+    ("스키마", &["schema"]),
+    ("열거형", &["enum"]),
+    ("예외", &["exception"]),
+    ("오류", &["error"]),
+    ("인덱스", &["index", "indexing"]),
+    ("인덱싱", &["indexing", "index"]),
+    ("인증", &["auth", "authentication"]),
+    ("정규식", &["regex"]),
+    ("제네릭", &["generic"]),
+    ("지시어", &["directive"]),
+    ("캐시", &["cache", "caching"]),
+    ("커널", &["kernel"]),
+    ("컴파일", &["compile", "compiler"]),
+    ("컴파일러", &["compiler"]),
+    ("쿼리", &["query"]),
+    ("클래스", &["class"]),
+    ("타입", &["type", "typing"]),
+    ("타입힌트", &["typing", "type"]),
+    ("테스트", &["test", "testing"]),
+    ("튜토리얼", &["tutorial"]),
+    ("트레이트", &["trait"]),
+    ("파일", &["file"]),
+    ("패키지", &["package"]),
+    ("함수", &["function"]),
+    ("핸드북", &["handbook"]),
+    ("훅", &["hook"]),
 ];
 
 const BLOCK_ROWS: usize = 16;
@@ -133,8 +265,71 @@ struct Catalog {
     blocks: Vec<Box<[u8]>>,
 }
 
+fn is_japanese(c: char) -> bool {
+    matches!(c as u32, 0x3040..=0x30ff | 0x3400..=0x9fff)
+}
+
 fn is_cjk(c: char) -> bool {
-    matches!(c as u32, 0x3040..=0x30ff | 0x3400..=0x9fff | 0xac00..=0xd7ff)
+    is_japanese(c) || matches!(c as u32, 0xac00..=0xd7ff)
+}
+
+fn aliases(word: &[u8]) -> Option<&'static [&'static str]> {
+    CJK_TERMS
+        .binary_search_by_key(&word, |&(source, _)| source.as_bytes())
+        .ok()
+        .map(|i| CJK_TERMS[i].1)
+}
+
+fn split_cjk_word<'a>(word: &'a str, words: &mut Vec<&'a str>) {
+    let mut start = 0;
+    let mut previous_cjk = false;
+    for (i, c) in word.char_indices() {
+        if i < start {
+            continue;
+        }
+        let cjk = is_cjk(c);
+        let filler = if cjk {
+            GENERIC_CJK.iter().find(|&&s| word[i..].starts_with(s))
+        } else {
+            None
+        };
+        // Project names can abut a topic or a particle without a space.
+        if cjk != previous_cjk || filler.is_some() {
+            if start < i {
+                words.push(&word[start..i]);
+            }
+            start = i + filler.map_or(0, |s| s.len());
+        }
+        previous_cjk = cjk;
+    }
+    if start < word.len() {
+        words.push(&word[start..]);
+    }
+}
+
+fn query_tokens_into(word: &str, out: &mut Tokens) {
+    let mut start = 0;
+    for (i, c) in word.char_indices() {
+        if i < start || !is_cjk(c) {
+            continue;
+        }
+        let first = &word[i..i + c.len_utf8()];
+        let from = CJK_TERMS.partition_point(|&(source, _)| source < first);
+        let matched = CJK_TERMS[from..]
+            .iter()
+            .take_while(|(source, _)| source.starts_with(c))
+            .filter(|(source, _)| word[i..].starts_with(source))
+            .max_by_key(|(source, _)| source.len());
+        if let Some(&(source, _)) = matched {
+            tokens_into(&word[start..i], out);
+            // Keep the longest concept intact so aliases share one coverage weight.
+            let offset = out.bytes.len();
+            out.bytes.extend_from_slice(source.as_bytes());
+            out.spans.push((offset as u32, out.bytes.len() as u32));
+            start = i + source.len();
+        }
+    }
+    tokens_into(&word[start..], out);
 }
 
 #[derive(Default)]
@@ -546,19 +741,29 @@ impl Catalog {
         }
     }
 
-    /// The projects a query names, and the words left once names are removed.
-    fn projects(&self, query: &str) -> (HashSet<usize>, Vec<Vec<u8>>) {
-        let mut rest = query.to_lowercase();
-        // contains() avoids allocating when the query has no CJK filler.
-        for word in GENERIC_CJK {
-            if rest.contains(word) {
-                rest = rest.replace(word, " ");
+    fn project_name(&self, word: &str) -> Option<&Vec<usize>> {
+        self.names.get(word).or_else(|| {
+            let (stem, extension) = word.rsplit_once('.')?;
+            match extension {
+                "toml" | "json" | "yaml" | "yml" | "cfg" | "ini" | "conf" => self.names.get(stem),
+                _ => None,
             }
-        }
-        let words: Vec<&str> = rest
+        })
+    }
+
+    fn projects(&self, query: &str, cjk: bool, mut topic: impl FnMut(&str)) -> HashSet<usize> {
+        let rest = query.to_lowercase();
+        let mut words = Vec::new();
+        for word in rest
             .split(|c: char| c.is_whitespace() || ",?!()\"'、。？".contains(c))
             .filter(|word| !word.is_empty())
-            .collect();
+        {
+            if cjk {
+                split_cjk_word(word, &mut words);
+            } else {
+                words.push(word);
+            }
+        }
         let mut projects = HashSet::new();
         let mut used = vec![false; words.len()];
         // Longer names first: "react native" is not "react".
@@ -568,40 +773,88 @@ impl Catalog {
                 if used[span.clone()].contains(&true) {
                     continue;
                 }
-                if let Some(found) = self.names.get(words[span.clone()].join(" ").as_str()) {
+                let found = if size == 1 {
+                    self.project_name(words[start])
+                } else {
+                    self.names.get(words[span.clone()].join(" ").as_str())
+                };
+                if let Some(found) = found {
                     projects.extend(found);
                     used[span].fill(true);
                 }
             }
         }
-        let mut seen = HashSet::new();
-        let mut scratch = Tokens::default();
-        let mut left = Vec::new();
-        for (word, _) in words.iter().zip(&used).filter(|(_, taken)| !**taken) {
-            scratch.clear();
-            tokens_into(word, &mut scratch);
-            for (_, token) in scratch.iter() {
-                if !GENERIC.iter().any(|g| g.as_bytes() == token) && seen.insert(token.to_vec()) {
-                    left.push(token.to_vec());
+        if cjk && projects.is_empty() {
+            for (i, word) in words.iter().enumerate() {
+                if let Some(names) = aliases(word.as_bytes())
+                    && let Some(found) = names.iter().find_map(|&name| self.names.get(name))
+                {
+                    projects.extend(found);
+                    used[i] = true;
+                    break;
                 }
             }
         }
-        (projects, left)
+        for (word, taken) in words.into_iter().zip(used) {
+            if !taken {
+                topic(word);
+            }
+        }
+        projects
     }
 
     /// Rows holding `term` inside the ranges, and whether the title holds it.
-    fn hits(&self, term: &[u8], ranges: &[(u32, u32)]) -> Vec<(u32, bool)> {
+    fn hits(&self, term: &[u8], ranges: &[(u32, u32)]) -> impl Iterator<Item = (u32, bool)> {
         let rows = self.postings(term);
-        ranges
-            .iter()
-            .flat_map(|(start, end)| {
-                let from = rows.partition_point(|&value| value >> 1 < *start);
-                let to = rows.partition_point(|&value| value >> 1 < *end);
-                rows[from..to]
-                    .iter()
-                    .map(|&value| (value >> 1, value & 1 != 0))
-            })
-            .collect()
+        ranges.iter().flat_map(move |(start, end)| {
+            let from = rows.partition_point(|&value| value >> 1 < *start);
+            let to = rows.partition_point(|&value| value >> 1 < *end);
+            rows[from..to]
+                .iter()
+                .map(|&value| (value >> 1, value & 1 != 0))
+        })
+    }
+
+    fn concept_hits(
+        &self,
+        term: &[u8],
+        aliases: &[&str],
+        ranges: &[(u32, u32)],
+        prefer_local: bool,
+    ) -> Vec<(u32, bool)> {
+        // Each mapped character occupies three bytes. Native titles use overlapping bigrams.
+        let mut bigrams = term.windows(6).step_by(3);
+        let mut hits = Vec::new();
+        if let Some(first) = bigrams.next() {
+            hits.extend(self.hits(first, ranges));
+            for bigram in bigrams {
+                if hits.is_empty() {
+                    break;
+                }
+                let rows = self.postings(bigram);
+                hits.retain_mut(|(row, title)| {
+                    let Ok(i) = rows.binary_search_by_key(row, |&value| value >> 1) else {
+                        return false;
+                    };
+                    *title &= rows[i] & 1 != 0;
+                    true
+                });
+            }
+        }
+        // A localized page can fully answer a single-concept Japanese query.
+        if prefer_local
+            && hits
+                .iter()
+                .any(|&(row, _)| self.row_flags[row as usize] & JAPANESE != 0)
+        {
+            return hits;
+        }
+        for alias in aliases {
+            hits.extend(self.hits(alias.as_bytes(), ranges));
+        }
+        hits.sort_unstable_by_key(|&(row, title)| (row, !title));
+        hits.dedup_by_key(|(row, _)| *row);
+        hits
     }
 
     fn entry_point(&self, projects: &HashSet<usize>, japanese: bool) -> Option<Row> {
@@ -629,11 +882,25 @@ impl Catalog {
     }
 
     fn search(&self, query: &str) -> Vec<Row> {
-        let (projects, terms) = self.projects(query);
+        let cjk = query.chars().any(is_cjk);
+        let japanese = cjk && query.chars().any(is_japanese);
+        let mut scratch = Tokens::default();
+        let projects = self.projects(query, cjk, |word| {
+            if cjk {
+                query_tokens_into(word, &mut scratch);
+            } else {
+                tokens_into(word, &mut scratch);
+            }
+        });
         if projects.is_empty() {
             return Vec::new();
         }
-        let japanese = query.chars().any(is_cjk);
+        let mut seen = HashSet::new();
+        let terms: Vec<_> = scratch
+            .iter()
+            .map(|(_, word)| word)
+            .filter(|word| !GENERIC.iter().any(|g| g.as_bytes() == *word) && seen.insert(*word))
+            .collect();
         if terms.is_empty() {
             // Only "<project> documentation" asks for the entry point.
             let lower = query.to_lowercase();
@@ -664,15 +931,22 @@ impl Catalog {
         // Page names often join words: "create index" is sql-createindex.
         let joined: Vec<Vec<(u32, bool)>> = terms
             .windows(2)
-            .map(|pair| self.hits(&pair.concat(), &ranges))
+            .map(|pair| self.hits(&pair.concat(), &ranges).collect())
             .collect();
         let mut merged: Vec<(u32, bool)> = Vec::new();
         for (position, term) in terms.iter().enumerate() {
             let first = position.saturating_sub(1);
             let pairs = &joined[first..(position + 1).min(joined.len())];
-            let mut hits = self.hits(term, &ranges);
+            let mut hits = if cjk
+                && !term.is_ascii()
+                && let Some(equivalents) = aliases(term)
+            {
+                self.concept_hits(term, equivalents, &ranges, japanese && terms.len() == 1)
+            } else {
+                self.hits(term, &ranges).collect()
+            };
             // Later pairs override earlier ones, which override the term hits.
-            for pair in pairs {
+            for pair in pairs.iter().filter(|pair| !pair.is_empty()) {
                 override_merge(&hits, pair, &mut merged);
                 std::mem::swap(&mut hits, &mut merged);
             }
@@ -803,7 +1077,12 @@ impl Engine for DocCatalog {
     }
 
     fn is_applicable(&self, query: &Query) -> bool {
-        catalog().is_some_and(|catalog| !catalog.projects(&query.query_text()).0.is_empty())
+        catalog().is_some_and(|catalog| {
+            let text = query.query_text();
+            !catalog
+                .projects(&text, text.chars().any(is_cjk), |_| {})
+                .is_empty()
+        })
     }
 
     fn is_offline(&self) -> bool {
@@ -884,6 +1163,137 @@ other\ten\thttps://other.test/docs/json\tjson
                 .iter()
                 .any(|url| url.contains("/ja/"))
         );
+    }
+
+    const ENGLISH: &str = "\
+acme\ten\thttps://acme.test/\tHome
+acme\ten\thttps://acme.test/ownership\tOwnership and Borrowing
+acme\ten\thttps://acme.test/async\tAsynchronous Runtime
+acme\ten\thttps://acme.test/config\tConfiguration
+acme\ten\thttps://acme.test/tutorial\tTutorial
+acme\ten\thttps://acme.test/arrays\tArray Indexing
+acme\ten\thttps://acme.test/promises\tPromises
+acme\ten\thttps://acme.test/types\tTypes
+acme\ten\thttps://acme.test/enum\tEnums
+acme\ten\thttps://acme.test/borrow\tBorrow
+acme\ten\thttps://acme.test/hooks\tHooks
+";
+
+    #[test]
+    fn bridges_japanese_and_korean_topics_to_english() {
+        let catalog = index(|| ENGLISH.as_bytes()).unwrap();
+        for (query, title) in [
+            ("acme 所有権 借用", "Ownership and Borrowing"),
+            ("acme 非同期 ランタイム", "Asynchronous Runtime"),
+            ("acme.toml 設定", "Configuration"),
+            ("acme 소유권 빌림", "Ownership and Borrowing"),
+            ("acme 튜토리얼 문서", "Tutorial"),
+            ("acme 배열 인덱싱", "Array Indexing"),
+            ("acme 所有権と借用の概要", "Ownership and Borrowing"),
+            ("acmeの所有権と借用", "Ownership and Borrowing"),
+            ("acme 비동기런타임 사용법", "Asynchronous Runtime"),
+            ("acme チュートリアル 一覧", "Tutorial"),
+            ("acme 型", "Types"),
+            ("acme 훅", "Hooks"),
+        ] {
+            let rows = catalog.search(query);
+            assert_eq!(
+                rows.first().map(|r| r.title.as_str()),
+                Some(title),
+                "{query}"
+            );
+        }
+        assert_eq!(
+            catalog.search("acme 非同期処理"),
+            catalog.search("acme promise")
+        );
+        assert_eq!(catalog.search("acme 列挙型"), catalog.search("acme enum"));
+    }
+
+    #[test]
+    fn localized_queries_keep_native_matches_and_korean_prefers_english() {
+        let sample = "\
+rust\ten\thttps://docs.test/en\tOwnership
+rust\tja\thttps://docs.test/ja\t所有権 Ownership
+rust\tja\thttps://docs.test/other\t所有物
+";
+        let catalog = index(|| sample.as_bytes()).unwrap();
+        assert_eq!(
+            catalog.search("러스트 소유권"),
+            catalog.search("rust ownership")
+        );
+        let rows = catalog.search("rust 所有権");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].title, "所有権 Ownership");
+    }
+
+    #[test]
+    fn concepts_are_sorted_and_aliases_match_index_tokens() {
+        assert!(CJK_TERMS.windows(2).all(|pair| pair[0].0 < pair[1].0));
+        for &(source, equivalents) in CJK_TERMS {
+            let mut tokens = Tokens::default();
+            query_tokens_into(source, &mut tokens);
+            assert!(tokens.iter().map(|(_, t)| t).eq([source.as_bytes()]));
+            for alias in equivalents {
+                assert_eq!(super::tokens(alias), [*alias]);
+            }
+        }
+    }
+
+    #[test]
+    fn alias_hits_count_once_and_prefer_titles() {
+        let sample = "\
+acme\ten\thttps://acme.test/a\tConfiguration\tconfig
+acme\ten\thttps://acme.test/b\tConfig\tconfiguration
+acme\ten\thttps://acme.test/c\tOptions\tconfig configuration
+acme\ten\thttps://acme.test/d\tConfig Configuration
+acme\ten\thttps://acme.test/e\tSettings\t設定
+";
+        let catalog = index(|| sample.as_bytes()).unwrap();
+        let rows = catalog.search("acme 設定");
+        let titles: Vec<_> = rows.iter().map(|r| r.title.as_str()).collect();
+        assert_eq!(
+            titles,
+            [
+                "Configuration",
+                "Config",
+                "Config Configuration",
+                "Options",
+                "Settings"
+            ]
+        );
+    }
+
+    #[test]
+    fn filenames_fall_back_only_for_known_extensions_and_missing_names() {
+        let sample = format!("{ENGLISH}acme.ini\ten\thttps://ini.test/\tConfig\n");
+        let catalog = index(|| sample.as_bytes()).unwrap();
+        for extension in ["toml", "json", "yaml", "yml", "cfg", "conf"] {
+            assert_eq!(
+                catalog.search(&format!("ACME.{extension} 설정")),
+                catalog.search("acme configuration")
+            );
+        }
+        assert_eq!(catalog.search("acme.ini 設定")[0].url, "https://ini.test/");
+        assert!(catalog.search("acme.xml 設定").is_empty());
+        assert!(catalog.search("acme.toml").is_empty());
+    }
+
+    #[test]
+    fn english_queries_keep_literal_tokens_and_order() {
+        let catalog = index(|| ENGLISH.as_bytes()).unwrap();
+        for (query, expected) in [
+            ("acme borrow", "Borrow"),
+            ("acme borrowing", "Ownership and Borrowing"),
+            ("acme hooks hook", "Hooks"),
+            ("acme tutorial", "Home"),
+        ] {
+            let rows = catalog.search(query);
+            assert_eq!(rows.len(), 1, "{query}");
+            assert_eq!(rows[0].title, expected, "{query}");
+        }
+        assert!(catalog.search("acme config").is_empty());
+        assert!(catalog.search("acme async").is_empty());
     }
 
     #[test]
