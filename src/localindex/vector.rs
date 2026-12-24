@@ -470,7 +470,16 @@ fn take_u64(rest: &mut &[u8]) -> Result<u64, String> {
 fn has_unit_norm(vector: &[f32]) -> bool {
     // At MAX_DIMENSION each f32 lane sums at most 8192 squares (<0.05% relative
     // error near one). Keep a wider margin and use the original f64 check near either bound.
-    (0.99..=1.01).contains(&dot(vector, vector)) || (0.99..=1.01).contains(&norm(vector))
+    (0.99..=1.01).contains(&norm2(vector)) || (0.99..=1.01).contains(&norm(vector))
+}
+
+fn norm2(vector: &[f32]) -> f32 {
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
+        // SAFETY: Both target features were detected above.
+        return unsafe { norm2_avx2_fma(vector) };
+    }
+    dot(vector, vector)
 }
 
 fn norm(vector: &[f32]) -> f64 {
@@ -497,6 +506,10 @@ fn dot(left: &[f32], right: &[f32]) -> f32 {
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     {
         if is_x86_feature_detected!("avx2") {
+            if is_x86_feature_detected!("fma") {
+                // SAFETY: Both target features were detected above.
+                return unsafe { dot_avx2_fma(left, right) };
+            }
             // SAFETY: runtime check confirms AVX2 support; slices are read only within min len.
             return unsafe { dot_avx2(left, right) };
         }
@@ -557,6 +570,62 @@ unsafe fn dot_avx2(left: &[f32], right: &[f32]) -> f32 {
             .sum();
         sums.iter().sum::<f32>() + tail
     }
+}
+
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[target_feature(enable = "avx2,fma")]
+#[inline]
+unsafe fn dot_avx2_fma(left: &[f32], right: &[f32]) -> f32 {
+    #[cfg(target_arch = "x86")]
+    use std::arch::x86::*;
+    #[cfg(target_arch = "x86_64")]
+    use std::arch::x86_64::*;
+
+    let len = left.len().min(right.len());
+    let (left, left_tail) = left[..len].as_chunks::<32>();
+    let (right, right_tail) = right[..len].as_chunks::<32>();
+    let mut sums = [_mm256_setzero_ps(); 4];
+    for (a, b) in left.iter().zip(right) {
+        // Independent accumulators hide FMA latency.
+        for (i, sum) in sums.iter_mut().enumerate() {
+            // SAFETY: Each 32-element block contains four complete 8-float loads.
+            unsafe {
+                let x = _mm256_loadu_ps(a.as_ptr().add(i * 8));
+                let y = _mm256_loadu_ps(b.as_ptr().add(i * 8));
+                *sum = _mm256_fmadd_ps(x, y, *sum);
+            }
+        }
+    }
+    let (left, left_tail) = left_tail.as_chunks::<8>();
+    let (right, right_tail) = right_tail.as_chunks::<8>();
+    for (a, b) in left.iter().zip(right) {
+        // SAFETY: Each chunk contains exactly eight floats.
+        unsafe {
+            let x = _mm256_loadu_ps(a.as_ptr());
+            let y = _mm256_loadu_ps(b.as_ptr());
+            sums[0] = _mm256_fmadd_ps(x, y, sums[0]);
+        }
+    }
+    let [a, b, c, d] = sums;
+    let lanes = _mm256_add_ps(_mm256_add_ps(a, b), _mm256_add_ps(c, d));
+    let halves = _mm_add_ps(
+        _mm256_castps256_ps128(lanes),
+        _mm256_extractf128_ps(lanes, 1),
+    );
+    let pairs = _mm_add_ps(halves, _mm_movehl_ps(halves, halves));
+    let mut sum = _mm_cvtss_f32(_mm_add_ss(pairs, _mm_shuffle_ps(pairs, pairs, 1)));
+    for (a, b) in left_tail.iter().zip(right_tail) {
+        sum += a * b;
+    }
+    sum
+}
+
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[target_feature(enable = "avx2,fma")]
+unsafe fn norm2_avx2_fma(values: &[f32]) -> f32 {
+    // Inlining lets each load feed both operands of the FMA.
+    // SAFETY: Both functions require the same target features.
+    unsafe { dot_avx2_fma(values, values) }
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -842,8 +911,26 @@ mod tests {
     }
 
     #[test]
+    fn ranked_breaks_ties_across_batches_for_wide_vectors() {
+        let query = vec![1.0; 768];
+        let vector = normalized(&query).unwrap();
+        let store = VectorStore {
+            dimension: query.len(),
+            urls: vec!["c".into(), "a".into(), "b".into()],
+            values: vector.repeat(3),
+            ..Default::default()
+        };
+        assert!(
+            store
+                .ranked(&query, 1)
+                .map(|(url, _)| url)
+                .eq(["a", "b", "c"])
+        );
+    }
+
+    #[test]
     fn unit_norm_matches_f64_at_both_boundaries() {
-        for dimension in [1, 7, 8, 9, 768, MAX_DIMENSION] {
+        for dimension in [1, 7, 8, 9, 31, 32, 33, 63, 768, MAX_DIMENSION] {
             for bound in [0.99_f32, 1.01] {
                 let component = bound / (dimension as f32).sqrt();
                 for value in [component.next_down(), component, component.next_up()] {
@@ -866,7 +953,7 @@ mod tests {
     }
 
     #[test]
-    fn dot_simd_matches_scalar_across_lengths() {
+    fn dot_matches_scalar_for_exact_products() {
         for length in [0, 1, 7, 8, 9, 15, 16, 17, 127, 384, 768] {
             let a: Vec<f32> = (0..length)
                 .map(|i| ((i % 13) as f32 - 6.0) * 0.25)
@@ -881,6 +968,41 @@ mod tests {
                 want.to_bits(),
                 "len={length}: {got} != {want}"
             );
+        }
+    }
+
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[test]
+    fn avx2_kernels_match_scalar_across_lengths() {
+        if !is_x86_feature_detected!("avx2") {
+            return;
+        }
+        let mut seed = 0x1234_5678_u32;
+        let mut sample = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed as f32 / u32::MAX as f32 * 2.0 - 1.0
+        };
+        for length in (0..=200).chain(std::iter::repeat_n(768, 64)) {
+            let a: Vec<_> = (0..length).map(|_| sample()).collect();
+            let b: Vec<_> = (0..length).map(|_| sample()).collect();
+            let expected = dot_scalar(&a, &b);
+            // SAFETY: AVX2 was detected above.
+            let exact = unsafe { dot_avx2(&a, &b) };
+            assert_eq!(exact.to_bits(), expected.to_bits(), "len={length}");
+            if is_x86_feature_detected!("fma") {
+                // SAFETY: Both AVX2 and FMA were detected above.
+                let (product, squared) = unsafe { (dot_avx2_fma(&a, &b), norm2_avx2_fma(&a)) };
+                assert_eq!(dot(&a, &b).to_bits(), product.to_bits());
+                assert_eq!(norm2(&a).to_bits(), squared.to_bits());
+                for (got, want) in [(product, expected), (squared, dot_scalar(&a, &a))] {
+                    assert!(
+                        (got - want).abs() <= 1e-4_f32.max(1e-5 * want.abs()),
+                        "len={length}: {got} != {want}"
+                    );
+                }
+            }
         }
     }
 
