@@ -67,12 +67,10 @@ const GENERIC: &[&str] = &[
     "what",
     "with",
 ];
-/// Words that ask for a project's documentation as a whole.
-const DOCUMENTATION: &[&str] = &[
-    "doc",
-    "documentation",
-    "manual",
-    "tutorial",
+/// ASCII words that ask for a project's documentation as a whole (matched as tokens).
+const DOCUMENTATION_ASCII: &[&str] = &["doc", "documentation", "manual", "tutorial"];
+/// CJK words that ask for a project's documentation as a whole (matched as substrings).
+const DOCUMENTATION_CJK: &[&str] = &[
     "ドキュメント",
     "リファレンス",
     "マニュアル",
@@ -117,6 +115,34 @@ struct Catalog {
 
 fn is_cjk(c: char) -> bool {
     matches!(c as u32, 0x3040..=0x30ff | 0x3400..=0x9fff | 0xac00..=0xd7ff)
+}
+
+fn is_hangul(c: char) -> bool {
+    matches!(c as u32, 0xac00..=0xd7ff)
+}
+
+/// True for queries written in Japanese script (Kana or Kanji without Hangul).
+fn is_japanese_script(query: &str) -> bool {
+    !query.chars().any(is_hangul)
+        && query
+            .chars()
+            .any(|c| matches!(c as u32, 0x3040..=0x30ff | 0x3400..=0x9fff))
+}
+
+fn is_valid_catalog_url(url: &str) -> bool {
+    let Some(rest) = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+    else {
+        return false;
+    };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    !host.is_empty()
+        && !url.bytes().any(|b| {
+            b.is_ascii_whitespace()
+                || b.is_ascii_control()
+                || matches!(b, b'<' | b'>' | b'{' | b'}')
+        })
 }
 
 /// Folds plurals so "hooks" finds "hook"; short words stay as they are.
@@ -183,6 +209,9 @@ fn index(text: &'static str) -> Catalog {
         else {
             continue;
         };
+        if !is_valid_catalog_url(url) {
+            continue;
+        }
         let row = catalog.rows.len() as u32;
         if names != current {
             current = names;
@@ -292,15 +321,15 @@ impl Catalog {
         if projects.is_empty() {
             return Vec::new();
         }
-        let japanese = query.chars().any(is_cjk);
+        let japanese = is_japanese_script(query);
         let ranges: Vec<(u32, u32)> = projects.iter().map(|id| self.ranges[*id]).collect();
         if terms.is_empty() {
             // Only "<project> documentation" asks for the entry point.
             let lower = query.to_lowercase();
             let wanted = tokens(&lower)
                 .iter()
-                .any(|word| DOCUMENTATION.contains(&word.as_str()))
-                || DOCUMENTATION.iter().any(|word| lower.contains(word));
+                .any(|word| DOCUMENTATION_ASCII.contains(&word.as_str()))
+                || DOCUMENTATION_CJK.iter().any(|word| lower.contains(word));
             return self
                 .entry_point(&ranges, japanese)
                 .filter(|_| wanted)
@@ -322,7 +351,11 @@ impl Catalog {
                 .take(position + 1)
                 .skip(position.saturating_sub(1))
             {
-                hits.extend(pair.iter().copied());
+                for &(row, in_title) in pair {
+                    hits.entry(row)
+                        .and_modify(|existing| *existing |= in_title)
+                        .or_insert(in_title);
+                }
             }
             // A word the project never uses says little about which page is meant.
             let weight = if hits.is_empty() {
@@ -479,11 +512,82 @@ other\ten\thttps://other.test/docs/json\tjson
     fn built_in_catalog_loads() {
         let catalog = catalog().expect("catalog");
         assert!(catalog.rows.len() > 10_000);
-        assert!(
+        assert!(catalog.rows.iter().all(|row| {
+            is_valid_catalog_url(row.url)
+                && url::Url::parse(row.url).is_ok()
+                && !row.title.is_empty()
+        }));
+    }
+
+    #[test]
+    fn joined_keyword_hits_do_not_downgrade_title_matches() {
+        let data = "\
+acme\ten\thttps://docs.acme.test/ref/forms/models/\tModel forms\tmodelform
+acme\ten\thttps://docs.acme.test/ref/other/\tOther page\tother
+";
+        let catalog = Box::leak(Box::new(index(data)));
+        let found: Vec<&str> = catalog
+            .search("acme model forms validation")
+            .iter()
+            .map(|row| row.url)
+            .collect();
+        assert_eq!(found, ["https://docs.acme.test/ref/forms/models/"]);
+    }
+
+    #[test]
+    fn korean_queries_do_not_select_japanese_pages() {
+        let found = urls("acme 문서");
+        assert_eq!(found, ["https://docs.acme.test/json.html"]);
+        assert!(!found.iter().any(|url| url.contains("/ja/")));
+
+        let catalog = catalog().expect("catalog");
+        for query in ["python 문서", "kubernetes 공식 문서"] {
+            let results = catalog.search(query);
+            assert!(!results.is_empty(), "expected English entry for {query:?}");
+            assert!(
+                results.iter().all(|row| !row.japanese),
+                "Korean query {query:?} returned Japanese pages: {:?}",
+                results.iter().map(|row| row.url).collect::<Vec<_>>()
+            );
+        }
+    }
+
+    #[test]
+    fn bare_project_names_containing_doc_stay_silent() {
+        let data = "\
+docker\ten\thttps://docs.docker.test/\tDocker Documentation
+docker\ten\thttps://docs.docker.test/compose/\tDocker Compose
+";
+        let catalog = Box::leak(Box::new(index(data)));
+        assert!(catalog.search("docker").is_empty());
+        assert_eq!(
             catalog
-                .rows
+                .search("docker docs")
                 .iter()
-                .all(|row| row.url.starts_with("http") && !row.title.is_empty())
+                .map(|row| row.url)
+                .collect::<Vec<_>>(),
+            ["https://docs.docker.test/"]
         );
+        assert_eq!(
+            catalog
+                .search("docker documentation")
+                .iter()
+                .map(|row| row.url)
+                .collect::<Vec<_>>(),
+            ["https://docs.docker.test/"]
+        );
+    }
+
+    #[test]
+    fn malformed_urls_are_skipped_during_indexing() {
+        let data = "\
+acme\ten\thttps://acme.test/docs/{{ full_url }}\tTemplate Page
+acme\ten\thttps://acme.test/<\tBroken Angle
+acme\ten\tjavascript:alert(1)\tScript Link
+acme\ten\thttps://acme.test/valid.html\tValid Page
+";
+        let catalog = Box::leak(Box::new(index(data)));
+        assert_eq!(catalog.rows.len(), 1);
+        assert_eq!(catalog.rows[0].url, "https://acme.test/valid.html");
     }
 }
