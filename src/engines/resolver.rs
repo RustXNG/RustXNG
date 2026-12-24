@@ -45,15 +45,15 @@ const DEFAULTS: EngineDefaults = EngineDefaults {
 };
 
 /// `rfc 9110`, `RFC-9110`, `rfc9110` (1-5 digits).
-static RFC: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\brfc[- ]?(\d{1,5})").unwrap());
+static RFC: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i-u)\brfc[- ]?(\d{1,5})").unwrap());
 /// `pep 8`, `PEP-0008` (1-4 digits).
-static PEP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\bpep[- ]?(\d{1,4})").unwrap());
+static PEP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i-u)\bpep[- ]?(\d{1,4})").unwrap());
 /// arXiv ID `2301.12345` / `2301.12345v2`, optionally with an `arxiv:` prefix.
 static ARXIV: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)(?:\barxiv:)?\b(\d{4}\.\d{4,5}(?:v\d+)?)").unwrap());
+    LazyLock::new(|| Regex::new(r"(?i-u)(?:\barxiv:)?\b(\d{4}\.\d{4,5}(?:v\d+)?)").unwrap());
 /// A DOI `10.<registrant>/<suffix>`, optionally with a `doi:` prefix.
 static DOI: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)(?:doi:\s*)?\b10\.\d{4,9}/[A-Za-z0-9\-._~:/?#@!$&()*+,;=%]+").unwrap()
+    Regex::new(r"(?i)(?:doi:\s*)?(?-u:\b)10\.[0-9]{4,9}/[A-Za-z0-9\-._~:/?#@!$&()*+,;=%]+").unwrap()
 });
 /// A whole-token GitHub `owner/repo` pair (owner: 1-39 chars, repo: 1-100).
 static GITHUB_PAIR: LazyLock<Regex> = LazyLock::new(|| {
@@ -62,13 +62,11 @@ static GITHUB_PAIR: LazyLock<Regex> = LazyLock::new(|| {
     )
     .unwrap()
 });
-/// `docs.rs <crate>` or `crate <name>` with strict crate-name syntax.
-static CRATE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\b(?:docs\.rs|crate)\s+([A-Za-z0-9][A-Za-z0-9_-]{0,63})").unwrap()
-});
+static CRATE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i-u)\b(?:docs\.rs|(?:rust(?u:\s+))?crate)\b").unwrap());
 /// `pkg.go.dev <host/path>`.
 static GO_MODULE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)\bpkg\.go\.dev\s+([A-Za-z0-9._~/-]+)").unwrap());
+    LazyLock::new(|| Regex::new(r"(?i)(?-u:\b)pkg\.go\.dev\s+([A-Za-z0-9._~/-]+)").unwrap());
 
 /// `owner/repo` pairs that are ordinary English, not repositories.
 const COMMON_PAIRS: &[&str] = &[
@@ -95,17 +93,202 @@ const COMMON_PAIRS: &[&str] = &[
     "e.g/i.e",
 ];
 
-/// English words that pass crate-name syntax but never name a crate after
-/// the word "crate" in prose.
+// Prose and topic words can appear on either side of "rust crate".
 const CRATE_STOPWORDS: &[&str] = &[
-    "a", "all", "am", "an", "and", "any", "are", "as", "at", "be", "been", "but", "by", "can",
-    "could", "did", "do", "does", "find", "for", "from", "get", "give", "had", "has", "have", "he",
-    "her", "him", "his", "how", "i", "if", "in", "into", "is", "it", "its", "know", "like", "make",
-    "me", "my", "need", "no", "not", "of", "on", "or", "our", "please", "see", "she", "should",
-    "show", "so", "some", "tell", "that", "the", "their", "them", "there", "these", "they", "this",
-    "those", "think", "to", "us", "use", "using", "want", "was", "we", "what", "which", "who",
-    "why", "will", "with", "would", "you", "your",
+    "a",
+    "all",
+    "am",
+    "an",
+    "and",
+    "any",
+    "api",
+    "are",
+    "as",
+    "async",
+    "at",
+    "auth",
+    "be",
+    "been",
+    "bench",
+    "benchmark",
+    "best",
+    "blog",
+    "book",
+    "but",
+    "by",
+    "can",
+    "cargo",
+    "cli",
+    "client",
+    "compiler",
+    "could",
+    "crate",
+    "crates",
+    "database",
+    "db",
+    "derive",
+    "deserialize",
+    "did",
+    "do",
+    "doc",
+    "docs",
+    "documentation",
+    "does",
+    "error",
+    "errors",
+    "example",
+    "examples",
+    "faq",
+    "fast",
+    "feature",
+    "features",
+    "find",
+    "for",
+    "framework",
+    "from",
+    "get",
+    "github",
+    "give",
+    "guide",
+    "guides",
+    "had",
+    "has",
+    "have",
+    "he",
+    "help",
+    "her",
+    "him",
+    "his",
+    "how",
+    "http",
+    "https",
+    "i",
+    "if",
+    "in",
+    "into",
+    "is",
+    "it",
+    "its",
+    "json",
+    "know",
+    "lexer",
+    "library",
+    "like",
+    "macro",
+    "macros",
+    "make",
+    "manual",
+    "me",
+    "module",
+    "my",
+    "need",
+    "new",
+    "news",
+    "no",
+    "not",
+    "oauth",
+    "of",
+    "on",
+    "or",
+    "orm",
+    "our",
+    "package",
+    "parser",
+    "perf",
+    "performance",
+    "please",
+    "plugin",
+    "plugins",
+    "reference",
+    "release",
+    "runtime",
+    "rust",
+    "security",
+    "see",
+    "serialization",
+    "server",
+    "she",
+    "should",
+    "show",
+    "so",
+    "some",
+    "sql",
+    "tell",
+    "test",
+    "testing",
+    "tests",
+    "that",
+    "the",
+    "their",
+    "them",
+    "there",
+    "these",
+    "they",
+    "think",
+    "this",
+    "those",
+    "to",
+    "tool",
+    "tools",
+    "tutorial",
+    "us",
+    "usage",
+    "use",
+    "using",
+    "version",
+    "want",
+    "was",
+    "we",
+    "web",
+    "what",
+    "which",
+    "who",
+    "why",
+    "wiki",
+    "will",
+    "with",
+    "would",
+    "you",
+    "your",
 ];
+
+fn valid_crate_name(name: &str, explicit: bool) -> bool {
+    name.len() <= 64
+        && name
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphanumeric)
+        && name.bytes().any(|b| b.is_ascii_alphabetic())
+        && (explicit || name.bytes().any(|b| !b.is_ascii_alphabetic()))
+        && !CRATE_STOPWORDS.contains(&name.to_ascii_lowercase().as_str())
+}
+
+fn crate_name<'a>(
+    query: &'a str,
+    marker: regex::Match<'_>,
+    mentions_rust: bool,
+) -> Option<&'a str> {
+    let separator = |c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_';
+    let before = &query[..marker.start()];
+    let after = &query[marker.end()..];
+    // Prefer the named crate over a trailing topic in "serde rust crate serialization".
+    if marker.as_str().contains(char::is_whitespace)
+        && before.ends_with(char::is_whitespace)
+        && !glued_after(query, marker.end(), &['-', '_'])
+    {
+        let prefix = before.trim_end();
+        let name = prefix.rsplit(separator).next()?;
+        if valid_crate_name(name, true) && !glued_before(prefix, prefix.len() - name.len()) {
+            return Some(name);
+        }
+    }
+    if !after.starts_with(char::is_whitespace) {
+        return None;
+    }
+    let name = after.trim_start().split(separator).next()?;
+    let explicit = mentions_rust || marker.as_str().eq_ignore_ascii_case("docs.rs");
+    valid_crate_name(name, explicit).then_some(name)
+}
 
 /// Whether the char before `at` glues the match to a larger token (word,
 /// URL or path), which would make it a fragment rather than an identifier.
@@ -113,7 +296,7 @@ fn glued_before(text: &str, at: usize) -> bool {
     text[..at]
         .chars()
         .next_back()
-        .is_some_and(|c| c.is_alphanumeric() || "/.:@-_~".contains(c))
+        .is_some_and(|c| c.is_ascii_alphanumeric() || "/.:@-_~".contains(c))
 }
 
 /// Whether the char at `at` continues an identifier token.
@@ -121,7 +304,7 @@ fn glued_after(text: &str, at: usize, extra: &[char]) -> bool {
     text[at..]
         .chars()
         .next()
-        .is_some_and(|c| c.is_alphanumeric() || extra.contains(&c))
+        .is_some_and(|c| c.is_ascii_alphanumeric() || extra.contains(&c))
 }
 
 /// Whether `text` mentions `word` as a standalone ASCII word (so "tokioのgithub"
@@ -189,9 +372,6 @@ pub fn resolve_identifiers(query: &str) -> Vec<SearchResult> {
         if glued_before(query, m.start()) || glued_after(query, m.end(), &['-', '_']) {
             continue;
         }
-        if !cap[1].bytes().all(|b| b.is_ascii_digit()) {
-            continue;
-        }
         let Ok(n) = cap[1].parse::<u32>() else {
             continue;
         };
@@ -208,9 +388,6 @@ pub fn resolve_identifiers(query: &str) -> Vec<SearchResult> {
     for cap in PEP.captures_iter(query) {
         let m = cap.get(0).unwrap();
         if glued_before(query, m.start()) || glued_after(query, m.end(), &['-', '_']) {
-            continue;
-        }
-        if !cap[1].bytes().all(|b| b.is_ascii_digit()) {
             continue;
         }
         let Ok(n) = cap[1].parse::<u32>() else {
@@ -234,7 +411,7 @@ pub fn resolve_identifiers(query: &str) -> Vec<SearchResult> {
         // A trailing ".<digit>" would be a longer number, not an arXiv ID.
         let rest = &query[m.end()..];
         let next = rest.chars().next();
-        if next.is_some_and(|c| c.is_alphanumeric())
+        if next.is_some_and(|c| c.is_ascii_alphanumeric())
             || (next == Some('.') && rest[1..].chars().next().is_some_and(|c| c.is_ascii_digit()))
         {
             continue;
@@ -294,7 +471,10 @@ pub fn resolve_identifiers(query: &str) -> Vec<SearchResult> {
 
     if mentions(query, "github") {
         let mut offset = 0;
-        for token in query.split_whitespace() {
+        for token in query
+            .split(|c: char| !c.is_ascii() || c.is_ascii_whitespace())
+            .filter(|t| !t.is_empty())
+        {
             let start = offset + query[offset..].find(token).unwrap_or(0);
             offset = start + token.len();
             let trimmed = token.trim_matches(|c: char| ".,;:!?()[]{}<>\"'".contains(c));
@@ -317,30 +497,13 @@ pub fn resolve_identifiers(query: &str) -> Vec<SearchResult> {
     }
 
     let mentions_rust = mentions(query, "rust");
-    for cap in CRATE.captures_iter(query) {
-        let m = cap.get(0).unwrap();
-        if glued_before(query, m.start()) || glued_after(query, m.end(), &['-', '_']) {
+    for m in CRATE.find_iter(query) {
+        if glued_before(query, m.start()) {
             continue;
         }
-        let name = &cap[1];
-        if CRATE_STOPWORDS.contains(&name.to_lowercase().as_str()) {
+        let Some(name) = crate_name(query, m, mentions_rust) else {
             continue;
-        }
-        // Bare `crate <word>` needs a Rust signal or crate-like punctuation/digit
-        // so phrases like "crate training" or "crate 2" never resolve to docs.rs.
-        let is_docs_rs = m
-            .as_str()
-            .as_bytes()
-            .get(..7)
-            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"docs.rs"));
-        let has_letter = name.bytes().any(|b| b.is_ascii_alphabetic());
-        let looks_like_crate = has_letter
-            && name
-                .bytes()
-                .any(|b| b == b'_' || b == b'-' || b.is_ascii_digit());
-        if !is_docs_rs && !mentions_rust && !looks_like_crate {
-            continue;
-        }
+        };
         push(
             &mut hits,
             &mut seen,
@@ -503,6 +666,87 @@ mod tests {
     }
 
     #[test]
+    fn japanese_text_delimits_ascii_identifiers() {
+        for query in ["RFC9110とは", "HTTPのRFC9110", "rfc 9110について"] {
+            assert_eq!(
+                urls(query),
+                ["https://www.rfc-editor.org/rfc/rfc9110"],
+                "{query}"
+            );
+        }
+        assert_eq!(urls("PEP8の使い方"), ["https://peps.python.org/pep-0008/"]);
+        for query in ["tokio-rs/tokioのgithub", "githubでtokio-rs/tokioを探す"] {
+            assert_eq!(
+                urls(query),
+                ["https://github.com/tokio-rs/tokio"],
+                "{query}"
+            );
+        }
+        for query in [
+            "fooRFC9110",
+            "RFC9110abc",
+            "PEP8_extra",
+            "githubでci/cdの説明",
+            "tokio-rs/tokioのgithubusercontent",
+        ] {
+            assert!(urls(query).is_empty(), "{query}");
+        }
+    }
+
+    #[test]
+    fn resolves_crate_names_on_either_side_of_rust_crate() {
+        for (query, name) in [
+            ("serde rust crate serialization", "serde"),
+            ("axum rust crate docs", "axum"),
+            ("tokio rust crate", "tokio"),
+            ("best rust crate serde", "serde"),
+            ("serde_json RUST CRATE API", "serde_json"),
+            ("rust crate\u{3000}serde", "serde"),
+            ("crate foo-bar", "foo-bar"),
+            ("crate foo_bar", "foo_bar"),
+            ("crate sha2", "sha2"),
+        ] {
+            assert_eq!(urls(query), [format!("https://docs.rs/{name}")], "{query}");
+        }
+    }
+
+    #[test]
+    fn rejects_prose_and_invalid_crate_names_in_both_orders() {
+        for word in [
+            "my",
+            "a",
+            "the",
+            "best",
+            "new",
+            "fast",
+            "serialization",
+            "docs",
+            "JSON",
+            "framework",
+            "api",
+            "rust",
+            "2",
+            "-foo",
+            "_foo",
+            &"x".repeat(65),
+        ] {
+            for query in [format!("{word} rust crate"), format!("rust crate {word}")] {
+                assert!(urls(&query).is_empty(), "{query}");
+            }
+        }
+        for query in [
+            "serde rust crates",
+            "serde rust crate-name",
+            "path/serde rust crate",
+            "crate\u{3000}serde",
+            "crate training",
+            "crate 2",
+        ] {
+            assert!(urls(query).is_empty(), "{query}");
+        }
+    }
+
+    #[test]
     fn resolves_crate_and_go_module_lookups() {
         assert_eq!(urls("docs.rs serde"), ["https://docs.rs/serde"]);
         assert_eq!(urls("rust crate serde"), ["https://docs.rs/serde"]);
@@ -539,11 +783,7 @@ mod tests {
         assert!(urls("version 1.2.3 released").is_empty());
         assert!(urls("2301.123").is_empty());
         assert!(urls("what crate should i use").is_empty());
-        assert!(urls("crate training").is_empty());
-        assert!(urls("crate 2").is_empty());
         assert!(urls("crate 5 stars").is_empty());
-        assert!(urls("crate\u{3000}serde").is_empty());
-        assert_eq!(urls("rust crate\u{3000}serde"), ["https://docs.rs/serde"]);
         assert!(urls("pkg.go.dev foo/bar").is_empty());
         assert!(urls("pkg.go.dev example.com/../secret").is_empty());
         assert!(urls("pkg.go.dev example.com/./pkg").is_empty());

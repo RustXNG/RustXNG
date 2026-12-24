@@ -948,8 +948,7 @@ impl Network {
         };
         self.wait_for_host_slot(&request.url, timeout).await?;
         let mut headers = self.default_headers();
-        // Hosts that publish an API policy ask clients to name themselves, so
-        // they never see the browser-like rotation.
+        // Documented APIs get the full identity even in product-only mode.
         if is_documented_api_host(&request.url) {
             if let Ok(value) = HeaderValue::from_str(&self.api_agent) {
                 headers.insert(reqwest::header::USER_AGENT, value);
@@ -1134,6 +1133,9 @@ const DOCUMENTED_API_SUFFIXES: &[&str] = &[
     "wiktionary.org",
     "api.github.com",
     "api.context.dev",
+    "api.deepseek.com",
+    "api.exa.ai",
+    "api.search.brave.com",
     "api.search.tinyfish.ai",
     "crates.io",
     "pypi.org",
@@ -2381,6 +2383,13 @@ mod tests {
             "https://api2.marginalia-search.com/search"
         ));
         assert!(is_documented_api_host("https://qiita.com/api/v2/items"));
+        assert!(is_documented_api_host("https://photon.komoot.io/api/"));
+        assert!(is_documented_api_host("https://api.deepseek.com/"));
+        assert!(is_documented_api_host("https://api.exa.ai/search"));
+        assert!(is_documented_api_host(
+            "https://api.search.brave.com/res/v1/web/search"
+        ));
+        assert!(!is_documented_api_host("https://api.exa.ai.example.org/"));
         assert!(!is_documented_api_host("https://github.com/search"));
         assert!(!is_documented_api_host("https://evilcrates.io/"));
         assert!(!is_documented_api_host("https://www.bing.com/search"));

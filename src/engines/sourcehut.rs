@@ -23,12 +23,6 @@ const DEFAULTS: EngineDefaults = EngineDefaults {
 };
 
 const BASE_URL: &str = "https://sr.ht/projects";
-/// SourceHut blocks the standard user agents with its go-away filter.
-const USER_AGENT: &str = concat!(
-    "rustxng/",
-    env!("CARGO_PKG_VERSION"),
-    " (+https://github.com/RustXNG/RustXNG)"
-);
 
 /// Project search on SourceHut.
 pub struct SourceHut {
@@ -71,10 +65,11 @@ impl Engine for SourceHut {
             ("page", pageno.to_string()),
             ("sort", self.sort_order()),
         ];
-        Ok(
-            EngineRequest::get(format!("{}?{}", self.base_url(), query_string(&pairs)))
-                .header("User-Agent", USER_AGENT),
-        )
+        Ok(EngineRequest::get(format!(
+            "{}?{}",
+            self.base_url(),
+            query_string(&pairs)
+        )))
     }
 
     fn parse(
@@ -188,10 +183,7 @@ mod tests {
             request.url,
             "https://sr.ht/projects?search=demo&page=2&sort=recently-updated"
         );
-        assert_eq!(
-            request.headers.get("user-agent").unwrap().to_str().unwrap(),
-            USER_AGENT
-        );
+        assert!(!request.headers.contains_key("user-agent"));
     }
 
     #[test]

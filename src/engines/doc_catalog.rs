@@ -803,7 +803,7 @@ impl Engine for DocCatalog {
     }
 
     fn is_applicable(&self, query: &Query) -> bool {
-        catalog().is_none_or(|catalog| !catalog.projects(&query.query_text()).0.is_empty())
+        catalog().is_some_and(|catalog| !catalog.projects(&query.query_text()).0.is_empty())
     }
 
     fn is_offline(&self) -> bool {
