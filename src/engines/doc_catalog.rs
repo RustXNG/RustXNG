@@ -6,7 +6,8 @@
 //! Only queries that name a cataloged project are answered.
 
 use std::collections::{HashMap, HashSet};
-use std::io::Read;
+use std::hash::{DefaultHasher, Hasher};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::sync::{Arc, OnceLock};
 
 use crate::engine::util::ResultBuilder;
@@ -98,58 +99,116 @@ const GENERIC_CJK: &[&str] = &[
     "문서",
 ];
 
+const BLOCK_ROWS: usize = 512;
+const JAPANESE: u8 = 1 << 7;
+const HTML: u8 = 1 << 6;
+const TOKEN_MASK: u8 = HTML - 1;
+
+#[derive(Debug, PartialEq)]
 struct Row {
-    japanese: bool,
-    url: &'static str,
-    title: &'static str,
-    tokens: usize,
+    url: String,
+    title: String,
 }
 
+#[derive(Default)]
+struct Project {
+    start: u32,
+    end: u32,
+    prefix: String,
+    // Depth, path length and first matching row for each language.
+    entries: [Option<(usize, usize, u32)>; 2],
+}
+
+#[derive(Default)]
 struct Catalog {
-    rows: Vec<Row>,
-    /// Project ids by each lowercase name.
-    names: HashMap<&'static str, Vec<usize>>,
-    /// First and past-the-end row of each project.
-    ranges: Vec<(u32, u32)>,
-    /// Rows holding each token, ascending, and whether the title holds it.
-    postings: HashMap<String, Vec<(u32, bool)>>,
+    names: HashMap<String, Vec<usize>>,
+    projects: Vec<Project>,
+    terms: Vec<u8>,
+    term_starts: Vec<u32>,
+    term_offsets: Vec<u32>,
+    // Each sorted posting stores the title bit below the row number.
+    postings: Vec<u32>,
+    row_flags: Vec<u8>,
+    block_row_offsets: Vec<u32>,
+    blocks: Vec<Box<[u8]>>,
 }
 
 fn is_cjk(c: char) -> bool {
     matches!(c as u32, 0x3040..=0x30ff | 0x3400..=0x9fff | 0xac00..=0xd7ff)
 }
 
-/// Folds plurals so "hooks" finds "hook"; short words stay as they are.
-fn fold(word: &str) -> String {
-    match word.strip_suffix('s') {
-        Some(stem) if stem.len() >= 3 && !stem.ends_with(['s', 'u', 'i']) => stem.to_string(),
-        _ => word.to_string(),
+#[derive(Default)]
+struct Tokens {
+    bytes: Vec<u8>,
+    spans: Vec<(u32, u32)>,
+}
+
+impl Tokens {
+    fn clear(&mut self) {
+        self.bytes.clear();
+        self.spans.clear();
+    }
+
+    fn iter(&self) -> impl Iterator<Item = (u32, &[u8])> {
+        self.spans
+            .iter()
+            .map(|&(start, end)| (start, &self.bytes[start as usize..end as usize]))
     }
 }
 
-/// Lowercase words and CJK bigrams, in order.
-fn tokens(text: &str) -> Vec<String> {
-    let lower = text.to_lowercase();
-    let mut out = Vec::new();
-    let mut word = String::new();
+fn tokens_into(text: &str, out: &mut Tokens) {
     let mut previous: Option<char> = None;
-    for c in lower.chars().chain([' ']) {
-        if is_cjk(c) {
+    let mut start = out.bytes.len();
+    let mut buf = [0; 4];
+    // Greek final sigma needs context, which char::to_lowercase lacks.
+    let lower;
+    let text = if text.contains('Σ') {
+        lower = text.to_lowercase();
+        &lower
+    } else {
+        text
+    };
+    for c in text.chars().flat_map(char::to_lowercase).chain([' ']) {
+        let cjk = is_cjk(c);
+        if !cjk && c.is_alphanumeric() {
+            out.bytes
+                .extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
+            previous = None;
+            continue;
+        }
+        if start < out.bytes.len() {
+            let word = &out.bytes[start..];
+            if word.len() >= 4
+                && word.ends_with(b"s")
+                && !matches!(word[word.len() - 2], b's' | b'u' | b'i')
+            {
+                out.bytes.pop();
+            }
+            out.spans.push((start as u32, out.bytes.len() as u32));
+            start = out.bytes.len();
+        }
+        if cjk {
             if let Some(before) = previous {
-                out.push([before, c].iter().collect());
+                out.bytes
+                    .extend_from_slice(before.encode_utf8(&mut buf).as_bytes());
+                out.bytes
+                    .extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
+                out.spans.push((start as u32, out.bytes.len() as u32));
+                start = out.bytes.len();
             }
             previous = Some(c);
         } else {
             previous = None;
         }
-        if c.is_alphanumeric() && !is_cjk(c) {
-            word.push(c);
-        } else if !word.is_empty() {
-            out.push(fold(&word));
-            word.clear();
-        }
     }
-    out
+}
+
+fn tokens(text: &str) -> Vec<String> {
+    let mut out = Tokens::default();
+    tokens_into(text, &mut out);
+    out.iter()
+        .map(|(_, word)| str::from_utf8(word).unwrap().to_owned())
+        .collect()
 }
 
 fn catalog() -> Option<&'static Catalog> {
@@ -158,70 +217,282 @@ fn catalog() -> Option<&'static Catalog> {
 }
 
 fn load(compressed: &[u8]) -> Option<Catalog> {
-    let mut text = String::new();
-    flate2::read::GzDecoder::new(compressed)
-        .read_to_string(&mut text)
+    index(|| BufReader::new(flate2::read::GzDecoder::new(compressed)))
         .inspect_err(|error| tracing::warn!(%error, "documentation catalog is unreadable"))
-        .ok()?;
-    // The catalog lives as long as the process, so rows can borrow from it.
-    Some(index(Box::leak(text.into_boxed_str())))
+        .ok()
 }
 
-/// Rows are sorted by project, so each project is one contiguous range.
-fn index(text: &'static str) -> Catalog {
-    let mut catalog = Catalog {
-        rows: Vec::new(),
-        names: HashMap::new(),
-        ranges: Vec::new(),
-        postings: HashMap::new(),
-    };
-    let mut current = "";
-    for line in text.lines() {
-        let mut fields = line.splitn(5, '\t');
+#[derive(Clone, Copy, Default)]
+struct Term {
+    start: u32,
+    end: u32,
+    count: u32,
+}
+
+impl Term {
+    fn word(self, bytes: &[u8]) -> &[u8] {
+        &bytes[self.start as usize..self.end as usize]
+    }
+}
+
+// Linear probing keeps all temporary keys in one byte arena.
+#[derive(Default)]
+struct Counts {
+    bytes: Vec<u8>,
+    slots: Vec<Term>,
+    len: usize,
+}
+
+impl Counts {
+    fn slot(&self, word: &[u8]) -> usize {
+        let mut hasher = DefaultHasher::new();
+        hasher.write(word);
+        let mask = self.slots.len() - 1;
+        let mut i = hasher.finish() as usize & mask;
+        while self.slots[i].count != 0 && self.slots[i].word(&self.bytes) != word {
+            i = (i + 1) & mask;
+        }
+        i
+    }
+
+    fn add(&mut self, word: &[u8]) {
+        if self.len * 2 >= self.slots.len() {
+            let size = (self.slots.len() * 2).max(64);
+            let old = std::mem::replace(&mut self.slots, vec![Term::default(); size]);
+            for term in old.into_iter().filter(|t| t.count != 0) {
+                let i = self.slot(term.word(&self.bytes));
+                self.slots[i] = term;
+            }
+        }
+        let start = self.bytes.len() as u32;
+        let i = self.slot(word);
+        let slot = &mut self.slots[i];
+        if slot.count == 0 {
+            *slot = Term {
+                start,
+                end: start + word.len() as u32,
+                count: 1,
+            };
+            self.bytes.extend_from_slice(word);
+            self.len += 1;
+        } else {
+            slot.count += 1;
+        }
+    }
+
+    fn finish(mut self, catalog: &mut Catalog) {
+        self.slots.retain(|t| t.count != 0);
+        self.slots.sort_unstable_by_key(|t| t.word(&self.bytes));
+        catalog.terms = Vec::with_capacity(self.bytes.len());
+        catalog.term_starts = Vec::with_capacity(self.len + 1);
+        catalog.term_offsets = Vec::with_capacity(self.len + 1);
+        let mut offset = 0;
+        for term in self.slots {
+            catalog.term_starts.push(catalog.terms.len() as u32);
+            catalog.terms.extend_from_slice(term.word(&self.bytes));
+            catalog.term_offsets.push(offset);
+            offset += term.count;
+        }
+        catalog.term_starts.push(catalog.terms.len() as u32);
+        catalog.term_offsets.push(offset);
+    }
+}
+
+struct Record<'a> {
+    names: &'a str,
+    japanese: bool,
+    url: &'a str,
+    title: &'a str,
+    title_count: usize,
+    title_end: u32,
+    tokens: &'a Tokens,
+}
+
+fn read_rows(
+    mut reader: impl BufRead,
+    mut visit: impl FnMut(u32, Record<'_>) -> io::Result<()>,
+) -> io::Result<usize> {
+    let mut line = String::new();
+    let mut tokens = Tokens::default();
+    let mut row = 0;
+    loop {
+        line.clear();
+        if reader.read_line(&mut line)? == 0 {
+            break;
+        }
+        let mut fields = line.trim_end_matches(['\r', '\n']).splitn(5, '\t');
         let (Some(names), Some(language), Some(url), Some(title)) =
             (fields.next(), fields.next(), fields.next(), fields.next())
         else {
             continue;
         };
-        let row = catalog.rows.len() as u32;
-        if names != current {
-            current = names;
-            let project = catalog.ranges.len();
-            catalog.ranges.push((row, row));
-            for name in names.split(',') {
-                catalog.names.entry(name).or_default().push(project);
-            }
-        }
-        if let Some(range) = catalog.ranges.last_mut() {
-            range.1 = row + 1;
-        }
-        let found = tokens(title);
-        let count = found.len();
-        let titled: HashSet<String> = found.into_iter().collect();
-        let named: HashSet<String> = tokens(fields.next().unwrap_or_default())
-            .into_iter()
-            .filter(|token| !titled.contains(token))
-            .collect();
-        for (found, in_title) in [(titled, true), (named, false)] {
-            for token in found {
-                catalog
-                    .postings
-                    .entry(token)
-                    .or_default()
-                    .push((row, in_title));
-            }
-        }
-        catalog.rows.push(Row {
-            japanese: language == "ja",
-            url,
-            title,
-            tokens: count,
-        });
+        tokens.clear();
+        tokens_into(title, &mut tokens);
+        let title_count = tokens.spans.len();
+        let title_end = tokens.bytes.len() as u32;
+        tokens_into(fields.next().unwrap_or_default(), &mut tokens);
+        // Keep the first occurrence so title matches take priority over keywords.
+        let word = |&(start, end): &(u32, u32)| &tokens.bytes[start as usize..end as usize];
+        tokens
+            .spans
+            .sort_unstable_by_key(|span| (word(span), span.0));
+        tokens.spans.dedup_by_key(|span| word(span));
+        visit(
+            row,
+            Record {
+                names,
+                japanese: language == "ja",
+                url,
+                title,
+                title_count,
+                title_end,
+                tokens: &tokens,
+            },
+        )?;
+        row += 1;
     }
-    catalog
+    Ok(row as usize)
+}
+
+fn index<R: BufRead>(reader: impl Fn() -> R) -> io::Result<Catalog> {
+    let mut catalog = Catalog::default();
+    let mut counts = Counts::default();
+    let mut current = String::new();
+    let rows = read_rows(reader(), |row, record| {
+        if row == 0 || current != record.names {
+            current.clear();
+            current.push_str(record.names);
+            let id = catalog.projects.len();
+            for name in record.names.split(',') {
+                catalog.names.entry(name.to_owned()).or_default().push(id);
+            }
+            catalog.projects.push(Project {
+                start: row,
+                prefix: record.url.to_owned(),
+                ..Project::default()
+            });
+        }
+        let project = catalog.projects.last_mut().unwrap();
+        project.end = row + 1;
+        if !record.url.starts_with(&project.prefix) {
+            let mut common = project
+                .prefix
+                .bytes()
+                .zip(record.url.bytes())
+                .take_while(|(a, b)| a == b)
+                .count();
+            while !project.prefix.is_char_boundary(common) {
+                common -= 1;
+            }
+            project.prefix.truncate(common);
+        }
+        let path = record
+            .url
+            .trim_end_matches("index.html")
+            .trim_end_matches('/');
+        let key = (path.matches('/').count(), path.len(), row);
+        let entry = &mut project.entries[record.japanese as usize];
+        if entry.is_none_or(|best| key < best) {
+            *entry = Some(key);
+        }
+        for (_, word) in record.tokens.iter() {
+            counts.add(word);
+        }
+        Ok(())
+    })?;
+    counts.finish(&mut catalog);
+    catalog.postings = vec![0; *catalog.term_offsets.last().unwrap() as usize];
+    catalog.row_flags = Vec::with_capacity(rows);
+    catalog.block_row_offsets = Vec::with_capacity(rows);
+    catalog.blocks = Vec::with_capacity(rows.div_ceil(BLOCK_ROWS));
+    let mut cursors = catalog.term_offsets.clone();
+    let mut block = Vec::new();
+    let mut project = 0;
+    read_rows(reader(), |row, record| {
+        if row == catalog.projects[project].end {
+            project += 1;
+        }
+        for (start, word) in record.tokens.iter() {
+            let cursor = &mut cursors[catalog.term_id(word).unwrap()];
+            catalog.postings[*cursor as usize] = (row << 1) | u32::from(start < record.title_end);
+            *cursor += 1;
+        }
+        let mut flags = record.title_count.min(TOKEN_MASK as usize) as u8;
+        if record.japanese {
+            flags |= JAPANESE;
+        }
+        let mut suffix = &record.url[catalog.projects[project].prefix.len()..];
+        if let Some(short) = suffix.strip_suffix(".html") {
+            flags |= HTML;
+            suffix = short;
+        }
+        catalog.row_flags.push(flags);
+        catalog.block_row_offsets.push(block.len() as u32);
+        block.extend_from_slice(suffix.as_bytes());
+        block.push(b'\t');
+        block.extend_from_slice(record.title.as_bytes());
+        if catalog.row_flags.len() % BLOCK_ROWS == 0 || catalog.row_flags.len() == rows {
+            let mut encoder =
+                flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+            encoder.write_all(&block)?;
+            catalog.blocks.push(encoder.finish()?.into_boxed_slice());
+            block.clear();
+        }
+        Ok(())
+    })?;
+    Ok(catalog)
 }
 
 impl Catalog {
+    fn term_id(&self, word: &[u8]) -> Option<usize> {
+        let mut low = 0;
+        let mut high = self.term_starts.len() - 1;
+        while low < high {
+            let mid = (low + high) / 2;
+            let range = self.term_starts[mid] as usize..self.term_starts[mid + 1] as usize;
+            match self.terms[range].cmp(word) {
+                std::cmp::Ordering::Less => low = mid + 1,
+                std::cmp::Ordering::Greater => high = mid,
+                std::cmp::Ordering::Equal => return Some(mid),
+            }
+        }
+        None
+    }
+
+    fn postings(&self, term: &str) -> &[u32] {
+        let Some(id) = self.term_id(term.as_bytes()) else {
+            return &[];
+        };
+        &self.postings[self.term_offsets[id] as usize..self.term_offsets[id + 1] as usize]
+    }
+
+    fn decode_block(&self, id: usize, buf: &mut String) {
+        buf.clear();
+        flate2::read::ZlibDecoder::new(&*self.blocks[id])
+            .read_to_string(buf)
+            .expect("internally compressed block");
+    }
+
+    fn row(&self, row: usize, block: &str) -> Row {
+        let start = self.block_row_offsets[row] as usize;
+        let end = if (row + 1) % BLOCK_ROWS == 0 || row + 1 == self.row_flags.len() {
+            block.len()
+        } else {
+            self.block_row_offsets[row + 1] as usize
+        };
+        let (suffix, title) = block[start..end].split_once('\t').unwrap();
+        let project = self.projects.partition_point(|p| p.end <= row as u32);
+        let mut url = self.projects[project].prefix.clone();
+        url.push_str(suffix);
+        if self.row_flags[row] & HTML != 0 {
+            url.push_str(".html");
+        }
+        Row {
+            url,
+            title: title.to_owned(),
+        }
+    }
+
     /// The projects a query names, and the words left once names are removed.
     fn projects(&self, query: &str) -> (HashSet<usize>, Vec<String>) {
         let mut rest = query.to_lowercase();
@@ -260,40 +531,43 @@ impl Catalog {
 
     /// Rows holding `term` inside the ranges, and whether the title holds it.
     fn hits(&self, term: &str, ranges: &[(u32, u32)]) -> Vec<(u32, bool)> {
-        let rows = self.postings.get(term).map_or(&[][..], Vec::as_slice);
+        let rows = self.postings(term);
         ranges
             .iter()
             .flat_map(|(start, end)| {
-                let from = rows.partition_point(|(row, _)| row < start);
-                let to = rows.partition_point(|(row, _)| row < end);
-                rows[from..to].iter().copied()
+                let from = rows.partition_point(|&value| value >> 1 < *start);
+                let to = rows.partition_point(|&value| value >> 1 < *end);
+                rows[from..to]
+                    .iter()
+                    .map(|&value| (value >> 1, value & 1 != 0))
             })
             .collect()
     }
 
-    /// The shallowest page: where a project's documentation starts.
-    fn entry_point(&self, ranges: &[(u32, u32)], japanese: bool) -> Option<&Row> {
-        ranges
+    fn entry_point(&self, projects: &HashSet<usize>, japanese: bool) -> Option<Row> {
+        let (_, _, _, row) = projects
             .iter()
-            .flat_map(|(start, end)| &self.rows[*start as usize..*end as usize])
-            .filter(|row| japanese || !row.japanese)
-            .min_by_key(|row| {
-                let path = row.url.trim_end_matches("index.html").trim_end_matches('/');
-                (
-                    row.japanese != japanese,
-                    path.matches('/').count(),
-                    path.len(),
-                )
+            .filter_map(|&id| {
+                let [other, ja] = self.projects[id].entries;
+                if japanese {
+                    if let Some((depth, len, row)) = ja {
+                        return Some((false, depth, len, row));
+                    }
+                }
+                other.map(|(depth, len, row)| (japanese, depth, len, row))
             })
+            .min_by_key(|&(fallback, depth, len, _)| (fallback, depth, len))?;
+        let mut block = String::new();
+        self.decode_block(row as usize / BLOCK_ROWS, &mut block);
+        Some(self.row(row as usize, &block))
     }
 
-    fn search(&self, query: &str) -> Vec<&Row> {
+    fn search(&self, query: &str) -> Vec<Row> {
         let (projects, terms) = self.projects(query);
         if projects.is_empty() {
             return Vec::new();
         }
         let japanese = query.chars().any(is_cjk);
-        let ranges: Vec<(u32, u32)> = projects.iter().map(|id| self.ranges[*id]).collect();
         if terms.is_empty() {
             // Only "<project> documentation" asks for the entry point.
             let lower = query.to_lowercase();
@@ -301,12 +575,19 @@ impl Catalog {
                 .iter()
                 .any(|word| DOCUMENTATION.contains(&word.as_str()))
                 || DOCUMENTATION.iter().any(|word| lower.contains(word));
-            return self
-                .entry_point(&ranges, japanese)
-                .filter(|_| wanted)
-                .into_iter()
-                .collect();
+            return if wanted {
+                self.entry_point(&projects, japanese).into_iter().collect()
+            } else {
+                Vec::new()
+            };
         }
+        let ranges: Vec<_> = projects
+            .iter()
+            .map(|&id| {
+                let p = &self.projects[id];
+                (p.start, p.end)
+            })
+            .collect();
         let size: u32 = ranges.iter().map(|(start, end)| end - start).sum();
         let mut scores: HashMap<u32, f64> = HashMap::new();
         let mut total = 0.0;
@@ -336,27 +617,54 @@ impl Catalog {
                 *scores.entry(row).or_default() += share * weight;
             }
         }
-        let mut ranked: Vec<(f64, &Row)> = scores
+        let heading_terms: Vec<_> = tokens(query)
+            .iter()
+            .filter(|word| !GENERIC.contains(&word.as_str()))
+            .map(|word| self.postings(word))
+            .collect();
+        let mut candidates: Vec<_> = scores
             .into_iter()
-            .map(|(row, score)| (score / total, &self.rows[row as usize]))
-            .filter(|(coverage, row)| *coverage >= MIN_COVERAGE && (japanese || !row.japanese))
-            .map(|(coverage, row)| {
-                let precision = terms.len() as f64 / row.tokens.max(1) as f64;
-                let local = if row.japanese { 0.15 } else { 0.0 };
-                // "git merge" is the page titled git-merge, not api-merge.
-                let heading = tokens(row.title);
-                let named = tokens(query)
+            .filter_map(|(row, score)| {
+                let coverage = score / total;
+                let flags = self.row_flags[row as usize];
+                if coverage < MIN_COVERAGE || (!japanese && flags & JAPANESE != 0) {
+                    return None;
+                }
+                let precision = terms.len() as f64 / (flags & TOKEN_MASK).max(1) as f64;
+                let local = if flags & JAPANESE != 0 { 0.15 } else { 0.0 };
+                let named = heading_terms
                     .iter()
-                    .filter(|word| !GENERIC.contains(&word.as_str()))
-                    .all(|word| heading.contains(word));
+                    .all(|rows| rows.binary_search(&((row << 1) | 1)).is_ok());
                 let exact = if named { 0.1 } else { 0.0 };
-                (coverage + 0.3 * precision.min(1.0) + local + exact, row)
+                Some((coverage + 0.3 * precision.min(1.0) + local + exact, row))
+            })
+            .collect();
+        // Only ties at the cutoff need URLs to decide which rows survive.
+        if candidates.len() > MAX_RESULTS {
+            let cutoff = candidates
+                .select_nth_unstable_by(MAX_RESULTS - 1, |a, b| b.0.total_cmp(&a.0))
+                .1
+                .0;
+            candidates.retain(|&(score, _)| score >= cutoff);
+        }
+        candidates.sort_unstable_by_key(|&(_, row)| row);
+        let mut block = String::new();
+        let mut previous = None;
+        let mut ranked: Vec<_> = candidates
+            .into_iter()
+            .map(|(score, row)| {
+                let id = row as usize / BLOCK_ROWS;
+                if previous != Some(id) {
+                    self.decode_block(id, &mut block);
+                    previous = Some(id);
+                }
+                (score, self.row(row as usize, &block))
             })
             .collect();
         ranked.sort_by(|a, b| {
             b.0.total_cmp(&a.0)
                 .then(a.1.url.len().cmp(&b.1.url.len()))
-                .then(a.1.url.cmp(b.1.url))
+                .then(a.1.url.cmp(&b.1.url))
         });
         ranked.truncate(MAX_RESULTS);
         ranked.into_iter().map(|(_, row)| row).collect()
@@ -426,9 +734,13 @@ acme,acme db\ten\thttps://docs.acme.test/sql-createindex.html\tsql createindex
 other\ten\thttps://other.test/docs/json\tjson
 ";
 
-    fn urls(query: &str) -> Vec<&'static str> {
-        let catalog = Box::leak(Box::new(index(SAMPLE)));
-        catalog.search(query).iter().map(|row| row.url).collect()
+    fn urls(query: &str) -> Vec<String> {
+        index(|| SAMPLE.as_bytes())
+            .unwrap()
+            .search(query)
+            .into_iter()
+            .map(|row| row.url)
+            .collect()
     }
 
     #[test]
@@ -476,14 +788,89 @@ other\ten\thttps://other.test/docs/json\tjson
     }
 
     #[test]
+    fn matches_uncompressed_search_results() {
+        let extra = "\
+acme,acme db\ten\thttps://docs.acme.test/z.html\tHooks\thooks hooks
+acme,acme db\ten\thttps://docs.acme.test/a.html\tHooks
+acme,acme db\ten\thttps://docs.acme.test/long.html\tHooks
+acme,acme db\ten\thttps://docs.acme.test/b.html\tEvent handlers\thook hook
+acme,acme db\ten\thttps://docs.acme.test/c.html\tHooks hooks
+acme,acme db\ten\thttps://docs.acme.test/d.html\tHook options
+acme,acme db\ten\thttps://docs.acme.test/e.html\tAcme hooks
+acme,acme db\tja\thttps://docs.acme.test/ja/index.html\t入門\t関数
+";
+        let text = SAMPLE.replace("other\t", &format!("{extra}other\t"));
+        let catalog = index(|| text.as_bytes()).unwrap();
+        let rows: Vec<_> = text
+            .lines()
+            .map(|line| {
+                let mut fields = line.split('\t').skip(2);
+                (fields.next().unwrap(), fields.next().unwrap())
+            })
+            .collect();
+        // Ordered row numbers captured from the uncompressed index.
+        let cases: &[(&str, &[usize])] = &[
+            ("acme hooks", &[5, 4, 6, 10, 8]),
+            ("acme db json functions", &[1]),
+            ("acme create index", &[3]),
+            ("acme ウィンドウ関数 使い方", &[2]),
+            ("acme 関数", &[2, 11]),
+            ("acme documentation", &[4]),
+            ("acme 日本語", &[11]),
+            ("other 日本語", &[12]),
+            ("acme hook options", &[9]),
+            ("acme event", &[7]),
+            ("acme window functions", &[0]),
+        ];
+        for &(query, expected) in cases {
+            let result = catalog.search(query);
+            let actual: Vec<_> = result
+                .iter()
+                .map(|r| (r.url.as_str(), r.title.as_str()))
+                .collect();
+            assert_eq!(
+                actual,
+                expected.iter().map(|&i| rows[i]).collect::<Vec<_>>(),
+                "{query}"
+            );
+        }
+    }
+
+    #[test]
+    fn token_boundaries_and_inflections_are_preserved() {
+        assert_eq!(
+            tokens("HOOKS CSS status basis class 日ABC日本語한글 ΟΣ"),
+            [
+                "hook", "css", "status", "basis", "class", "abc", "日本", "本語", "語한", "한글",
+                "ος"
+            ]
+        );
+    }
+
+    #[test]
     fn built_in_catalog_loads() {
         let catalog = catalog().expect("catalog");
-        assert!(catalog.rows.len() > 10_000);
-        assert!(
-            catalog
-                .rows
-                .iter()
-                .all(|row| row.url.starts_with("http") && !row.title.is_empty())
-        );
+        assert!(catalog.row_flags.len() > 100_000);
+        let mut block = String::new();
+        let reader = BufReader::new(flate2::read::GzDecoder::new(CATALOG));
+        let count = read_rows(reader, |id, original| {
+            let i = id as usize;
+            if i % BLOCK_ROWS == 0 {
+                catalog.decode_block(i / BLOCK_ROWS, &mut block);
+            }
+            let row = catalog.row(i, &block);
+            assert_eq!(row.url, original.url);
+            assert_eq!(row.title, original.title);
+            assert_eq!(
+                (catalog.row_flags[i] & TOKEN_MASK) as usize,
+                original.title_count
+            );
+            let url = url::Url::parse(&row.url).unwrap();
+            assert!(matches!(url.scheme(), "http" | "https") && url.has_host());
+            assert!(!row.title.is_empty());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(count, catalog.row_flags.len());
     }
 }
