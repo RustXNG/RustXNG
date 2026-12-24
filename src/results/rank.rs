@@ -85,15 +85,57 @@ fn is_pricing_query(lower: &str) -> bool {
             .any(|word| PRICING_EN.contains(&word))
 }
 
-/// How many of the query terms appear in the URL + title (0.0 ..= 1.0).
-///
-/// A query term in the path/slug (e.g. `functions-json` for "json functions")
-/// is a strong signal; the helper counts distinct terms present in the
-/// lowercased URL and title.
-pub(crate) fn relevance(url: &str, title: &str, content: &str, terms: &[String]) -> f64 {
+struct PreparedText {
+    heading: String,
+    url_len: usize,
+    body: String,
+}
+
+impl PreparedText {
+    fn new(url: &str, title: &str, content: &str) -> Self {
+        let mut heading = percent_encoding::percent_decode_str(url)
+            .decode_utf8_lossy()
+            .to_lowercase();
+        let url_len = heading.len();
+        heading.reserve(1 + title.len());
+        heading.push(' ');
+        heading.push_str(&title.to_lowercase());
+        // Truncate before case conversion, which can expand a Unicode scalar.
+        let snippet = if content.len() <= 600 {
+            content
+        } else {
+            let end = content
+                .char_indices()
+                .nth(600)
+                .map_or(content.len(), |(i, _)| i);
+            &content[..end]
+        };
+        Self {
+            heading,
+            url_len,
+            body: snippet.to_lowercase(),
+        }
+    }
+
+    fn title(&self) -> &str {
+        &self.heading[self.url_len + 1..]
+    }
+}
+
+fn relevance(url: &str, title: &str, content: &str, terms: &[String]) -> f64 {
     if terms.is_empty() {
         return 0.0;
     }
+    prepared_relevance(url, &PreparedText::new(url, title, content), terms)
+}
+
+fn prepared_relevance(url: &str, text: &PreparedText, terms: &[String]) -> f64 {
+    if terms.is_empty() {
+        return 0.0;
+    }
+    let heading = text.heading.as_str();
+    let decoded_url = &heading[..text.url_len];
+    let body = text.body.as_str();
     // A bare homepage is rarely the answer to a specific query; its path has no
     // depth and it repeats none of the query in its URL. Deep pages win ties.
     let path_depth = {
@@ -107,24 +149,17 @@ pub(crate) fn relevance(url: &str, title: &str, content: &str, terms: &[String])
             .count()
     };
     let depth_bonus = if path_depth == 0 { 0.0 } else { 0.35 };
-    // Percent-decode so CJK paths (ja.wikipedia.org/wiki/%E5%AF%8C%E5%A3%AB...)
-    // match the query's character bigrams; otherwise Japanese gold URLs score 0.
-    let decoded_url = percent_encoding::percent_decode_str(url)
-        .decode_utf8_lossy()
-        .to_lowercase();
-    let heading = format!("{decoded_url} {}", title.to_lowercase());
     let heading_hits = terms
         .iter()
-        .filter(|term| matches_term(&heading, term.as_str()))
+        .filter(|term| matches_term(heading, term.as_str()))
         .count();
     let heading_coverage = heading_hits as f64 / terms.len() as f64;
     // The snippet is what the agent actually reads. A page whose text talks
     // about the query is a better answer than a page that only mentions it in
     // the URL, so blend the body coverage in at a lower weight.
-    let body: String = content.chars().take(600).collect::<String>().to_lowercase();
     let body_hits = terms
         .iter()
-        .filter(|term| matches_term(&body, term.as_str()))
+        .filter(|term| matches_term(body, term.as_str()))
         .count();
     let body_coverage = body_hits as f64 / terms.len() as f64;
     // Bridge Japanese pricing queries ("料金"/"価格") to English URLs/titles (/pricing, /plans).
@@ -164,13 +199,12 @@ pub(crate) fn relevance(url: &str, title: &str, content: &str, terms: &[String])
             .min(1.0);
     // In mixed-script queries (e.g. CJK boilerplate + Latin product name), a page
     // matching zero Latin terms is almost always a generic stop-word hit.
-    let ascii_terms: Vec<&String> = terms.iter().filter(|t| t.is_ascii()).collect();
-    let has_non_ascii = terms.len() > ascii_terms.len();
-    let mixed_script_miss = has_non_ascii
-        && !ascii_terms.is_empty()
-        && ascii_terms
+    let mixed_script_miss = terms.iter().any(|t| !t.is_ascii())
+        && terms.iter().any(|t| t.is_ascii())
+        && terms
             .iter()
-            .all(|t| !matches_term(&heading, t.as_str()) && !matches_term(&body, t.as_str()));
+            .filter(|t| t.is_ascii())
+            .all(|t| !matches_term(heading, t) && !matches_term(body, t));
     if mixed_script_miss { raw * 0.15 } else { raw }
 }
 
@@ -182,45 +216,17 @@ pub fn relevance_score(result: &SearchResult, terms: &[String]) -> f64 {
 
 /// Drop MDN-only results whose URL, title, and snippet match no content terms
 /// (or no ASCII terms in a mixed-script query).
-pub(super) fn is_unmatched_mdn_result(result: &SearchResult, terms: &[String]) -> bool {
+fn is_unmatched_mdn_result(result: &SearchResult, text: &PreparedText, terms: &[String]) -> bool {
     if result.engines.len() != 1 || !result.engines[0].eq_ignore_ascii_case("mdn") {
         return false;
     }
-    let content_terms: Vec<&str> = terms
-        .iter()
-        .map(String::as_str)
-        .filter(|term| *term != "mdn")
-        .collect();
-    if content_terms.is_empty() {
-        return false;
-    }
-    let decoded_url = percent_encoding::percent_decode_str(&result.url)
-        .decode_utf8_lossy()
-        .to_lowercase();
-    let heading = format!("{decoded_url} {}", result.title.to_lowercase());
-    let body: String = result
-        .content
-        .chars()
-        .take(600)
-        .collect::<String>()
-        .to_lowercase();
-    let matches_any = content_terms
-        .iter()
-        .any(|term| heading.contains(term) || body.contains(term));
-    if !matches_any {
-        return true;
-    }
-    let ascii_terms: Vec<&str> = content_terms
-        .iter()
-        .copied()
-        .filter(|term| term.is_ascii())
-        .collect();
-    let has_non_ascii = content_terms.len() > ascii_terms.len();
-    has_non_ascii
-        && !ascii_terms.is_empty()
-        && ascii_terms
-            .iter()
-            .all(|term| !heading.contains(term) && !body.contains(term))
+    let content_terms = terms.iter().filter(|t| t.as_str() != "mdn");
+    let require_ascii = content_terms.clone().any(|t| t.is_ascii());
+    let mut required = content_terms
+        .filter(|t| !require_ascii || t.is_ascii())
+        .peekable();
+    required.peek().is_some()
+        && !required.any(|term| text.heading.contains(term) || text.body.contains(term))
 }
 
 /// Prepared once per result set. Explicit years do not imply a preference
@@ -425,8 +431,7 @@ pub(super) fn score_candidate(
     options: &RankingOptions,
     signals: &RankingSignals,
     now: DateTime<Utc>,
-) -> (f64, ScoreBreakdown) {
-    let rel = relevance_score(result, terms);
+) -> (f64, ScoreBreakdown, bool) {
     let bounded = |weight: f64| {
         if (0.0..=1000.0).contains(&weight) {
             weight
@@ -438,6 +443,11 @@ pub(super) fn score_candidate(
     let consensus_weight = bounded(options.consensus);
     let text_weight = bounded(options.text_match);
     let authority_weight = bounded(options.authority);
+    let text = (!terms.is_empty() || text_weight > 0.0)
+        .then(|| PreparedText::new(&result.url, &result.title, &result.content));
+    let rel = text
+        .as_ref()
+        .map_or(0.0, |text| prepared_relevance(&result.url, text, terms));
     let mut score = ScoreBreakdown {
         position: if position.is_finite() { position } else { 0.0 },
         relevance: relevance * rel,
@@ -455,19 +465,14 @@ pub(super) fn score_candidate(
         score.agreement =
             consensus_weight * consensus(result.engines.len()) * normalized_rrf(&result.positions);
     }
-    if text_weight > 0.0 {
-        let title_lower = result.title.to_lowercase();
-        let snippet_lower: String = result
-            .content
-            .chars()
-            .take(600)
-            .collect::<String>()
-            .to_lowercase();
-        score.text_match = text_weight * text_match(&title_lower, &snippet_lower, terms, signals);
+    if text_weight > 0.0
+        && let Some(text) = &text
+    {
+        score.text_match = text_weight * text_match(text.title(), &text.body, terms, signals);
         let recency_weight = if signals.recent { 1.0 } else { 0.5 };
         score.freshness =
             recency_weight * score.text_match * freshness(result.published_date.as_deref(), now);
-        score.spam_penalty = text_weight * spam_penalty(&title_lower, &snippet_lower, &result.url);
+        score.spam_penalty = text_weight * spam_penalty(text.title(), &text.body, &result.url);
     }
     if authority_weight > 0.0 {
         score.authority = authority_weight * (authority(query, &result.url) - 0.5);
@@ -480,7 +485,10 @@ pub(super) fn score_candidate(
             adjustment
         };
     score.language = relevance * language;
-    (rel, score)
+    let unmatched_mdn = text
+        .as_ref()
+        .is_some_and(|text| is_unmatched_mdn_result(result, text, terms));
+    (rel, score, unmatched_mdn)
 }
 
 /// A brand/site the user names in the query, with its canonical hosts.
@@ -1696,7 +1704,7 @@ mod tests {
                 consensus: weight,
                 text_match: weight,
             };
-            let (_, breakdown) = score_candidate(
+            let (_, breakdown, _) = score_candidate(
                 &result,
                 f64::INFINITY,
                 &query_terms("rust"),
@@ -1880,7 +1888,28 @@ mod tests {
     }
 
     #[test]
+    fn prepared_text_preserves_unicode_boundaries() {
+        let url = "https://example.org/%C4%B0/%E9%89%84";
+        let title = "İstanbul ΣΟΣ";
+        let content = format!("{}İafter", "日".repeat(599));
+        let text = PreparedText::new(url, title, &content);
+        assert_eq!(
+            &text.heading[..text.url_len],
+            "https://example.org/i\u{307}/鉄"
+        );
+        assert_eq!(text.title(), title.to_lowercase());
+        assert_eq!(
+            text.body,
+            content.chars().take(600).collect::<String>().to_lowercase()
+        );
+    }
+
+    #[test]
     fn unmatched_mdn_filter_drops_noise_and_keeps_relevant_hits() {
+        let is_unmatched_mdn_result = |result: &SearchResult, terms: &[String]| {
+            let text = PreparedText::new(&result.url, &result.title, &result.content);
+            is_unmatched_mdn_result(result, &text, terms)
+        };
         let make = |engines: &[&str], url: &str, title: &str, content: &str| SearchResult {
             url: url.to_string(),
             title: title.to_string(),

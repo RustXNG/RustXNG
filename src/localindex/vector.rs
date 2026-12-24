@@ -6,7 +6,7 @@
 //! everything before it.
 
 use std::cmp::Ordering;
-use std::collections::{BinaryHeap, HashMap, HashSet, hash_map::Entry};
+use std::collections::{HashMap, HashSet, hash_map::Entry};
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::Path;
@@ -227,7 +227,7 @@ impl VectorStore {
             let start = values.len();
             let (components, _) = take(&mut rest, 4 * dimension)?.as_chunks();
             values.extend(components.iter().copied().map(f32::from_le_bytes));
-            if !(0.99..=1.01).contains(&norm(&values[start..])) {
+            if !has_unit_norm(&values[start..]) {
                 return Err("vector must have unit L2 norm".to_string());
             }
         }
@@ -270,36 +270,45 @@ impl VectorStore {
     ///
     /// A query that is zero, not finite or of another dimension matches nothing.
     pub fn search(&self, query_vec: &[f32], top_k: usize) -> Vec<(String, f32)> {
-        if top_k == 0 {
-            return Vec::new();
-        }
-        self.ranked(query_vec)
+        self.ranked(query_vec, top_k)
             .take(top_k)
             .map(|(url, score)| (url.to_string(), score))
             .collect()
     }
 
-    /// Every URL by falling similarity, ordered only as far as it is read.
-    fn ranked(&self, query_vec: &[f32]) -> impl Iterator<Item = (&str, f32)> {
-        let query =
-            normalized(query_vec).filter(|query| !self.is_empty() && query.len() == self.dimension);
-        let scored: Vec<Scored<'_>> = query
-            .iter()
-            .flat_map(|query| {
-                self.values
-                    .chunks_exact(self.dimension)
-                    .map(|vector| dot(vector, query))
-            })
-            .zip(&self.urls)
-            .map(|(score, url)| Scored { score, url })
-            .filter(|scored| scored.score.is_finite())
-            .collect();
-        let mut heap = BinaryHeap::from(scored);
-        std::iter::from_fn(move || heap.pop().map(|best| (best.url, best.score)))
+    /// Orders the best matches first and expands only if hybrid search skips stale hits.
+    fn ranked(&self, query_vec: &[f32], limit: usize) -> impl Iterator<Item = (&str, f32)> {
+        let mut scored = Vec::new();
+        if limit > 0
+            && !self.is_empty()
+            && query_vec.len() == self.dimension
+            && let Some(query) = normalized(query_vec)
+        {
+            scored.reserve(self.len());
+            for (vector, url) in self.values.chunks_exact(self.dimension).zip(&self.urls) {
+                let score = dot(vector, &query);
+                if score.is_finite() {
+                    scored.push(Scored { score, url });
+                }
+            }
+        }
+        let mut batch = limit;
+        let mut start = scored.len();
+        std::iter::from_fn(move || {
+            if scored.len() == start && start > 0 {
+                start = start.saturating_sub(batch);
+                if start > 0 {
+                    scored.select_nth_unstable(start);
+                }
+                scored[start..].sort_unstable();
+                batch = batch.saturating_mul(2);
+            }
+            scored.pop().map(|best| (best.url, best.score))
+        })
     }
 }
 
-/// A similarity ordered for a max-heap; equal scores go by URL.
+/// Higher similarity wins, with the lexicographically first URL breaking ties.
 struct Scored<'a> {
     score: f32,
     url: &'a str,
@@ -456,6 +465,12 @@ fn take_u32(rest: &mut &[u8]) -> Result<u32, String> {
 fn take_u64(rest: &mut &[u8]) -> Result<u64, String> {
     let bytes = take(rest, 8)?;
     Ok(u64::from_le_bytes(bytes.try_into().expect("eight bytes")))
+}
+
+fn has_unit_norm(vector: &[f32]) -> bool {
+    // At MAX_DIMENSION each f32 lane sums at most 8192 squares (<0.05% relative
+    // error near one). Keep a wider margin and use the original f64 check near either bound.
+    (0.99..=1.01).contains(&dot(vector, vector)) || (0.99..=1.01).contains(&norm(vector))
 }
 
 fn norm(vector: &[f32]) -> f64 {
@@ -692,10 +707,7 @@ impl LocalIndex {
         }
         // Only usable vectors take a rank, or stale ones would crowd them out.
         let mut rank = 0;
-        for (url, similarity) in store.ranked(query_vec) {
-            if rank >= candidates {
-                break;
-            }
+        for (url, similarity) in store.ranked(query_vec, candidates) {
             let mut validated_document = None;
             match store.fingerprint(url) {
                 Some(Some(expected)) => {
@@ -733,6 +745,9 @@ impl LocalIndex {
             hits[position].score += contribution(alpha, rank);
             hits[position].semantic = Some(similarity);
             rank += 1;
+            if rank == candidates {
+                break;
+            }
         }
         hits.retain(|hit| hit.score > 0.0);
         hits.sort_by(|left, right| right.score.total_cmp(&left.score));
@@ -788,6 +803,57 @@ mod tests {
             let mut forged = content.to_vec();
             forged[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
             assert!(VectorStore::decode(&reseal(&forged)).is_err());
+        }
+    }
+
+    #[test]
+    fn ranked_matches_full_sort_including_ties_and_skipped_candidates() {
+        let scores = [0.5, f32::NAN, 0.5, -1.0, 0.0, f32::INFINITY, 1.0, 0.5, -0.5];
+        for n in 0..=scores.len() {
+            let store = VectorStore {
+                dimension: 1,
+                urls: (0..n).rev().map(|i| format!("url{i}")).collect(),
+                values: scores[..n].to_vec(),
+                ..Default::default()
+            };
+            let mut expected: Vec<_> = store
+                .urls
+                .iter()
+                .zip(&store.values)
+                .filter(|(_, score)| score.is_finite())
+                .map(|(url, score)| (url.clone(), *score))
+                .collect();
+            expected.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            for limit in [0, 1, 2, 3, n, n + 1, usize::MAX] {
+                assert_eq!(
+                    store.search(&[1.0], limit),
+                    expected[..limit.min(expected.len())]
+                );
+                if limit > 0 {
+                    assert!(
+                        store
+                            .ranked(&[1.0], limit)
+                            .eq(expected.iter().map(|(url, score)| (url.as_str(), *score)))
+                    );
+                }
+            }
+            assert!(store.search(&[f32::NAN], n).is_empty());
+        }
+    }
+
+    #[test]
+    fn unit_norm_matches_f64_at_both_boundaries() {
+        for dimension in [1, 7, 8, 9, 768, MAX_DIMENSION] {
+            for bound in [0.99_f32, 1.01] {
+                let component = bound / (dimension as f32).sqrt();
+                for value in [component.next_down(), component, component.next_up()] {
+                    let vector = vec![value; dimension];
+                    assert_eq!(
+                        has_unit_norm(&vector),
+                        (0.99..=1.01).contains(&norm(&vector))
+                    );
+                }
+            }
         }
     }
 

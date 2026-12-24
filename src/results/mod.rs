@@ -620,7 +620,9 @@ impl ResultContainer {
 
         let signals = rank::RankingSignals::new(understanding);
         let now = chrono::Utc::now();
-        for (result, ranks) in self.main.iter_mut().zip(&self.source_ranks) {
+        let mut source_ranks = self.source_ranks.iter();
+        self.main.retain_mut(|result| {
+            let ranks = source_ranks.next().expect("one rank list per result");
             // Sum per-engine weights so confirming low-weight sources cannot
             // lower a score and high-weight sources scale linearly instead of
             // multiplying. Identical to `product * n` when every weight is 1.0.
@@ -643,7 +645,7 @@ impl ResultContainer {
                     Priority::Medium => score += weight / (*position as f64),
                 }
             }
-            let (relevance, breakdown) = rank::score_candidate(
+            let (relevance, breakdown, unmatched_mdn) = rank::score_candidate(
                 result,
                 score,
                 query_terms,
@@ -656,10 +658,8 @@ impl ResultContainer {
             result.score = breakdown.total();
             result.score_breakdown = self.explain.then_some(breakdown);
             explain(result, breakdown);
-        }
-
-        self.main
-            .retain(|result| !rank::is_unmatched_mdn_result(result, query_terms));
+            !unmatched_mdn
+        });
 
         // --- near-duplicate consolidation ---
         // The URL key absorbs AMP, mobile and print copies, but the same
@@ -1199,21 +1199,22 @@ fn sorted_intersection_count(left: &[u128], right: &[u128]) -> usize {
 fn body_grams(content: &str) -> Option<Vec<u128>> {
     const MIN_CHARS: usize = 80;
     const GRAM: usize = 4;
-    let normalized: Vec<char> = content
+    const MASK: u128 = (1 << (21 * GRAM)) - 1;
+    let mut normalized = content
         .chars()
         .filter(|character| character.is_alphanumeric())
-        .flat_map(|character| character.to_lowercase())
-        .collect();
-    if normalized.len() < MIN_CHARS {
-        return None;
+        .flat_map(char::to_lowercase);
+    let mut key = 0_u128;
+    for _ in 1..GRAM {
+        key = (key << 21) | u128::from(normalized.next()?);
     }
-    let mut keys: Vec<u128> = Vec::with_capacity(normalized.len() - GRAM + 1);
-    for window in normalized.windows(GRAM) {
-        let key = ((u128::from(window[0] as u32)) << 63)
-            | ((u128::from(window[1] as u32)) << 42)
-            | ((u128::from(window[2] as u32)) << 21)
-            | u128::from(window[3] as u32);
+    let mut keys = Vec::with_capacity(content.len().min(1024));
+    normalized.for_each(|character| {
+        key = ((key << 21) | u128::from(character)) & MASK;
         keys.push(key);
+    });
+    if keys.len() < MIN_CHARS - GRAM + 1 {
+        return None;
     }
     keys.sort_unstable();
     keys.dedup();
@@ -2762,6 +2763,66 @@ mod tests {
         container.extend("e2", 1.0, vec![EngineItem::Result(b)]);
         container.close(|_| 1.0, &[], 0.0, "", 0.0);
         assert_eq!(container.ordered().len(), 2);
+    }
+
+    #[test]
+    fn mdn_filter_preserves_explanations_and_source_weights() {
+        let mut results = ResultContainer::new();
+        for (engine, weight, title) in [("mdn", 1.0, "Noise"), ("search", 3.0, "Fetch")] {
+            let hit = SearchResult::new(format!("https://{engine}.example/"), title);
+            results.extend(engine, weight, vec![EngineItem::Result(hit)]);
+        }
+        let mut explained = Vec::new();
+        results.close_with_explanations(
+            |_| 0.0,
+            &query_terms("fetch"),
+            "fetch",
+            &RankingOptions::default(),
+            |hit, score| explained.push((hit.title.clone(), score.position)),
+        );
+        assert_eq!(explained, [("Noise".into(), 1.0), ("Fetch".into(), 3.0)]);
+        assert_eq!(results.ordered().len(), 1);
+        assert_eq!(results.ordered()[0].title, "Fetch");
+    }
+
+    #[test]
+    fn rolling_body_grams_match_normalized_windows() {
+        fn reference(content: &str) -> Option<Vec<u128>> {
+            let chars: Vec<_> = content
+                .chars()
+                .filter(|c| c.is_alphanumeric())
+                .flat_map(char::to_lowercase)
+                .collect();
+            if chars.len() < 80 {
+                return None;
+            }
+            let mut keys: Vec<_> = chars
+                .windows(4)
+                .map(|window| {
+                    window
+                        .iter()
+                        .fold(0_u128, |key, &c| (key << 21) | u128::from(c))
+                })
+                .collect();
+            keys.sort_unstable();
+            keys.dedup();
+            Some(keys)
+        }
+
+        for content in [
+            String::new(),
+            "aB3".into(),
+            "abcd".into(),
+            "A".repeat(79),
+            "Ab01".repeat(20),
+            "abcDEF 123, 456!".repeat(10),
+            "漢字かなカナ中文".repeat(10),
+            "🐈a🌳B🐶c💡D".repeat(20),
+            "İ".repeat(40),
+            "𐐀𐐩ßΣ".repeat(21),
+        ] {
+            assert_eq!(body_grams(&content), reference(&content), "{content}");
+        }
     }
 
     #[test]
