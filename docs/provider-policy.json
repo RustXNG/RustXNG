@@ -1,6 +1,6 @@
 {
   "checked_at": "2026-11-22",
-  "scope": "All enabled endpoints in Standard, Clean and Full require an affirmative conditional review. Full also accepts full_allowed with reviewed_allowed_with_operator_key (enforced only when the adapter validates a key at startup; none of the shipped entries currently rely on this status). Unknown endpoints are disabled. API access and returned-content rights remain distinct.",
+  "scope": "All enabled endpoints in Standard, Clean and Full require an affirmative conditional review. Full also accepts full_allowed with reviewed_allowed_with_operator_key (enforced only when the adapter validates a key at startup). Unknown endpoints are disabled. API access and returned-content rights remain distinct.",
   "providers": {
     "yahoo_japan": {
       "review_date": "2026-11-03",
@@ -30,13 +30,22 @@
       "decision": "disabled_by_default_pending_permission"
     },
     "deepseek": {
-      "review_date": "2026-11-03",
+      "review_date": "2026-12-24",
       "standard_allowed": false,
+      "full_allowed": true,
       "request_url": "https://api.deepseek.com/v1/tools/search",
-      "access_method": "JSON API with bearer token",
-      "terms_url": "https://api-docs.deepseek.com/guides/search",
-      "status": "api_key_required",
-      "decision": "disabled_by_default_requires_api_key"
+      "access_method": "JSON API: POST with Authorization: Bearer token",
+      "terms_url": "https://cdn.deepseek.com/policies/en-US/deepseek-open-platform-terms-of-service.html",
+      "documentation_url": "https://api-docs.deepseek.com/guides/search",
+      "status": "reviewed_allowed_with_operator_key",
+      "decision": "allowed_in_full_with_operator_key_and_reviewed_conditions",
+      "source_sha256": "8d68d7b049d31d49da439a3c2b9507834e26478ce21d89eff4bf547ee56e9499",
+      "conditions": [
+        "Open Platform Terms of Service effective 2026-04-29; section 4.2 assigns Output rights to the developer and permits derivative products and services to external end users",
+        "Billed $0.75 per 1,000 successful requests, only on HTTP 200 with a non-empty results array; 402 when the balance is insufficient",
+        "Search QPS is 100 per account, independent of the Fetch limit; HTTP 429 above it",
+        "Search results reproduce third-party pages; the operator remains responsible for storing or republishing that content lawfully"
+      ]
     },
     "bing_news": {
       "request_url": "https://www.bing.com/news/search",
@@ -1543,20 +1552,26 @@
       "request_url": "https://api2.marginalia-search.com/search",
       "access_method": "GET documented JSON API with API-Key header",
       "terms_url": "https://about.marginalia-search.com/article/api/",
-      "review_date": "2026-11-05",
-      "status": "contract_or_noncommercial_key_required",
+      "review_date": "2026-12-24",
+      "status": "reviewed_allowed_with_operator_key",
       "standard_allowed": false,
-      "decision": "disabled_by_default_choose_key_license_and_quota",
+      "decision": "allowed_in_full_with_operator_key_and_reviewed_conditions",
       "conditions": [
-        "API page updated 2025-12-08; do not silently select the public development key for production or benchmarks",
-        "Record the actual key plan and reuse rights; a custom endpoint does not inherit public-service terms"
-      ]
+        "API page updated 2025-12-08: keys are issued on request, and the free and paid non-commercial keys return results under CC-BY-NC-SA 4.0",
+        "Commercial use requires a metered commercial key, which the provider documents without commercial restriction or attribution requirement",
+        "The shared key public is for integration development only; it has a shared rate limit and cannot create custom filters, so it must not be used in production or benchmarks",
+        "No numeric quota is published; the API page warns limits are hit frequently, so 429/503 responses must back off rather than retry",
+        "The adapter keeps the response license field as source_license and the public-service attribution only for api2.marginalia-search.com; custom base_url endpoints inherit neither"
+      ],
+      "full_allowed": true,
+      "documentation_url": "https://about.marginalia-search.com/article/api/",
+      "source_sha256": "305f8edc15a06fa2c9f21ebe4bc07562b1c75fa934be51842cb859f9263ab31e"
     },
     "braveapi": {
       "authentication": "Operator API key and plan/order form required",
       "quota": "Plan-dependent; no plan or quota was verified for this repository",
       "retention_and_redistribution": "General terms permit transient operational storage only and restrict redistribution and AI evaluation/benchmarking; order forms are part of the agreement",
-      "attribution": "Preserve notices and source links; API access does not license underlying third-party pages",
+      "attribution": "Optional; if elected, must read POWERED BY BRAVE with Brave's logo",
       "evidence_urls": [
         "https://brave.com/search/api/"
       ],
@@ -1565,14 +1580,21 @@
       "request_url": "https://api.search.brave.com/res/v1/web/search",
       "access_method": "GET documented JSON API with X-Subscription-Token header",
       "terms_url": "https://api-dashboard.search.brave.com/documentation/resources/terms-of-service",
-      "review_date": "2026-11-05",
-      "status": "contract_scope_review_required",
+      "review_date": "2026-12-24",
+      "status": "reviewed_allowed_with_operator_key",
       "standard_allowed": false,
-      "decision": "disabled_by_default_requires_key_and_applicable_plan_rights",
+      "decision": "allowed_in_full_with_operator_key_and_reviewed_conditions",
       "conditions": [
-        "General terms updated 2026-09-01; verify the operator's specific storage/AI rights before persisting benchmark responses",
-        "Official FAQ describes plans with storage rights; product availability alone does not establish this operator's entitlement"
-      ]
+        "Search API Terms of Use dated 2026-09-01: the licence covers using Search Results with the operator's own applications; the operator must hold a paid plan and its key",
+        "Search Results may only be stored transiently for operation; no database, cache or derivative work of results, and no redistribution, resale or sublicensing of results",
+        "Results may not be used to create, evaluate, train, fine-tune, benchmark or otherwise improve AI models or services",
+        "Attribution is optional; if elected, it must read POWERED BY BRAVE with Brave's logo",
+        "Pricing verified at $5.00 per 1,000 requests with 50 requests per second; limits use a 1-second sliding window and some plans add a monthly quota",
+        "If the instance serves third parties, each End User must be bound by obligations substantially similar to the use restrictions"
+      ],
+      "full_allowed": true,
+      "documentation_url": "https://api-dashboard.search.brave.com/documentation/guides/rate-limiting",
+      "source_sha256": "896e05fd91788840a985253b5ab92acf61e7051233794455b3445c26cdd30d07"
     },
     "egov_laws": {
       "request_url": "https://laws.e-gov.go.jp/api/2/keyword",
@@ -1594,27 +1616,37 @@
       "source_sha256": "b361418812d6b6a1542bd1e926497d987b5902d15da30100c66754474625c07a"
     },
     "context_dev": {
-      "review_date": "2026-12-20",
+      "review_date": "2026-12-24",
       "standard_allowed": false,
+      "full_allowed": true,
       "request_url": "https://api.context.dev/v1/search",
-      "access_method": "Authenticated JSON API with Bearer token",
+      "access_method": "Authenticated JSON API: POST with Authorization: Bearer token",
+      "terms_url": "https://www.context.dev/terms",
       "documentation_url": "https://docs.context.dev/api-reference/web-scraping/search.md",
-      "status": "optional_api_key_required",
-      "decision": "disabled_by_default_requires_explicit_opt_in",
+      "status": "reviewed_allowed_with_operator_key",
+      "decision": "allowed_in_full_with_operator_key_and_reviewed_conditions",
+      "source_sha256": "6b6f512be8f61ef0f44e2e375553eb81beb0efb8ee737e537b2b7fdb2967fac7",
       "conditions": [
-        "Requires a Context.dev key and account credits. No claim of permission to redistribute third-party content; operator must review applicable terms."
+        "Terms of Service dated 2026-10-26: automated API use is expected, and testing, benchmarking and publishing results are permitted with methodology disclosure",
+        "Credit-metered usage ($2 per 1,000 credits after the one-time 1,000 free credits); concurrency is 2, 20 or 60 concurrent requests by plan",
+        "Operator must hold the rights to any Third-Party Content it stores or republishes; Output distribution is licensed but underlying page rights are not",
+        "Pass-through or white-label resale of the Services as a standalone API needs written agreement; delivering Output inside the operator's own product is allowed"
       ]
     },
     "tinysearch": {
-      "review_date": "2026-12-22",
+      "review_date": "2026-12-24",
       "standard_allowed": false,
       "request_url": "https://api.search.tinyfish.ai",
-      "access_method": "Authenticated JSON API with X-API-Key header",
+      "access_method": "Authenticated JSON API: GET with X-API-Key header",
+      "terms_url": "https://www.tinyfish.ai/terms",
       "documentation_url": "https://docs.tinyfish.ai/tinysearch/api/search",
-      "status": "optional_api_key_required",
-      "decision": "disabled_by_default_requires_explicit_opt_in",
+      "status": "contract_scope_review_required",
+      "decision": "disabled_by_default_restricted_content_terms",
       "conditions": [
-        "Requires a TinyFish API key. No claim of permission to redistribute third-party content; operator must review applicable terms."
+        "Terms of Service effective 2026-08-17: the licence is limited to internal business purposes and prohibits sublicensing, resale or transfer of the Services",
+        "Restrictions prohibit storing, copying, distributing or reselling information available on the Services, or compiling it into a database, which conflicts with serving results to third-party users of a metasearch instance",
+        "Outputs may not be used to train or improve a competing product",
+        "Enablement would need written permission from Tiny Fish for the operator's distribution model"
       ]
     },
     "doc_catalog": {
@@ -1633,7 +1665,7 @@
       ],
       "access_scope": "local_data",
       "review_scope": "Links and titles that projects publish for discovery. No licence to the linked pages is implied.",
-      "source_sha256": "24351bb9c0ed76fa3e1fd919bef0505edd02a605261e085ac841cfe1fc0c5db6"
+      "source_sha256": "18689049bc51f72c876a48936bc3d560c3510b4837b3c98d571146148f6acd1e"
     },
     "resolver": {
       "request_url": "local://resolver",
@@ -1650,7 +1682,7 @@
       ],
       "access_scope": "local_data",
       "review_scope": "Local string formatting of public identifier URLs only. Destination site terms govern any subsequent fetch.",
-      "source_sha256": "501c4853c1e83c0004f4c1729160fec7f8908343d6c33bf0a474eb2041f75283"
+      "source_sha256": "3db62eb16e82f51b6639dd26c180c7e85d50053896c89daf844407a67f021f4b"
     }
   },
   "engines": {

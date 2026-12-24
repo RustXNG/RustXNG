@@ -18,3 +18,23 @@ results_per_page = 10
 content_mode = "highlights"
 content_max_characters = 500
 weight = 2.0
+
+# Context.dev Search API. Set CONTEXT_DEV_API_KEY or api_key in a private overlay.
+[[engines]]
+name = "context_dev"
+disabled = false
+
+# DeepSeek Search API. Set DEEPSEEK_API_KEY or api_key in a private overlay.
+[[engines]]
+name = "deepseek"
+disabled = false
+
+# Brave Search API. Set api_key in a private overlay (plan/storage/AI-eval terms apply).
+[[engines]]
+name = "braveapi"
+disabled = false
+
+# Marginalia Search API. Set api_key in a private overlay (commercial metered key for commercial use).
+[[engines]]
+name = "marginalia"
+disabled = false

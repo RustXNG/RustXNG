@@ -316,6 +316,7 @@ pub fn resolve_identifiers(query: &str) -> Vec<SearchResult> {
         }
     }
 
+    let mentions_rust = mentions(query, "rust");
     for cap in CRATE.captures_iter(query) {
         let m = cap.get(0).unwrap();
         if glued_before(query, m.start()) || glued_after(query, m.end(), &['-', '_']) {
@@ -323,6 +324,15 @@ pub fn resolve_identifiers(query: &str) -> Vec<SearchResult> {
         }
         let name = &cap[1];
         if CRATE_STOPWORDS.contains(&name.to_lowercase().as_str()) {
+            continue;
+        }
+        // Bare `crate <word>` needs a Rust signal or crate-like punctuation/digit
+        // so phrases like "crate training" never resolve to docs.rs.
+        let is_docs_rs = m.as_str().len() >= 7 && m.as_str()[..7].eq_ignore_ascii_case("docs.rs");
+        let looks_like_crate = name
+            .bytes()
+            .any(|b| b == b'_' || b == b'-' || b.is_ascii_digit());
+        if !is_docs_rs && !mentions_rust && !looks_like_crate {
             continue;
         }
         push(
@@ -523,6 +533,7 @@ mod tests {
         assert!(urls("version 1.2.3 released").is_empty());
         assert!(urls("2301.123").is_empty());
         assert!(urls("what crate should i use").is_empty());
+        assert!(urls("crate training").is_empty());
         assert!(urls("pkg.go.dev foo/bar").is_empty());
         assert!(urls("pkg.go.dev example.com/../secret").is_empty());
         assert!(urls("pkg.go.dev example.com/./pkg").is_empty());

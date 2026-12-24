@@ -7,7 +7,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hasher};
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::io::{self, BufRead, BufReader, Write};
 use std::sync::{Arc, OnceLock};
 
 use crate::engine::util::ResultBuilder;
@@ -99,7 +99,7 @@ const GENERIC_CJK: &[&str] = &[
     "문서",
 ];
 
-const BLOCK_ROWS: usize = 512;
+const BLOCK_ROWS: usize = 256;
 const JAPANESE: u8 = 1 << 7;
 const HTML: u8 = 1 << 6;
 const TOKEN_MASK: u8 = HTML - 1;
@@ -459,28 +459,54 @@ impl Catalog {
         None
     }
 
-    fn postings(&self, term: &str) -> &[u32] {
-        let Some(id) = self.term_id(term.as_bytes()) else {
+    fn postings(&self, term: &[u8]) -> &[u32] {
+        let Some(id) = self.term_id(term) else {
             return &[];
         };
         &self.postings[self.term_offsets[id] as usize..self.term_offsets[id + 1] as usize]
     }
 
-    fn decode_block(&self, id: usize, buf: &mut String) {
+    fn decode_block(
+        &self,
+        id: usize,
+        until: usize,
+        buf: &mut Vec<u8>,
+        inflate: &mut flate2::Decompress,
+    ) {
+        inflate.reset(true);
         buf.clear();
-        flate2::read::ZlibDecoder::new(&*self.blocks[id])
-            .read_to_string(buf)
-            .expect("internally compressed block");
+        let data = &self.blocks[id];
+        // Stop once the furthest requested row end is available.
+        loop {
+            buf.reserve(4096);
+            let consumed = inflate.total_in() as usize;
+            let before = buf.len();
+            let status = inflate
+                .decompress_vec(&data[consumed..], buf, flate2::FlushDecompress::None)
+                .expect("internally compressed block");
+            if buf.len() >= until
+                || status == flate2::Status::StreamEnd
+                || (buf.len() == before && inflate.total_in() as usize == consumed)
+            {
+                break;
+            }
+        }
     }
 
-    fn row(&self, row: usize, block: &str) -> Row {
-        let start = self.block_row_offsets[row] as usize;
-        let end = if (row + 1) % BLOCK_ROWS == 0 || row + 1 == self.row_flags.len() {
-            block.len()
+    fn row_end(&self, row: usize) -> usize {
+        if (row + 1) % BLOCK_ROWS == 0 || row + 1 == self.row_flags.len() {
+            usize::MAX
         } else {
             self.block_row_offsets[row + 1] as usize
-        };
-        let (suffix, title) = block[start..end].split_once('\t').unwrap();
+        }
+    }
+
+    fn row(&self, row: usize, block: &[u8]) -> Row {
+        let start = self.block_row_offsets[row] as usize;
+        let end = self.row_end(row).min(block.len());
+        // Decode only the requested row slice so partial inflate never splits UTF-8.
+        let text = std::str::from_utf8(&block[start..end]).expect("internally compressed block");
+        let (suffix, title) = text.split_once('\t').unwrap();
         let project = self.projects.partition_point(|p| p.end <= row as u32);
         let mut url = self.projects[project].prefix.clone();
         url.push_str(suffix);
@@ -494,10 +520,12 @@ impl Catalog {
     }
 
     /// The projects a query names, and the words left once names are removed.
-    fn projects(&self, query: &str) -> (HashSet<usize>, Vec<String>) {
+    fn projects(&self, query: &str) -> (HashSet<usize>, Vec<Vec<u8>>) {
         let mut rest = query.to_lowercase();
         for word in GENERIC_CJK {
-            rest = rest.replace(word, " ");
+            if rest.contains(word) {
+                rest = rest.replace(word, " ");
+            }
         }
         let words: Vec<&str> = rest
             .split(|c: char| c.is_whitespace() || ",?!()\"'、。？".contains(c))
@@ -519,18 +547,22 @@ impl Catalog {
             }
         }
         let mut seen = HashSet::new();
-        let left = words
-            .iter()
-            .zip(&used)
-            .filter(|(_, taken)| !**taken)
-            .flat_map(|(word, _)| tokens(word))
-            .filter(|token| !GENERIC.contains(&token.as_str()) && seen.insert(token.clone()))
-            .collect();
+        let mut scratch = Tokens::default();
+        let mut left = Vec::new();
+        for (word, _taken) in words.iter().zip(&used).filter(|(_, taken)| !**taken) {
+            scratch.clear();
+            tokens_into(word, &mut scratch);
+            for (_, token) in scratch.iter() {
+                if !GENERIC.iter().any(|g| g.as_bytes() == token) && seen.insert(token.to_vec()) {
+                    left.push(token.to_vec());
+                }
+            }
+        }
         (projects, left)
     }
 
     /// Rows holding `term` inside the ranges, and whether the title holds it.
-    fn hits(&self, term: &str, ranges: &[(u32, u32)]) -> Vec<(u32, bool)> {
+    fn hits(&self, term: &[u8], ranges: &[(u32, u32)]) -> Vec<(u32, bool)> {
         let rows = self.postings(term);
         ranges
             .iter()
@@ -557,8 +589,14 @@ impl Catalog {
                 other.map(|(depth, len, row)| (japanese, depth, len, row))
             })
             .min_by_key(|&(fallback, depth, len, _)| (fallback, depth, len))?;
-        let mut block = String::new();
-        self.decode_block(row as usize / BLOCK_ROWS, &mut block);
+        let mut block = Vec::new();
+        let mut inflate = flate2::Decompress::new(true);
+        self.decode_block(
+            row as usize / BLOCK_ROWS,
+            self.row_end(row as usize),
+            &mut block,
+            &mut inflate,
+        );
         Some(self.row(row as usize, &block))
     }
 
@@ -617,11 +655,15 @@ impl Catalog {
                 *scores.entry(row).or_default() += share * weight;
             }
         }
-        let heading_terms: Vec<_> = tokens(query)
-            .iter()
-            .filter(|word| !GENERIC.contains(&word.as_str()))
-            .map(|word| self.postings(word))
-            .collect();
+        let heading_terms: Vec<&[u32]> = {
+            let mut heading = Tokens::default();
+            tokens_into(query, &mut heading);
+            heading
+                .iter()
+                .filter(|(_, word)| !GENERIC.iter().any(|g| g.as_bytes() == *word))
+                .map(|(_, word)| self.postings(word))
+                .collect()
+        };
         let mut candidates: Vec<_> = scores
             .into_iter()
             .filter_map(|(row, score)| {
@@ -648,19 +690,32 @@ impl Catalog {
             candidates.retain(|&(score, _)| score >= cutoff);
         }
         candidates.sort_unstable_by_key(|&(_, row)| row);
-        let mut block = String::new();
-        let mut previous = None;
-        let mut ranked: Vec<_> = candidates
-            .into_iter()
-            .map(|(score, row)| {
-                let id = row as usize / BLOCK_ROWS;
-                if previous != Some(id) {
-                    self.decode_block(id, &mut block);
-                    previous = Some(id);
-                }
-                (score, self.row(row as usize, &block))
-            })
-            .collect();
+        // Inflate each touched block once, stopping at its furthest needed row.
+        let mut groups: Vec<(usize, usize)> = Vec::new();
+        for &(_, row) in &candidates {
+            let id = row as usize / BLOCK_ROWS;
+            let end = self.row_end(row as usize);
+            match groups.last_mut() {
+                Some((block, until)) if *block == id => *until = (*until).max(end),
+                _ => groups.push((id, end)),
+            }
+        }
+        let mut block = Vec::new();
+        let mut inflate = flate2::Decompress::new(true);
+        let mut current = usize::MAX;
+        let mut group = 0;
+        let mut ranked = Vec::with_capacity(candidates.len());
+        for (score, row) in candidates {
+            let id = row as usize / BLOCK_ROWS;
+            if groups[group].0 != id {
+                group += 1;
+            }
+            if current != group {
+                self.decode_block(id, groups[group].1, &mut block, &mut inflate);
+                current = group;
+            }
+            ranked.push((score, self.row(row as usize, &block)));
+        }
         ranked.sort_by(|a, b| {
             b.0.total_cmp(&a.0)
                 .then(a.1.url.len().cmp(&b.1.url.len()))
@@ -851,12 +906,13 @@ acme,acme db\tja\thttps://docs.acme.test/ja/index.html\t入門\t関数
     fn built_in_catalog_loads() {
         let catalog = catalog().expect("catalog");
         assert!(catalog.row_flags.len() > 100_000);
-        let mut block = String::new();
+        let mut block = Vec::new();
+        let mut inflate = flate2::Decompress::new(true);
         let reader = BufReader::new(flate2::read::GzDecoder::new(CATALOG));
         let count = read_rows(reader, |id, original| {
             let i = id as usize;
             if i % BLOCK_ROWS == 0 {
-                catalog.decode_block(i / BLOCK_ROWS, &mut block);
+                catalog.decode_block(i / BLOCK_ROWS, usize::MAX, &mut block, &mut inflate);
             }
             let row = catalog.row(i, &block);
             assert_eq!(row.url, original.url);
