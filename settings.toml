@@ -193,7 +193,14 @@ search_on_category_select = true
 hotkeys = "default"
 
 [outgoing]
+# Send the honest `rustxng/<version> (+repo; contact)` User-Agent on every
+# upstream request. Setting this to false only drops the repo URL and contact
+# from the UA (still `rustxng/<version>`, never a browser look-alike); it must
+# not be used to evade provider blocks or access restrictions.
 identified_ua = true
+# Operator contact (mail address or URL) appended to the identified User-Agent
+# so public API providers that ask for one can reach the operator.
+# contact = "mailto:you@example.com"
 # Public services with published per-host limits. Other hosts remain parallel.
 host_spacing_overrides = { "api.mwmbl.org" = 1100, "api.openverse.org" = 3100, "crates.io" = 1100, "developer.mozilla.org" = 1100, "eutils.ncbi.nlm.nih.gov" = 434, "export.arxiv.org" = 3100, "gitlab.com" = 1500, "hex.pm" = 1100, "laws.e-gov.go.jp" = 1100, "nominatim.openstreetmap.org" = 1100, "packagist.org" = 1100, "pub.dev" = 1100, "repology.org" = 1100, "rubygems.org" = 1100, "wiby.me" = 1100, "wikidata.org" = 200, "wikipedia.org" = 200 }
 # Additional trusted CA bundle for TLS-intercepting proxies (PEM).

@@ -39,16 +39,18 @@ Brand assets
 
 Third-party data
 ----------------
-The bundled external bang list is a reduced, hand written table; upstream ships
-a much larger compressed trie (`searx/data/external_bangs.json`) under the
-same licence.
+The bundled external bang table (`src/data/external_bangs.tsv`, 12,658
+entries) is generated from SearXNG's `searx/data/external_bangs.json`
+(AGPL-3.0-or-later) by `tools/import_external_bangs.py`, which flattens
+upstream's compressed trie into plain TSV. The data remains under the
+upstream licence.
 
 Third-party crates
 ------------------
   The Rust dependencies (axum, tokio, reqwest, serde, scraper, askama, ...) keep
   their own licences (MIT / Apache-2.0 or similar); see `Cargo.lock` and the
   respective crate repositories. The set shipped today is permissive
-  (MIT / Apache-2.0 / BSD / ISC / Zlib / Unicode).
+  (MIT / Apache-2.0 / BSD / ISC / Zlib / Unicode) plus weak-copyleft MPL-2.0.
   `webpki-roots` ships certificate data under CDLA-Permissive-2.0.
   Four transitive crates from the HTML/CSS stack are MPL-2.0 (file-level
   copyleft, compatible with AGPL-3.0-or-later):

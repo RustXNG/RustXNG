@@ -227,7 +227,7 @@ curl --fail --get 'http://127.0.0.1:29483/search' \
 | --- | --- | --- | --- |
 | `standard` | `rustxng` | 文書化された API・RSS・JSON と内蔵の公式文書カタログなど、キー不要の 39 エントリとローカル索引。 | あり |
 | `clean` | `rustxng --profile clean` | クロール索引（`rustxng-index`）と Wikipedia ダンプ索引（`rustxng-wikidump`）のみ。 | なし |
-| `full` | `rustxng --profile full` | 追加の HTML 検索元（制限付き・未確認規約を含む）と、有料 Exa Search（`EXA_API_KEY` 設定時）。 | あり |
+| `full` | `rustxng --profile full` | `standard` の全検索元に加え、利用条件を確認済みの任意の BYOK/API 検索元（例: `EXA_API_KEY` 設定時の有料 Exa Search）。禁止・未確認の HTML スクレイパーは既定で有効になりません。 | あり |
 
 `full` は提供元の規約を回避しません。許可を確認した検索元のみ有効にしてください。`clean` は外部検索を送らずローカル索引だけを引きます（明示的な本文取得時は外部通信が発生します）。詳細は [docs/PROVIDERS.md](docs/PROVIDERS.md)・[docs/CLEAN-PROFILE.md](docs/CLEAN-PROFILE.md) を参照してください。
 
@@ -291,6 +291,8 @@ rustxng --config my-settings.toml
 
 データセットが異なるため相互比較や単一索引 API（Exa / Tavily 等）との直接比較はできません。再現手順は [docs/BENCHMARK.md](docs/BENCHMARK.md) にあります。
 
+注記: 技術文書 100 問の正解ページは、内蔵の文書カタログが対象とする公式文書サイト（ローカル索引を作った場合はそのシードも）と重なっており、RustXNG 自身の検索元が有利に出ます。留意点は [構成別の比較記録](docs/COMPARISON-2026-11-04.md) を参照してください。
+
 ### MCP compact 形式と生 HTTP JSON の比較
 
 保存済み 100 問・1,000 件の URL をすべて保持した中央値（JSON-RPC 外枠を除く。[summary.json](bench/results/issue-resolution-2026-11-05/summary.json)）:
@@ -316,5 +318,3 @@ rustxng --config my-settings.toml
 [AGPL-3.0-or-later](LICENSE)。SearXNG の設計とエンジン挙動を土台にしており、上流と第三者の帰属表示は [NOTICE](NOTICE) に残しています。このコードライセンスは外部検索プロバイダーのデータの取得や再配布を許可するものではありません。
 
 [Issues](https://github.com/RustXNG/RustXNG/issues) · [Discussions](https://github.com/RustXNG/RustXNG/discussions) · [GOVERNANCE.md](GOVERNANCE.md) · [MAINTAINERS.md](MAINTAINERS.md)
-
-[![技術者倫理 遵守済み](https://img.shields.io/badge/%E6%8A%80%E8%A1%93%E8%80%85%E5%80%AB%E7%90%86-%E9%81%B5%E5%AE%88%E6%B8%88%E3%81%BF-0a0a0a?style=for-the-badge&labelColor=ffffff)](https://技術者倫理.com)

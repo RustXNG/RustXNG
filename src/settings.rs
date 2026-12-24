@@ -959,7 +959,7 @@ impl Default for Outgoing {
             keepalive_expiry: 5.0,
             proxies: BTreeMap::new(),
             using_tor_proxy: false,
-            identified_ua: false,
+            identified_ua: true,
             contact: String::new(),
             host_spacing_ms: 0,
             host_spacing_overrides: BTreeMap::new(),
