@@ -573,7 +573,7 @@
       ],
       "access_scope": "public_instance_best_effort",
       "review_scope": "Documented search/metadata retrieval and bounded operational caching; operator quotas, content licences and deployment-specific restrictions remain conditions. No blanket storage, commercial-reuse or training licence.",
-      "source_sha256": "4ef4fe85e4caf32244ee840213190d7fcbe227570ec5e34fe6a106a4e61d1203",
+      "source_sha256": "84f2048b1b03de96f50350811efce39d1433d587ec8cc710dbb2b085b10c8fc6",
       "review_log": [
         {
           "date": "2026-11-21",
@@ -1133,7 +1133,7 @@
         "規約頁は2026-11-05に404",
         "人間による確認が必要"
       ],
-      "source_sha256": "67b2f33929a780c7c5853bff7fc0638c5d27cc64bb2e710a01740c94f7ad29cc"
+      "source_sha256": "fe897f8d17a57e451bda9d650d297d8b52f3a8b96869e7bcbfc167d7ccb9b700"
     },
     "gitlab": {
       "request_url": "https://gitlab.com/api/v4/projects",
@@ -1666,7 +1666,7 @@
       ],
       "access_scope": "local_data",
       "review_scope": "Links and titles that projects publish for discovery. No licence to the linked pages is implied.",
-      "source_sha256": "aac23b67b3f93feefdcd9beb41007b300ad523e0233f750cb2873f92b33f0459"
+      "source_sha256": "7350163e30c58287795140ca83d7c015fd8e477ce98e42b42d29460e8672bc42"
     },
     "resolver": {
       "request_url": "local://resolver",
@@ -1683,7 +1683,7 @@
       ],
       "access_scope": "local_data",
       "review_scope": "Local string formatting of public identifier URLs only. Destination site terms govern any subsequent fetch.",
-      "source_sha256": "2b9642bd9bb9902a39f7c449153122e9719d449324bf33e046d4e41d3f1dd73f"
+      "source_sha256": "f33c0a74d4dfa135adeb27b1681a1089bd4ce44f63ace8c364cc92b8ea79cde5"
     }
   },
   "engines": {
