@@ -719,8 +719,32 @@ const AUTHORITIES: &[Authority] = &[
         canonical: &["typescriptlang.org"],
     },
     Authority {
-        names: &["tailwind"],
+        names: &["tailwind", "tailwindcss"],
         canonical: &["tailwindcss.com"],
+    },
+    Authority {
+        names: &["terraform", "hashicorp"],
+        canonical: &["developer.hashicorp.com", "terraform.io"],
+    },
+    Authority {
+        names: &["pytest"],
+        canonical: &["docs.pytest.org", "pytest.org"],
+    },
+    Authority {
+        names: &["sqlalchemy"],
+        canonical: &["docs.sqlalchemy.org", "sqlalchemy.org"],
+    },
+    Authority {
+        names: &["prometheus"],
+        canonical: &["prometheus.io"],
+    },
+    Authority {
+        names: &["cve", "nvd"],
+        canonical: &["nvd.nist.gov", "cve.org"],
+    },
+    Authority {
+        names: &["国税庁"],
+        canonical: &["nta.go.jp"],
     },
     Authority {
         names: &["vite"],
@@ -728,7 +752,7 @@ const AUTHORITIES: &[Authority] = &[
     },
     Authority {
         names: &["pytorch"],
-        canonical: &["pytorch.org"],
+        canonical: &["pytorch.org", "docs.pytorch.org"],
     },
     Authority {
         names: &["tensorflow"],
@@ -991,6 +1015,12 @@ fn ascii_words(lower: &str) -> impl Iterator<Item = &str> {
         .filter(|word| !word.is_empty())
 }
 
+fn is_cjk_or_hangul(c: char) -> bool {
+    matches!(c,
+        '\u{3040}'..='\u{30ff}' | '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}'
+        | '\u{ac00}'..='\u{d7af}' | '\u{1100}'..='\u{11ff}')
+}
+
 const WEB_DEV_WORDS: &[&str] = &[
     "mdn",
     "html",
@@ -1018,9 +1048,28 @@ const WEB_DEV_WORDS: &[&str] = &[
     "django",
     "express",
     "react",
+    "url",
+    "cookie",
+    "regex",
+    "worker",
+    "storage",
+    "flexbox",
+    "grid",
+    "selector",
+    "element",
+    "event",
+    "input",
+    "form",
+    "table",
+    "video",
+    "audio",
+    "header",
+    "status",
     "node",
     "python",
     "rust",
+    "code",
+    "error",
 ];
 
 const WEB_DEV_CJK: &[&str] = &[
@@ -1033,10 +1082,22 @@ const WEB_DEV_CJK: &[&str] = &[
     "ブラウザ",
     "ウェブ",
     "スクリプト",
+    "正規表現",
+    "イベント",
+    "セレクタ",
+    "フォーム",
+    "クッキー",
+    "ヘッダー",
+    "ステータス",
+    "開発",
+    "フロントエンド",
     "배열",
     "함수",
     "요소",
     "웹",
+    "브라우저",
+    "스타일",
+    "비동기",
 ];
 
 const NON_TECH_WORDS: &[&str] = &[
@@ -1080,8 +1141,13 @@ fn mdn_off_topic_penalty(query: &str, url: &str) -> f64 {
     let lower = query.to_lowercase();
     let tech = ascii_words(&lower).any(|word| WEB_DEV_WORDS.contains(&word))
         || WEB_DEV_CJK.iter().any(|word| lower.contains(word));
+    if tech {
+        return 0.0;
+    }
+    // CJK queries are allow-listed: any web-dev signal is required to keep MDN.
+    let cjk = lower.chars().any(is_cjk_or_hangul);
     let non_tech = NON_TECH_WORDS.iter().any(|word| lower.contains(word));
-    if !tech && non_tech { -0.8 } else { 0.0 }
+    if cjk || non_tech { -0.8 } else { 0.0 }
 }
 
 /// Demotes `/tag/`, `/tags/` and `/category/` archive pages unless asked for.
@@ -1141,7 +1207,10 @@ fn official_authority_floor(query: &str, result: &SearchResult, rel: f64) -> Opt
         .engines
         .iter()
         .any(|engine| engine == "official site");
-    let public = rel > 0.0
+    // Hosts the query names via AUTHORITIES keep the plain relevance guard.
+    let named = canonical_host_for_query(query).is_some() && authority(query, &result.url) >= 1.0;
+    let min_rel = if named { 0.0 } else { 0.25 };
+    let public = rel > min_rel
         && host_of(&result.url).is_some_and(|host| {
             [".go.jp", ".gov", ".lg.jp"]
                 .iter()
@@ -1151,17 +1220,49 @@ fn official_authority_floor(query: &str, result: &SearchResult, rel: f64) -> Opt
 }
 
 const GENERIC_SUBJECT_FILLER: &[&str] = &[
-    "api", "sdk", "cli", "web", "app", "doc", "docs", "official", "pricing", "price", "plan",
-    "plans", "fee", "fees", "cost", "pro", "max", "free", "new",
+    "api",
+    "sdk",
+    "cli",
+    "web",
+    "app",
+    "doc",
+    "docs",
+    "documentation",
+    "guide",
+    "manual",
+    "tutorial",
+    "quickstart",
+    "official",
+    "pricing",
+    "price",
+    "plan",
+    "plans",
+    "fee",
+    "fees",
+    "cost",
+    "how",
+    "the",
+    "for",
+    "and",
+    "with",
+    "what",
+    "from",
+    "pro",
+    "max",
+    "free",
+    "new",
 ];
 
 /// Demotes Wikipedia articles that mention none of the Latin subject words of
-/// a pricing or official query (generic topic hits, not the named product).
+/// the query (generic topic hits, not the named product).
 fn generic_wikipedia_penalty(query: &str, url: &str, title: &str) -> f64 {
     if !host_of(url).is_some_and(|host| host.ends_with(".wikipedia.org")) {
         return 0.0;
     }
     let lower = query.to_lowercase();
+    if lower.contains("wikipedia") || ascii_words(&lower).any(|word| word == "wiki") {
+        return 0.0;
+    }
     let intent = [
         "料金",
         "価格",
@@ -1174,7 +1275,8 @@ fn generic_wikipedia_penalty(query: &str, url: &str, title: &str) -> f64 {
     ]
     .iter()
     .any(|word| lower.contains(word));
-    if !intent || lower.contains("wikipedia") {
+    // Mixed-language queries without pricing intent often want the localized article.
+    if !intent && !lower.is_ascii() {
         return 0.0;
     }
     let subjects: Vec<&str> = ascii_words(&lower)
@@ -1359,21 +1461,64 @@ fn split_authority_words(lower: &str) -> Vec<&str> {
     words
 }
 
+/// Length of the longest name of `authority` the query mentions.
+fn name_match_length(lower: &str, words: &[&str], authority: &Authority) -> Option<usize> {
+    // Short ASCII names require a whole word; CJK names (>=2 chars) and longer names match substrings.
+    authority
+        .names
+        .iter()
+        .filter(|name| {
+            words.contains(name)
+                || (name.chars().count() >= 6 && lower.contains(*name))
+                || (!name.is_ascii() && name.chars().count() >= 2 && lower.contains(*name))
+        })
+        .map(|name| name.chars().count())
+        .max()
+}
+
+const PARENT_LANGUAGES: &[&str] = &[
+    "python",
+    "python3",
+    "rust",
+    "rustlang",
+    "javascript",
+    "node",
+    "nodejs",
+];
+
+fn is_parent_language(authority: &Authority) -> bool {
+    authority
+        .names
+        .iter()
+        .all(|name| PARENT_LANGUAGES.contains(name))
+}
+
+/// Canonical hosts of every matched authority when a parent-language entry
+/// won over a more specific library (`python pytest` names pytest.org).
+fn specific_library_hosts(lower: &str, winner: &Authority) -> Vec<&'static str> {
+    if !is_parent_language(winner) {
+        return Vec::new();
+    }
+    let words = split_authority_words(lower);
+    let others: Vec<&Authority> = AUTHORITIES
+        .iter()
+        .filter(|other| {
+            !std::ptr::eq(*other, winner)
+                && !is_parent_language(other)
+                && name_match_length(lower, &words, other).is_some()
+        })
+        .collect();
+    others
+        .iter()
+        .flat_map(|other| other.canonical.iter().copied())
+        .collect()
+}
+
 fn named_canonical(lower: &str) -> Option<(&'static Authority, &'static str)> {
     let words = split_authority_words(lower);
     let mut matched: Option<(&Authority, usize)> = None;
     for authority in AUTHORITIES {
-        // Short ASCII names require a whole word; CJK names (>=2 chars) and longer names match substrings.
-        let length = authority
-            .names
-            .iter()
-            .filter(|name| {
-                words.contains(name)
-                    || (name.chars().count() >= 6 && lower.contains(*name))
-                    || (!name.is_ascii() && name.chars().count() >= 2 && lower.contains(*name))
-            })
-            .map(|name| name.chars().count())
-            .max();
+        let length = name_match_length(lower, &words, authority);
         if let Some(length) = length
             && matched.is_none_or(|(_, best)| length > best)
         {
@@ -1447,6 +1592,12 @@ fn authority_with(query: &str, url: &str, matches: impl Fn(&str, &str) -> bool) 
         } else {
             0.85
         };
+    }
+    if specific_library_hosts(&lower, authority)
+        .iter()
+        .any(|domain| matches(&host, domain))
+    {
+        return 1.0;
     }
     if host == "developer.mozilla.org" && non_web_topic(&lower) {
         return 0.395;
@@ -1622,6 +1773,72 @@ mod tests {
             Utc::now(),
         );
         score.total()
+    }
+
+    #[test]
+    fn mdn_allow_list_demotes_cjk_queries_without_web_signal() {
+        let html = "https://developer.mozilla.org/ja/docs/Web/HTML/Element/html";
+        let net = "https://developer.mozilla.org/en-US/docs/Web/API/Network_Information_API";
+        assert_eq!(
+            mdn_off_topic_penalty("パスポート 申請 必要書類", html),
+            -0.8
+        );
+        assert_eq!(mdn_off_topic_penalty("気象庁 台風 情報", net), -0.8);
+        assert_eq!(mdn_off_topic_penalty("mdn javascript 配列", html), 0.0);
+        assert_eq!(mdn_off_topic_penalty("ブラウザ 拡張 作り方", html), 0.0);
+        assert_eq!(mdn_off_topic_penalty("fetch api", html), 0.0);
+    }
+
+    #[test]
+    fn generic_wikipedia_is_demoted_without_pricing_intent() {
+        let freebsd = "https://en.wikipedia.org/wiki/FreeBSD";
+        assert_eq!(
+            generic_wikipedia_penalty("flask quickstart documentation", freebsd, "FreeBSD"),
+            -0.35
+        );
+        assert_eq!(
+            generic_wikipedia_penalty("tcp ip wikipedia", freebsd, "FreeBSD"),
+            0.0
+        );
+        assert_eq!(
+            generic_wikipedia_penalty(
+                "flask quickstart",
+                "https://en.wikipedia.org/wiki/Flask_(web_framework)",
+                "Flask (web framework)"
+            ),
+            0.0
+        );
+    }
+
+    #[test]
+    fn specific_library_beats_parent_language_and_new_authorities() {
+        assert_eq!(
+            authority(
+                "python pytest documentation",
+                "https://docs.pytest.org/en/stable/"
+            ),
+            1.0
+        );
+        assert!(authority("python pytest documentation", "https://example.com/x") < 1.0);
+        for (query, url) in [
+            (
+                "terraform provider docs",
+                "https://developer.hashicorp.com/terraform/docs",
+            ),
+            ("tailwindcss flex", "https://tailwindcss.com/docs/flex"),
+            (
+                "cve-2024 nvd",
+                "https://nvd.nist.gov/vuln/detail/CVE-2024-0001",
+            ),
+            ("国税庁 確定申告", "https://www.nta.go.jp/taxes/"),
+            ("sqlalchemy session", "https://docs.sqlalchemy.org/en/20/"),
+            (
+                "prometheus alerting",
+                "https://prometheus.io/docs/alerting/",
+            ),
+        ] {
+            assert_eq!(authority(query, url), 1.0, "{query}");
+        }
     }
 
     #[test]

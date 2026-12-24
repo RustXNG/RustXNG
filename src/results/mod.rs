@@ -1728,6 +1728,10 @@ pub fn is_tracking_param(key: &str) -> bool {
                 | "oly_enc_id"
                 | "s_cid"
                 | "spm"
+                | "si"
+                | "ref"
+                | "trk"
+                | "srsltid"
                 | "ref_src"
                 | "ref_url"
                 | "cmpid"
@@ -2285,6 +2289,17 @@ mod tests {
             Some("https://example.com/image.png")
         );
         assert_eq!(container.infoboxes[0].url.as_deref(), Some("/reference"));
+    }
+
+    #[test]
+    fn share_and_referrer_parameters_are_tracking() {
+        for key in ["si", "ref", "trk", "srsltid", "SI"] {
+            assert!(is_tracking_param(key), "{key}");
+        }
+        assert_eq!(
+            dedup_key("https://example.com/a?si=x&srsltid=y&trk=z&ref=w&id=1"),
+            dedup_key("https://example.com/a?id=1")
+        );
     }
 
     #[test]
