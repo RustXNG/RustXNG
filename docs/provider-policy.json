@@ -222,7 +222,7 @@
       ],
       "access_scope": "documented_api_with_conditions",
       "review_scope": "Documented search/metadata retrieval and bounded operational caching; operator quotas, content licences and deployment-specific restrictions remain conditions. No blanket storage, commercial-reuse or training licence.",
-      "source_sha256": "7e893f29ff04fa20b48d33c0d4e7ffa6535d798c0ef835aae1806beea637affb",
+      "source_sha256": "da746038dde7e802006c7f72e46e53c2f0e7e5b8cda9da82eed73f0f2b60d281",
       "authentication": "No credentials sent by this search adapter",
       "quota": "Endpoint limits can change; obey delay and rate-reduction responses",
       "retention_and_redistribution": "Content-license conditions apply to cached and republished text; generally CC BY-SA 4.0 with project and imported-content exceptions",
@@ -250,7 +250,7 @@
       ],
       "access_scope": "documented_api_with_conditions",
       "review_scope": "Documented search/metadata retrieval and bounded operational caching; operator quotas, content licences and deployment-specific restrictions remain conditions. No blanket storage, commercial-reuse or training licence.",
-      "source_sha256": "7e893f29ff04fa20b48d33c0d4e7ffa6535d798c0ef835aae1806beea637affb"
+      "source_sha256": "da746038dde7e802006c7f72e46e53c2f0e7e5b8cda9da82eed73f0f2b60d281"
     },
     "wikipedia_any": {
       "request_url": "https://{language}.wikipedia.org/w/api.php (any-words variant)",
@@ -269,7 +269,7 @@
       ],
       "access_scope": "documented_api_with_conditions",
       "review_scope": "Documented search/metadata retrieval and bounded operational caching; operator quotas, content licences and deployment-specific restrictions remain conditions. No blanket storage, commercial-reuse or training licence.",
-      "source_sha256": "7e893f29ff04fa20b48d33c0d4e7ffa6535d798c0ef835aae1806beea637affb"
+      "source_sha256": "da746038dde7e802006c7f72e46e53c2f0e7e5b8cda9da82eed73f0f2b60d281"
     },
     "wikidata": {
       "request_url": "https://www.wikidata.org/w/api.php",
@@ -506,7 +506,7 @@
       ],
       "access_scope": "keyless_works_search",
       "review_scope": "Documented search/metadata retrieval and bounded operational caching; operator quotas, content licences and deployment-specific restrictions remain conditions. No blanket storage, commercial-reuse or training licence.",
-      "source_sha256": "dd7b8efc1983aff3fb714ef4770976a31234496553db158b76bccd4015e9f551"
+      "source_sha256": "68017f1456cf3f0e4d8ef3b602e0002214f3fd8e89b329a6eb09c7dcd5e66a37"
     },
     "pubmed": {
       "request_url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils",
@@ -1633,7 +1633,7 @@
       ],
       "access_scope": "local_data",
       "review_scope": "Links and titles that projects publish for discovery. No licence to the linked pages is implied.",
-      "source_sha256": "526c3f5aab2142cc5a050a621e0009cba23eafc2bba710076c54f7c5f1f30d72"
+      "source_sha256": "24351bb9c0ed76fa3e1fd919bef0505edd02a605261e085ac841cfe1fc0c5db6"
     },
     "resolver": {
       "request_url": "local://resolver",

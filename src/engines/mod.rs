@@ -506,9 +506,15 @@ mod tests {
     fn openalex_defaults_to_keyless_works_search() {
         let settings = Settings::defaults();
         let config = settings
-            .enabled_engines()
+            .engines
+            .iter()
             .find(|engine| engine.name == "openalex")
             .unwrap();
+        assert_eq!(
+            config.disabled,
+            Some(true),
+            "openalex stays disabled by default until quota/key policy is configured"
+        );
         let query =
             crate::query::Query::parse("rust", &crate::engine::EngineRegistry::default(), &[]);
         let request = build(config).unwrap().build_request(&query, 1).unwrap();

@@ -191,7 +191,7 @@ CAPTCHA・アクセス拒否による休止は固定期間（1日〜15日）を�
 
 ## Optional OpenAlex note
 
-`openalex` has a scoped policy record for keyless works search, but remains disabled by default because the adapter currently sends only `mailto` (not an `Authorization` API key) and OpenAlex's shared keyless quota is limited (~100 searches/day). Enable it explicitly in an operator overlay only after checking quota needs for your deployment.
+`openalex` has a scoped policy record for keyless works search and now accepts an optional API key via `api_key` or `OPENALEX_API_KEY` (`Authorization: Bearer`), but remains disabled by default because OpenAlex's shared keyless quota is limited (~100 searches/day). Enable it explicitly in an operator overlay after configuring a key or verifying quota needs for your deployment.
 
 ## Optional Context.dev engine
 
