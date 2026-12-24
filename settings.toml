@@ -260,6 +260,11 @@ timeout = 20.0
 base_url = "https://api.deepseek.com"
 api_key = ""
 
+[fetch.rustcrawl]
+base_url = "http://127.0.0.1:8080"
+api_key = ""
+only_main = true
+
 [plugins]
 enabled = []
 disabled = []

@@ -10,6 +10,7 @@ mod direct;
 mod language;
 pub mod pdf;
 mod render;
+pub mod rustcrawl;
 
 pub use cache::{PageCache, ServedPage, ServedPageBody};
 #[cfg(test)]
@@ -63,6 +64,14 @@ pub fn from_settings(
         FetchProvider::DeepSeek => {
             let source = deepseek::DeepSeekSource::from_settings(
                 &settings.deepseek,
+                settings.timeout,
+                outgoing,
+            )?;
+            Ok(Some(Arc::new(source) as Arc<dyn PageSource>))
+        }
+        FetchProvider::RustCrawl => {
+            let source = rustcrawl::RustCrawlSource::from_settings(
+                &settings.rustcrawl,
                 settings.timeout,
                 outgoing,
             )?;
