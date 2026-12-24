@@ -449,7 +449,7 @@ pub struct ScoreBreakdown {
     pub spam_penalty: f64,
     /// Multiplier for deeper result pages; 1 on the first page.
     pub page_factor: f64,
-    /// Canonical-site lift, negative for mirrors.
+    /// Canonical-site lift, negative for mirrors and glossary stub pages.
     pub authority: f64,
     /// Page-language adjustment.
     pub language: f64,
@@ -536,8 +536,9 @@ pub(super) fn score_candidate(
     }
     if authority_weight > 0.0 {
         let mut raw = authority(query, &result.url);
-        // A resolver URL is the canonical page the query asked for by name, so
-        // the canonical-host table must lift it, never penalize it.
+        // Apply the page-type demotion before the resolver floor: a resolver
+        // URL is the page the query named, so it keeps the full canonical lift.
+        raw += glossary_stub_penalty(query, &result.url);
         if result.engines.iter().any(|engine| engine == "resolver") {
             raw = raw.max(1.0);
         }
@@ -546,7 +547,9 @@ pub(super) fn score_candidate(
     let adjustment = page_language_adjustment(query, &result.url);
     let language = wikipedia_language_penalty(query, &result.url)
         + if adjustment > 0.0 {
-            adjustment * rel
+            // The lift must stay meaningful even when URL/title coverage is
+            // imperfect, so a matching page keeps at least half of it.
+            adjustment * rel.max(0.5)
         } else {
             adjustment
         };
@@ -847,6 +850,42 @@ const MIRRORS: &[&str] = &[
     "manpages.ubuntu.com",
 ];
 
+/// Queries that genuinely ask for a definition keep glossary pages neutral.
+const DEFINITION_MARKERS: &[&str] = &[
+    "what is",
+    "glossary",
+    "definition",
+    "意味",
+    "用語",
+    "定義",
+    "とは",
+    "용어",
+    "정의",
+];
+
+/// Demotion for glossary stub pages (`/glossary/` in the path): they are short
+/// definitions, not the reference or API material a documentation query wants.
+/// Definition-seeking queries (per [`DEFINITION_MARKERS`]) pay nothing.
+fn glossary_stub_penalty(query: &str, url: &str) -> f64 {
+    let lower_url = url.to_lowercase();
+    let path = lower_url
+        .split_once("://")
+        .map_or(lower_url.as_str(), |(_, rest)| {
+            rest.split(['?', '#']).next().unwrap_or(rest)
+        });
+    if !path.contains("/glossary/") {
+        return 0.0;
+    }
+    let lower_query = query.to_lowercase();
+    if DEFINITION_MARKERS
+        .iter()
+        .any(|marker| lower_query.contains(marker))
+    {
+        return 0.0;
+    }
+    -0.08
+}
+
 /// Penalty for a Wikipedia edition that does not match the query language.
 ///
 /// A Czech or Gan Wikipedia article is almost never the answer to an English,
@@ -934,15 +973,23 @@ pub fn page_language(url: &str) -> Option<&'static str> {
 }
 
 /// Score adjustment for a page whose URL names its language: a page in the
-/// query's language is lifted a little, one in a third language pushed down.
-/// English pages are neutral (the usual fallback for documentation).
+/// query's language is lifted, one in a third language pushed down. English
+/// pages are neutral (the usual fallback for documentation). CJK queries get
+/// the stronger lift: their localized docs are the rare pages engines rank
+/// below the English original, and a smaller lift does not close that gap.
 pub(crate) fn page_language_adjustment(query: &str, url: &str) -> f64 {
     let Some(language) = page_language(url) else {
         return 0.0;
     };
     let wanted = query_language(query);
     if language == wanted {
-        if wanted == "en" { 0.0 } else { 0.3 }
+        if wanted == "en" {
+            0.0
+        } else if matches!(wanted, "ja" | "ko" | "zh") {
+            0.45
+        } else {
+            0.3
+        }
     } else if language == "en" {
         0.0
     } else {
@@ -2270,6 +2317,179 @@ mod tests {
         assert!(
             wikipedia_language_penalty("什么是向量检索", "https://en.wikipedia.org/wiki/Vector")
                 < 0.0
+        );
+    }
+
+    #[test]
+    fn glossary_stubs_sink_on_reference_queries_and_stay_neutral_for_definitions() {
+        let reference =
+            "https://developer.mozilla.org/ja/docs/Web/JavaScript/Reference/Global_Objects/Promise";
+        let glossary = "https://developer.mozilla.org/ja/docs/Glossary/Promise";
+        let options = RankingOptions {
+            authority: 8.0,
+            ..Default::default()
+        };
+        let authority_of = |query: &str, url: &str| {
+            let result = SearchResult::new(url, "page");
+            score_candidate(
+                &result,
+                1.0,
+                &query_terms(query),
+                query,
+                &options,
+                &RankingSignals::new(query, None),
+                Utc::now(),
+            )
+            .1
+            .authority
+        };
+        for query in [
+            "javascript promise 使い方",
+            "mdn javascript array",
+            "python typing 使い方",
+        ] {
+            assert!(
+                authority_of(query, glossary) < authority_of(query, reference),
+                "{query}"
+            );
+        }
+        // Definition-seeking queries keep the stub neutral.
+        for query in [
+            "what is a promise",
+            "promise とは",
+            "promise 用語",
+            "promise 정의",
+            "mdn glossary promise",
+        ] {
+            assert_eq!(
+                authority_of(query, glossary),
+                authority_of(query, reference),
+                "{query}"
+            );
+        }
+        assert_eq!(
+            glossary_stub_penalty("python typing 使い方", glossary),
+            -0.08
+        );
+        assert_eq!(
+            glossary_stub_penalty("python typing 使い方", reference),
+            0.0
+        );
+        assert_eq!(
+            glossary_stub_penalty(
+                "python typing 使い方",
+                "https://developer.mozilla.org/ja/docs/Glossary/Python"
+            ),
+            -0.08
+        );
+        assert_eq!(
+            glossary_stub_penalty(
+                "python glossary typing",
+                "https://example.org/glossary-museum"
+            ),
+            0.0
+        );
+        // The real reference still outranks the stub across hosts.
+        assert!(
+            authority_of(
+                "python typing 使い方",
+                "https://docs.python.org/ja/3/library/typing.html"
+            ) > authority_of(
+                "python typing 使い方",
+                "https://developer.mozilla.org/ja/docs/Glossary/Python"
+            )
+        );
+    }
+
+    #[test]
+    fn localized_docs_beat_their_english_twins_on_cjk_queries() {
+        let options = RankingOptions {
+            relevance: 4.0,
+            authority: 8.0,
+            ..Default::default()
+        };
+        let scored = |query: &str, url: &str, title: &str| {
+            let result = SearchResult::new(url, title);
+            score_candidate(
+                &result,
+                1.0,
+                &query_terms(query),
+                query,
+                &options,
+                &RankingSignals::new(query, None),
+                Utc::now(),
+            )
+            .1
+        };
+        // Identical twins: only the locale marker differs, so the language
+        // lift alone decides.
+        for (query, ja_url, en_url) in [
+            (
+                "react hooks 一覧 公式",
+                "https://ja.react.dev/reference/react/hooks",
+                "https://react.dev/reference/react/hooks",
+            ),
+            (
+                "fastapi チュートリアル 日本語",
+                "https://fastapi.tiangolo.com/ja/tutorial/",
+                "https://fastapi.tiangolo.com/learn/",
+            ),
+            (
+                "javascript promise 입문",
+                "https://developer.mozilla.org/ko/docs/Web/JavaScript/Reference/Global_Objects/Promise",
+                "https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Promise",
+            ),
+        ] {
+            let title = "FastAPI チュートリアル";
+            let ja = scored(query, ja_url, title);
+            let en = scored(query, en_url, title);
+            assert!(
+                ja.total() > en.total(),
+                "{query}: {} vs {}",
+                ja.total(),
+                en.total()
+            );
+        }
+        // An English query keeps the English page first.
+        let ja = scored(
+            "fastapi tutorial",
+            "https://fastapi.tiangolo.com/ja/tutorial/",
+            "FastAPI チュートリアル",
+        );
+        let en = scored(
+            "fastapi tutorial",
+            "https://fastapi.tiangolo.com/learn/",
+            "FastAPI チュートリアル",
+        );
+        assert!(en.total() > ja.total());
+        // The lift keeps half its value even when the page matches no term.
+        let zero_rel = scored(
+            "fastapi チュートリアル",
+            "https://fastapi.tiangolo.com/ja/unrelated",
+            "無関係",
+        );
+        assert_eq!(zero_rel.language, 4.0 * 0.45 * 0.5);
+        assert_eq!(
+            page_language_adjustment("react hooks 一覧", "https://ja.react.dev/learn"),
+            0.45
+        );
+        assert_eq!(
+            page_language_adjustment("fastapi チュートリアル", "https://fastapi.tiangolo.com/ja/"),
+            0.45
+        );
+        assert_eq!(
+            page_language_adjustment(
+                "react hooks 입문",
+                "https://developer.mozilla.org/ko/docs/Web"
+            ),
+            0.45
+        );
+        assert_eq!(
+            page_language_adjustment(
+                "react hooks 一覧",
+                "https://developer.mozilla.org/ja/docs/Web"
+            ),
+            0.45
         );
     }
 }

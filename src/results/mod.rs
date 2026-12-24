@@ -2532,6 +2532,32 @@ mod tests {
     }
 
     #[test]
+    fn localized_doc_pages_keep_the_https_spelling_in_either_order() {
+        for (http, https) in [
+            (
+                "http://developer.mozilla.org/ko/docs/Web/JavaScript",
+                "https://developer.mozilla.org/ko/docs/Web/JavaScript",
+            ),
+            (
+                "http://git-scm.com/book/ja/v2/appendix/genealogy-of-dts",
+                "https://git-scm.com/book/ja/v2/appendix/genealogy-of-dts",
+            ),
+            (
+                "http://git-scm.com/book/ja/v2/?utm_source=feed",
+                "https://git-scm.com/book/ja/v2/",
+            ),
+        ] {
+            for [first, second] in [[http, https], [https, http]] {
+                let mut container = ResultContainer::new();
+                container.extend("a", 1.0, vec![result(first, "page")]);
+                container.extend("b", 1.0, vec![result(second, "page")]);
+                assert_eq!(container.main_results().len(), 1, "{first}");
+                assert_eq!(container.main_results()[0].url, https, "{first}");
+            }
+        }
+    }
+
+    #[test]
     fn redirect_wrappers_are_unwrapped_or_dropped() {
         assert_eq!(
             unwrap_redirect("https://www.google.com/goto?url=https%3A%2F%2Ftokio.rs%2F"),
