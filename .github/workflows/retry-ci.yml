@@ -6,11 +6,13 @@ on:
 
 permissions:
   actions: write
+  contents: read
 
 jobs:
   retry:
     if: >-
-      github.event.workflow_run.conclusion == 'failure' &&
+      (github.event.workflow_run.conclusion == 'failure' ||
+       github.event.workflow_run.conclusion == 'cancelled') &&
       github.event.workflow_run.run_attempt <= 3 &&
       github.event.workflow_run.head_repository.full_name == github.repository
     runs-on: ubuntu-latest
@@ -21,12 +23,33 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RUN_ID: ${{ github.event.workflow_run.id }}
           ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
+          set -euo pipefail
+          if [ "$CONCLUSION" = "cancelled" ]; then
+            # Skip superseded concurrency cancellations and deleted branches.
+            encoded_branch=$(jq -rn --arg b "$HEAD_BRANCH" '$b | @uri')
+            current_sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$encoded_branch" --jq .sha 2>/dev/null || true)
+            if [ "$current_sha" != "$HEAD_SHA" ]; then
+              echo "Skipping cancelled run $RUN_ID: branch $HEAD_BRANCH moved from $HEAD_SHA to ${current_sha:-missing}."
+              exit 0
+            fi
+          fi
           jobs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/attempts/$ATTEMPT/jobs?per_page=100")
-          if jq -e '
-            [.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled")] |
-            length > 0 and all(.[]; (.steps | length) == 0 or
-              (.steps[0].name == "Set up job" and .steps[0].conclusion == "failure"))
+          if jq -e --arg conclusion "$CONCLUSION" '
+            .jobs as $all |
+            ($all | map(select(.conclusion == "failure" or .conclusion == "cancelled"))) as $bad |
+            ($bad | length) > 0 and
+            ($conclusion != "cancelled" or any($all[]; .conclusion == "success")) and
+            all($bad[]; ((.steps // []) | length) == 0 or
+              (.steps[0].name == "Set up job" and
+                (.steps[0].conclusion == "failure" or .steps[0].conclusion == "cancelled")))
           ' <<< "$jobs" >/dev/null; then
+            echo "Retrying unassigned/setup-stage jobs in run $RUN_ID (attempt $ATTEMPT, conclusion $CONCLUSION):"
+            jq -r '.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled") | "- \(.name) (\(.conclusion))"' <<< "$jobs"
             gh run rerun "$RUN_ID" --failed --repo "$GITHUB_REPOSITORY"
+          else
+            echo "Skipping run $RUN_ID (attempt $ATTEMPT, conclusion $CONCLUSION): failure/cancellation is not limited to unstarted jobs."
           fi
