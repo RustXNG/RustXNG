@@ -538,10 +538,14 @@ pub(super) fn score_candidate(
         score.spam_penalty = text_weight * spam_penalty(text.title(), &text.body, &result.url);
     }
     if authority_weight > 0.0 {
-        let mut raw = authority(query, &result.url);
-        if let Some(intent) = &signals.page_intent {
-            raw = intent.adjust_authority(result, raw);
-        }
+        let mut raw = if let Some(intent) = &signals.page_intent {
+            intent.adjust_authority(result, authority(query, &result.url))
+        } else {
+            // Unanalyzed ranking preserves the original host set for offline replay.
+            authority_with(query, &result.url, |host, domain| {
+                domain != "postgresql.jp" && exact_site_matches(host, domain)
+            })
+        };
         // Apply the page-type demotion before the resolver floor: a resolver
         // URL is the page the query named, so it keeps the full canonical lift.
         raw += glossary_stub_penalty(query, &result.url);
@@ -606,7 +610,7 @@ const AUTHORITIES: &[Authority] = &[
     },
     Authority {
         names: &["postgres", "postgresql"],
-        canonical: &["postgresql.org"],
+        canonical: &["postgresql.jp", "postgresql.org"],
     },
     Authority {
         names: &["docker"],
@@ -1085,23 +1089,26 @@ pub(crate) fn page_language_adjustment(query: &str, url: &str) -> f64 {
     }
 }
 
-/// Match a canonical host.
-///
-/// Most sites run separate services on subdomains (\`users.rust-lang.org\` is the
-/// forum, not the documentation), so only the bare host and its \`www.\` variant
-/// match. Wikipedia is the exception: it is partitioned by language and every
-/// edition is genuinely the same encyclopaedia.
+fn without_locale(host: &str) -> &str {
+    const LOCALES: &[&str] = &[
+        "en", "ja", "ko", "zh", "zh-cn", "zh-tw", "fr", "de", "es", "pt", "it", "ru", "pl", "nl",
+        "sv", "tr", "vi", "id", "uk", "cs",
+    ];
+    match host.split_once('.') {
+        Some((label, rest)) if LOCALES.contains(&label) => rest,
+        _ => host,
+    }
+}
+
+fn exact_site_matches(host: &str, domain: &str) -> bool {
+    host == domain
+        || host.strip_prefix("www.") == Some(domain)
+        || (domain == "wikipedia.org" && domain_matches(host, domain))
+}
+
 fn canonical_matches(host: &str, domain: &str) -> bool {
-    if host == domain || host == format!("www.{domain}") {
-        return true;
-    }
-    if host.strip_prefix("www.") == Some(domain) {
-        return true;
-    }
-    const WHOLE_SITE: &[&str] = &["wikipedia.org"];
-    WHOLE_SITE
-        .iter()
-        .any(|site| domain == *site && domain_matches(host, site))
+    // A preferred host may itself be localized, as with ja.react.dev.
+    exact_site_matches(host, domain) || without_locale(host) == without_locale(domain)
 }
 
 /// The canonical host the query asks for, when it names a known site.
@@ -1198,6 +1205,10 @@ fn canonical_host_score(lower: &str, domain: &str, pricing: bool) -> (usize, usi
 /// everything else sits in the middle. This is what separates "the official
 /// page" from "a tutorial that quotes it".
 pub(crate) fn authority(query: &str, url: &str) -> f64 {
+    authority_with(query, url, canonical_matches)
+}
+
+fn authority_with(query: &str, url: &str, matches: impl Fn(&str, &str) -> bool) -> f64 {
     let lower = query.to_lowercase();
     let host = match host_of(url) {
         Some(host) => host,
@@ -1207,14 +1218,14 @@ pub(crate) fn authority(query: &str, url: &str) -> f64 {
     let Some((authority, preferred)) = named_canonical(&lower) else {
         return if is_mirror() { 0.2 } else { 0.5 };
     };
-    if canonical_matches(&host, preferred) {
+    if matches(&host, preferred) {
         return 1.0;
     }
     let pricing = is_pricing_query(&lower);
     if let Some(score) = authority
         .canonical
         .iter()
-        .filter(|domain| canonical_matches(&host, domain))
+        .filter(|domain| matches(&host, domain))
         .map(|domain| canonical_host_score(&lower, domain, pricing))
         .max()
     {
@@ -1876,6 +1887,22 @@ mod tests {
         assert!(page_language_adjustment("mdn javascript 입문", ko) > 0.0);
         assert_eq!(page_language_adjustment("mdn javascript 입문", en), 0.0);
         assert!(page_language_adjustment("mdn javascript 입문", ja) < 0.0);
+    }
+
+    #[test]
+    fn localized_docs_share_authority_only_across_known_locales() {
+        assert_eq!(authority("react hooks", "https://ko.react.dev/learn"), 1.0);
+        assert_eq!(
+            authority("postgresql 公式", "https://www.postgresql.jp/"),
+            1.0
+        );
+        assert_eq!(
+            canonical_host_for_query("postgresql"),
+            Some("postgresql.org")
+        );
+        assert_eq!(authority("react hooks", "https://evil.react.dev/"), 0.4);
+        assert_eq!(authority("rust", "https://users.rust-lang.org/"), 0.4);
+        assert!(!canonical_matches("ko.ja.react.dev", "ja.react.dev"));
     }
 
     #[test]

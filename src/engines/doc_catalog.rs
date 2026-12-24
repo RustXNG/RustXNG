@@ -888,6 +888,23 @@ impl Catalog {
         })
     }
 
+    fn abbreviated_titles(&self, term: &[u8], ranges: &[(u32, u32)]) -> Vec<u32> {
+        for len in (3..term.len()).rev() {
+            let rows: Vec<_> = self
+                .hits(&term[..len], ranges)
+                .filter(|&(row, title)| {
+                    title && self.row_flags[row as usize] & (TOKEN_MASK | JAPANESE) == 1
+                })
+                .map(|(row, _)| row)
+                .take(MAX_RESULTS)
+                .collect();
+            if !rows.is_empty() {
+                return rows;
+            }
+        }
+        Vec::new()
+    }
+
     fn concept_hits(
         &self,
         term: &[u8],
@@ -1173,6 +1190,36 @@ impl Catalog {
                 score + page_kind_bias(&row.url, wants_tutorial, wants_off_topic),
                 row,
             ));
+        }
+        // Stemming indexes "Vectors" as "vector". Check literal titles only when
+        // every hit was decoded and the single topic leaves room for API names.
+        if let [term] = terms.as_slice()
+            && !cjk
+            && (5..=32).contains(&term.len())
+            && term.is_ascii()
+            && ranked.len() < MAX_RESULTS
+            && ranked.len() == contributions.len()
+            && !ranked.iter().any(|(_, row)| {
+                row.title
+                    .split(|c: char| !c.is_alphanumeric())
+                    .any(|word| word.as_bytes().eq_ignore_ascii_case(term))
+            })
+        {
+            for row in self.abbreviated_titles(term, &ranges) {
+                if contributions.iter().any(|&(id, _)| id == row) {
+                    continue;
+                }
+                let row = row as usize;
+                self.decode_block(
+                    row / BLOCK_ROWS,
+                    self.row_end(row),
+                    &mut block,
+                    &mut inflate,
+                );
+                let found = self.row(row, &block);
+                let score = 0.85 + page_kind_bias(&found.url, wants_tutorial, wants_off_topic);
+                ranked.push((score, found));
+            }
         }
         ranked.sort_by(|a, b| {
             b.0.total_cmp(&a.0)
@@ -1499,6 +1546,37 @@ acme,acme db\tja\thttps://docs.acme.test/ja/index.html\t入門\t関数
     fn catalog_urls(query: &str) -> Vec<String> {
         let catalog = catalog().expect("catalog");
         catalog.search(query).into_iter().map(|r| r.url).collect()
+    }
+
+    #[test]
+    fn vector_finds_the_standard_module_after_the_book_chapter() {
+        let urls = catalog_urls("rust vector documentation");
+        assert!(urls[0].ends_with("/book/ch08-01-vectors.html"));
+        assert!(
+            urls.iter()
+                .take(3)
+                .any(|url| url == "https://doc.rust-lang.org/std/vec/index.html")
+        );
+    }
+
+    #[test]
+    fn abbreviations_require_project_titles_and_yield_to_literal_hits() {
+        let sample = "\
+acme	en	https://acme.test/vec	Vec
+acme	en	https://acme.test/keyword	Other	vec
+acme	en	https://acme.test/short	Fo
+other	en	https://other.test/vector	Vector operations
+other	en	https://other.test/vec	Vec
+";
+        let catalog = index(|| sample.as_bytes()).unwrap();
+        let rows = catalog.search("acme vector");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].url, "https://acme.test/vec");
+        assert!(catalog.search("acme vect").is_empty());
+        assert!(catalog.search("acme foobar").is_empty());
+        let rows = catalog.search("other vector");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].title, "Vector operations");
     }
 
     #[test]

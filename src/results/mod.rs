@@ -828,6 +828,7 @@ fn display_preference(url: &str) -> (bool, u8, u8) {
         .unwrap_or_default()
         .trim_end_matches('/');
     let format = match trimmed.rsplit_once('.') {
+        _ if index_directory(trimmed).is_some() => 1,
         Some((_, "xml" | "txt")) => 0,
         Some((_, "html")) => 1,
         _ => 2,
@@ -1503,7 +1504,16 @@ fn dedup_key_with(url: &str, strip_variants: bool) -> String {
     )
 }
 
+fn index_directory(path: &str) -> Option<&str> {
+    let (directory, file) = path.rsplit_once('/')?;
+    (file.eq_ignore_ascii_case("index.html") || file.eq_ignore_ascii_case("index.htm"))
+        .then_some(directory)
+}
+
 fn normalize_document_key(host: &mut String, path: &mut String) {
+    if let Some(directory) = index_directory(path) {
+        path.truncate(directory.len());
+    }
     match host.as_str() {
         // Every publisher of one RFC serves the same document, so their keys
         // fold onto the preferred spelling at rfc-editor.org.
@@ -2926,6 +2936,39 @@ mod tests {
             dedup_key_with("https://e.test/a/amp", false),
             dedup_key_with("https://e.test/a", false)
         );
+    }
+
+    #[test]
+    fn directory_indexes_share_votes_and_prefer_the_directory_url() {
+        let directory = "https://doc.rust-lang.org/std/vec";
+        let index = format!("{directory}/index.html");
+        let mut container = ResultContainer::new();
+        container.extend("a", 1.0, vec![result(&index, "vec")]);
+        container.extend("b", 1.0, vec![result(directory, "vec")]);
+        container.extend("c", 1.0, vec![result(&format!("{directory}/"), "vec")]);
+        assert_eq!(container.main_results().len(), 1);
+        assert_eq!(container.main_results()[0].engines, ["a", "b", "c"]);
+        assert_eq!(container.main_results()[0].url, directory);
+        assert_eq!(
+            dedup_key(&format!("{directory}/INDEX.HTM")),
+            dedup_key(directory)
+        );
+        assert_eq!(
+            dedup_key("https://e.test/index.html"),
+            dedup_key("https://e.test/")
+        );
+        assert_eq!(
+            dedup_key(&format!("{index}?page=2")),
+            "doc.rust-lang.org/std/vec?page=2"
+        );
+        let mut baseline = ResultContainer::new();
+        baseline.set_dedup(DedupPolicy {
+            url_variants: false,
+            ..Default::default()
+        });
+        baseline.extend("a", 1.0, vec![result(&index, "vec")]);
+        baseline.extend("b", 1.0, vec![result(directory, "vec")]);
+        assert_eq!(baseline.main_results().len(), 2);
     }
 
     #[test]
