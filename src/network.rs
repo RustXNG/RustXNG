@@ -1134,6 +1134,8 @@ const DOCUMENTED_API_SUFFIXES: &[&str] = &[
     "api.github.com",
     "api.context.dev",
     "api.dblp.org",
+    "api.perplexity.ai",
+    "api.linkup.so",
     "api.deepseek.com",
     "api.exa.ai",
     "api.search.brave.com",
@@ -2385,6 +2387,8 @@ mod tests {
         ));
         assert!(is_documented_api_host("https://qiita.com/api/v2/items"));
         assert!(is_documented_api_host("https://photon.komoot.io/api/"));
+        assert!(is_documented_api_host("https://api.perplexity.ai/search"));
+        assert!(is_documented_api_host("https://api.linkup.so/v1/search"));
         assert!(is_documented_api_host("https://api.deepseek.com/"));
         assert!(is_documented_api_host("https://api.exa.ai/search"));
         assert!(is_documented_api_host(

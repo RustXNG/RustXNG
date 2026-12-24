@@ -102,6 +102,7 @@ pub mod kickass;
 pub mod lemmy;
 pub mod lib_rs;
 pub mod libretranslate;
+pub mod linkup;
 pub mod marginalia;
 #[cfg(feature = "db-engines")]
 pub mod mariadb_server;
@@ -130,6 +131,7 @@ pub mod opensemantic;
 pub mod openstreetmap;
 pub mod openverse;
 pub mod peertube;
+pub mod perplexity;
 pub mod pexels;
 pub mod photon;
 pub mod pinterest;
@@ -194,6 +196,29 @@ pub mod yandex_api;
 
 use crate::engine::EngineHandle;
 use crate::settings::EngineConfig;
+
+fn search_bearer(
+    config: &EngineConfig,
+    variable: &str,
+) -> Result<reqwest::header::HeaderValue, String> {
+    let key = [config.api_key.as_deref(), config.opt_str("api_key")]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .find(|key| !key.is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            std::env::var(variable)
+                .ok()
+                .map(|key| key.trim().to_owned())
+                .filter(|key| !key.is_empty())
+        })
+        .ok_or_else(|| format!("{} requires api_key or {variable}", config.engine))?;
+    let mut header = reqwest::header::HeaderValue::from_str(&format!("Bearer {key}"))
+        .map_err(|_| format!("invalid {} API key header", config.engine))?;
+    header.set_sensitive(true);
+    Ok(header)
+}
 
 fn required_api_key(config: &EngineConfig) -> Result<&str, String> {
     let key = config
@@ -384,6 +409,8 @@ pub fn build(config: &EngineConfig) -> Result<EngineHandle, String> {
         "deepl" => deepl::Deepl::from_config(config)?,
         "spotify" => spotify::Spotify::from_config(config)?,
         "exaapi" => exaapi::ExaApi::from_config(config)?,
+        "perplexity" => perplexity::Perplexity::from_config(config)?,
+        "linkup" => linkup::Linkup::from_config(config)?,
         "deepseek" => deepseek::DeepSeek::from_config(config)?,
         "freesound" => freesound::Freesound::from_config(config)?,
         "kagi" => kagi::Kagi::from_config(config)?,
@@ -435,12 +462,51 @@ mod tests {
     }
 
     #[test]
+    fn search_api_key_precedence() {
+        const KEYS: [&str; 2] = ["PERPLEXITY_API_KEY", "LINKUP_API_KEY"];
+        if KEYS
+            .iter()
+            .any(|key| std::env::var(key).as_deref() != Ok(" ENV "))
+        {
+            let mut test = std::process::Command::new(std::env::current_exe().unwrap());
+            for key in KEYS {
+                test.env(key, " ENV ");
+            }
+            assert!(
+                test.arg("search_api_key_precedence")
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+            return;
+        }
+        let query =
+            crate::query::Query::parse("rust", &crate::engine::EngineRegistry::default(), &[]);
+        for module in ["perplexity", "linkup"] {
+            let mut config = EngineConfig::new(module, module, "test", &["general"]);
+            config.api_key = Some(" ".into());
+            let check = |config: &EngineConfig, expected: &str| {
+                let request = build(config).unwrap().build_request(&query, 1).unwrap();
+                assert_eq!(request.headers["authorization"], expected);
+                assert!(request.headers["authorization"].is_sensitive());
+            };
+            check(&config, "Bearer ENV");
+            config.extra.insert("api_key".into(), " EXTRA ".into());
+            check(&config, "Bearer EXTRA");
+            config.api_key = Some(" PRIMARY ".into());
+            check(&config, "Bearer PRIMARY");
+        }
+    }
+
+    #[test]
     fn key_gated_engines_reject_missing_keys_at_startup() {
         // Isolate environment fallbacks without mutating other tests' process.
         let keys = [
             "EXA_API_KEY",
             "CONTEXT_DEV_API_KEY",
             "TINYFISH_API_KEY",
+            "PERPLEXITY_API_KEY",
+            "LINKUP_API_KEY",
             "DEEPSEEK_API_KEY",
         ];
         if keys.iter().any(|key| std::env::var_os(key).is_some()) {
@@ -461,6 +527,8 @@ mod tests {
             "exaapi",
             "context_dev",
             "tinysearch",
+            "perplexity",
+            "linkup",
             "deepseek",
             "braveapi",
             "marginalia",

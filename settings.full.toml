@@ -24,6 +24,16 @@ weight = 2.0
 name = "context_dev"
 disabled = false
 
+# Set PERPLEXITY_API_KEY or api_key in a private overlay.
+[[engines]]
+name = "perplexity"
+disabled = false
+
+# Set LINKUP_API_KEY or api_key in a private overlay.
+[[engines]]
+name = "linkup"
+disabled = false
+
 # DeepSeek Search API. Set DEEPSEEK_API_KEY or api_key in a private overlay.
 [[engines]]
 name = "deepseek"

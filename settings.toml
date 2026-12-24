@@ -1575,6 +1575,27 @@ shortcut = "exa"
 categories = ["general", "web"]
 disabled = true  # unverified; remove when confirmed working
 
+# Opt-in paid API. Full enables Perplexity with PERPLEXITY_API_KEY or api_key.
+[[engines]]
+name = "perplexity"
+engine = "perplexity"
+shortcut = "pplx"
+categories = ["general", "web"]
+disabled = true
+api_key = ""
+# search_type = "fast"
+# count = 10  # 1-20
+
+# Opt-in paid API. Full enables Linkup with LINKUP_API_KEY or api_key.
+[[engines]]
+name = "linkup"
+engine = "linkup"
+shortcut = "lnk"
+categories = ["general", "web"]
+disabled = true
+api_key = ""
+# depth = "standard"
+
 # DeepSeek Search API. Needs api_key here or DEEPSEEK_API_KEY. Billed per
 # successful request; see https://api-docs.deepseek.com/guides/search
 [[engines]]
