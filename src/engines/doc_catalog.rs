@@ -96,12 +96,10 @@ const GENERIC: &[&str] = &[
     "what",
     "with",
 ];
-/// Words that ask for a project's documentation as a whole.
-const DOCUMENTATION: &[&str] = &[
-    "doc",
-    "documentation",
-    "manual",
-    "tutorial",
+/// ASCII words that ask for a project's documentation (whole tokens only).
+const DOCUMENTATION_ASCII: &[&str] = &["doc", "documentation", "manual", "tutorial"];
+/// CJK words that ask for a project's documentation (substring match).
+const DOCUMENTATION_CJK: &[&str] = &[
     "ドキュメント",
     "リファレンス",
     "マニュアル",
@@ -315,8 +313,33 @@ fn is_japanese(c: char) -> bool {
     matches!(c as u32, 0x3040..=0x30ff | 0x3400..=0x9fff)
 }
 
+fn is_hangul(c: char) -> bool {
+    matches!(c as u32, 0xac00..=0xd7ff)
+}
+
 fn is_cjk(c: char) -> bool {
-    is_japanese(c) || matches!(c as u32, 0xac00..=0xd7ff)
+    is_japanese(c) || is_hangul(c)
+}
+
+/// True for Kana/Kanji queries without Hangul, so Korean never selects `/ja/` pages.
+fn is_japanese_script(query: &str) -> bool {
+    !query.chars().any(is_hangul) && query.chars().any(is_japanese)
+}
+
+fn is_valid_catalog_url(url: &str) -> bool {
+    let Some(rest) = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+    else {
+        return false;
+    };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    !host.is_empty()
+        && !url.bytes().any(|b| {
+            b.is_ascii_whitespace()
+                || b.is_ascii_control()
+                || matches!(b, b'<' | b'>' | b'{' | b'}')
+        })
 }
 
 fn aliases(word: &[u8]) -> Option<&'static [&'static str]> {
@@ -567,6 +590,9 @@ fn read_rows(
         else {
             continue;
         };
+        if !is_valid_catalog_url(url) {
+            continue;
+        }
         tokens.clear();
         tokens_into(title, &mut tokens);
         let title_count = tokens.spans.len();
@@ -700,7 +726,8 @@ fn override_merge(base: &[(u32, bool)], over: &[(u32, bool)], out: &mut Vec<(u32
                 b += 1;
             }
             std::cmp::Ordering::Equal => {
-                out.push(over[b]);
+                // A joined keyword hit must not downgrade a title match.
+                out.push((over[b].0, over[b].1 | base[a].1));
                 a += 1;
                 b += 1;
             }
@@ -975,7 +1002,7 @@ impl Catalog {
 
     fn search(&self, query: &str) -> Vec<Row> {
         let cjk = query.chars().any(is_cjk);
-        let japanese = cjk && query.chars().any(is_japanese);
+        let japanese = is_japanese_script(query);
         let mut scratch = Tokens::default();
         let projects = self.projects(query, cjk, |word| {
             if cjk {
@@ -1000,8 +1027,8 @@ impl Catalog {
             // Only "<project> documentation" asks for the entry point.
             let wanted = tokens(&lower)
                 .iter()
-                .any(|word| DOCUMENTATION.contains(&word.as_str()))
-                || DOCUMENTATION.iter().any(|word| lower.contains(word));
+                .any(|word| DOCUMENTATION_ASCII.contains(&word.as_str()))
+                || DOCUMENTATION_CJK.iter().any(|word| lower.contains(word));
             return if wanted {
                 let entry = self.entry_point(&projects, japanese);
                 // A tutorial counts as an entry point only near the project's own.
@@ -1566,8 +1593,7 @@ acme,acme db\tja\thttps://docs.acme.test/ja/index.html\t入門\t関数
                 (catalog.row_flags[i] & TOKEN_MASK) as usize,
                 original.title_count
             );
-            let url = url::Url::parse(&row.url).unwrap();
-            assert!(matches!(url.scheme(), "http" | "https") && url.has_host());
+            assert!(is_valid_catalog_url(&row.url) && url::Url::parse(&row.url).is_ok());
             assert!(!row.title.is_empty());
             // Partial inflation up to a row end must yield the same row.
             if i % 997 == 0 {
@@ -1587,6 +1613,65 @@ acme,acme db\tja\thttps://docs.acme.test/ja/index.html\t入門\t関数
         })
         .unwrap();
         assert_eq!(count, catalog.row_flags.len());
+    }
+
+    #[test]
+    fn joined_keyword_hits_do_not_downgrade_title_matches() {
+        const DATA: &str = "\
+acme\ten\thttps://docs.acme.test/ref/forms/models/\tModel forms\tmodelform
+acme\ten\thttps://docs.acme.test/ref/other/\tOther page\tother
+";
+        let found: Vec<String> = index(|| DATA.as_bytes())
+            .unwrap()
+            .search("acme model forms validation")
+            .into_iter()
+            .map(|row| row.url)
+            .collect();
+        assert_eq!(found, ["https://docs.acme.test/ref/forms/models/"]);
+    }
+
+    #[test]
+    fn korean_queries_do_not_select_japanese_pages() {
+        let found = urls("acme 문서");
+        assert_eq!(found, ["https://docs.acme.test/json.html"]);
+        assert!(!is_japanese_script("python 문서"));
+        assert!(is_japanese_script("python 入門"));
+        let catalog = catalog().expect("catalog");
+        for query in ["python 문서", "kubernetes 공식 문서"] {
+            let results = catalog.search(query);
+            assert!(!results.is_empty(), "expected English entry for {query:?}");
+            assert!(
+                results.iter().all(|row| !row.url.contains("/ja/")),
+                "Korean query {query:?} returned Japanese pages"
+            );
+        }
+    }
+
+    #[test]
+    fn bare_project_names_containing_doc_stay_silent() {
+        const DATA: &str = "\
+docker\ten\thttps://docs.docker.test/\tDocker Documentation
+docker\ten\thttps://docs.docker.test/compose/\tDocker Compose
+";
+        let catalog = index(|| DATA.as_bytes()).unwrap();
+        assert!(catalog.search("docker").is_empty());
+        for query in ["docker docs", "docker documentation"] {
+            let found: Vec<String> = catalog.search(query).into_iter().map(|r| r.url).collect();
+            assert_eq!(found, ["https://docs.docker.test/"], "{query}");
+        }
+    }
+
+    #[test]
+    fn malformed_urls_are_skipped_during_indexing() {
+        const DATA: &str = "\
+acme\ten\thttps://acme.test/docs/{{ full_url }}\tTemplate Page
+acme\ten\thttps://acme.test/<\tBroken Angle
+acme\ten\tjavascript:alert(1)\tScript Link
+acme\ten\thttps://acme.test/valid.html\tValid Page
+";
+        let catalog = index(|| DATA.as_bytes()).unwrap();
+        assert_eq!(catalog.row_flags.len(), 1);
+        assert!(!is_valid_catalog_url("https:///x"));
     }
 
     #[test]
