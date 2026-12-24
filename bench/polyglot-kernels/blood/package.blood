@@ -1,6 +1,0 @@
-Package {
-    name: "blood_kernels",
-    ffi: Ffi {
-        symbols: ["blood_dot_f32", "blood_norm2_f32", "blood_dot_batch_f32"],
-    },
-}

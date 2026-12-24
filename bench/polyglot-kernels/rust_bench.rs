@@ -1,4 +1,4 @@
-//! Single-harness 4-language benchmark comparing Rust, C, x86_64 ASM, and Blood 0.0.22.
+//! Single-harness 3-language benchmark comparing Rust, C11, and x86_64 ASM.
 //! Build and run with `make bench` in `bench/polyglot-kernels/`.
 
 #[cfg(target_arch = "x86_64")]
@@ -11,19 +11,7 @@ unsafe extern "C" {
     fn c_norm2_f32_avx2_fma(a: *const f32, n: usize) -> f32;
     fn asm_dot_f32_avx2_fma(a: *const f32, b: *const f32, n: usize) -> f32;
     fn asm_norm2_f32_avx2_fma(a: *const f32, n: usize) -> f32;
-    fn blood_dot_f32(a_ptr: *const f32, a_len: usize, b_ptr: *const f32, b_len: usize) -> f32;
-    fn blood_dot_batch_f32(
-        store_ptr: *const f32,
-        store_len: usize,
-        query_ptr: *const f32,
-        query_len: usize,
-        dim: usize,
-        count: usize,
-        out_ptr: *mut f32,
-        out_len: usize,
-    ) -> usize;
     fn c_dot_batch_f32_avx2_fma(store: *const f32, query: *const f32, dim: usize, count: usize, out: *mut f32);
-    fn blood_norm2_f32(a_ptr: *const f32, a_len: usize) -> f32;
 }
 
 fn rust_dot_scalar(a: &[f32], b: &[f32]) -> f32 {
@@ -191,39 +179,34 @@ fn check_equiv() {
         let fma_d = unsafe { rust_dot_avx2_fma(&a, &b) };
         let c_d = unsafe { c_dot_f32_avx2_fma(a.as_ptr(), b.as_ptr(), len) };
         let asm_d = unsafe { asm_dot_f32_avx2_fma(a.as_ptr(), b.as_ptr(), len) };
-        let blood_d = unsafe { blood_dot_f32(a.as_ptr(), len, b.as_ptr(), len) };
         let fma_n = unsafe { rust_norm2_avx2_fma(&a) };
         let c_n = unsafe { c_norm2_f32_avx2_fma(a.as_ptr(), len) };
         let asm_n = unsafe { asm_norm2_f32_avx2_fma(a.as_ptr(), len) };
-        let blood_n = unsafe { blood_norm2_f32(a.as_ptr(), len) };
         assert_eq!(ref_d.to_bits(), avx2_d.to_bits(), "avx2 non-FMA bit-exact failed at len={len}");
         for (name, got, want) in [
             ("rust_fma_dot", fma_d, ref_d),
             ("c_dot", c_d, ref_d),
             ("asm_dot", asm_d, ref_d),
-            ("blood_dot", blood_d, ref_d),
             ("rust_fma_norm2", fma_n, ref_n),
             ("c_norm2", c_n, ref_n),
             ("asm_norm2", asm_n, ref_n),
-            ("blood_norm2", blood_n, ref_n),
         ] {
             assert!((got - want).abs() <= 1e-4, "{name} mismatch at len={len}: got={got} want={want}");
         }
     }
-    println!("Equivalence OK across lengths 0..=100 (all 4 languages + bit-exact AVX2 non-FMA).");
+    println!("Equivalence OK across lengths 0..=100 (Rust, C11, x86_64 ASM + bit-exact AVX2 non-FMA).");
 }
 
 fn bench_dot_suite(label: &str, count: usize, dim: usize, rounds: usize) {
     let (store, query) = fill_vectors(count, dim);
     let bytes = (count * dim * 4) as f64;
-    let mut times: [Vec<f64>; 6] = std::array::from_fn(|_| Vec::with_capacity(rounds));
+    let mut times: [Vec<f64>; 5] = std::array::from_fn(|_| Vec::with_capacity(rounds));
     let names = [
         "Rust scalar (8-lane)",
         "Rust AVX2 (rustxng)",
         "Rust AVX2+FMA (4x8)",
         "C11 AVX2+FMA (4x8)",
         "ASM x86_64 AVX2+FMA",
-        "Blood 0.0.22 f32x8 FMA",
     ];
     let run_one = |idx: usize| -> f32 {
         let mut acc = 0.0f32;
@@ -233,18 +216,17 @@ fn bench_dot_suite(label: &str, count: usize, dim: usize, rounds: usize) {
                 1 => unsafe { rust_dot_avx2(row, &query) },
                 2 => unsafe { rust_dot_avx2_fma(row, &query) },
                 3 => unsafe { c_dot_f32_avx2_fma(row.as_ptr(), query.as_ptr(), dim) },
-                4 => unsafe { asm_dot_f32_avx2_fma(row.as_ptr(), query.as_ptr(), dim) },
-                _ => unsafe { blood_dot_f32(row.as_ptr(), dim, query.as_ptr(), dim) },
+                _ => unsafe { asm_dot_f32_avx2_fma(row.as_ptr(), query.as_ptr(), dim) },
             };
         }
         black_box(acc)
     };
     // Warm up every implementation once before timing.
-    for idx in 0..6 {
+    for idx in 0..5 {
         black_box(run_one(idx));
     }
     for _ in 0..rounds {
-        for idx in 0..6 {
+        for idx in 0..5 {
             let t0 = Instant::now();
             black_box(run_one(idx));
             times[idx].push(t0.elapsed().as_secs_f64() * 1000.0);
@@ -262,13 +244,12 @@ fn bench_dot_suite(label: &str, count: usize, dim: usize, rounds: usize) {
 fn bench_norm_suite(label: &str, count: usize, dim: usize, rounds: usize) {
     let (store, _) = fill_vectors(count, dim);
     let bytes = (count * dim * 4) as f64;
-    let mut times: [Vec<f64>; 5] = std::array::from_fn(|_| Vec::with_capacity(rounds));
+    let mut times: [Vec<f64>; 4] = std::array::from_fn(|_| Vec::with_capacity(rounds));
     let names = [
         "Rust scalar (8-lane)",
         "Rust AVX2+FMA (4x8)",
         "C11 AVX2+FMA (4x8)",
         "ASM x86_64 AVX2+FMA",
-        "Blood 0.0.22 f32x8 FMA",
     ];
     let run_one = |idx: usize| -> f32 {
         let mut acc = 0.0f32;
@@ -277,17 +258,16 @@ fn bench_norm_suite(label: &str, count: usize, dim: usize, rounds: usize) {
                 0 => rust_norm2_scalar(row),
                 1 => unsafe { rust_norm2_avx2_fma(row) },
                 2 => unsafe { c_norm2_f32_avx2_fma(row.as_ptr(), dim) },
-                3 => unsafe { asm_norm2_f32_avx2_fma(row.as_ptr(), dim) },
-                _ => unsafe { blood_norm2_f32(row.as_ptr(), dim) },
+                _ => unsafe { asm_norm2_f32_avx2_fma(row.as_ptr(), dim) },
             };
         }
         black_box(acc)
     };
-    for idx in 0..5 {
+    for idx in 0..4 {
         black_box(run_one(idx));
     }
     for _ in 0..rounds {
-        for idx in 0..5 {
+        for idx in 0..4 {
             let t0 = Instant::now();
             black_box(run_one(idx));
             times[idx].push(t0.elapsed().as_secs_f64() * 1000.0);
@@ -306,12 +286,11 @@ fn bench_batch_suite(label: &str, count: usize, dim: usize, rounds: usize) {
     let (store, query) = fill_vectors(count, dim);
     let mut out = vec![0.0f32; count];
     let bytes = (count * dim * 4) as f64;
-    let mut times: [Vec<f64>; 4] = std::array::from_fn(|_| Vec::with_capacity(rounds));
+    let mut times: [Vec<f64>; 3] = std::array::from_fn(|_| Vec::with_capacity(rounds));
     let names = [
         "Rust AVX2+FMA batch",
         "C11 AVX2+FMA batch",
         "ASM x86_64 AVX2+FMA batch",
-        "Blood 0.0.22 f32x8 batch",
     ];
     let run_one = |idx: usize, out: &mut [f32]| {
         match idx {
@@ -323,34 +302,19 @@ fn bench_batch_suite(label: &str, count: usize, dim: usize, rounds: usize) {
             1 => unsafe {
                 c_dot_batch_f32_avx2_fma(store.as_ptr(), query.as_ptr(), dim, count, out.as_mut_ptr());
             },
-            2 => {
+            _ => {
                 for (dst, row) in out.iter_mut().zip(store.chunks_exact(dim)) {
                     *dst = unsafe { asm_dot_f32_avx2_fma(row.as_ptr(), query.as_ptr(), dim) };
                 }
             }
-            _ => {
-                let done = unsafe {
-                    blood_dot_batch_f32(
-                        store.as_ptr(),
-                        store.len(),
-                        query.as_ptr(),
-                        query.len(),
-                        dim,
-                        count,
-                        out.as_mut_ptr(),
-                        out.len(),
-                    )
-                };
-                assert_eq!(done, count, "blood_dot_batch_f32 truncated");
-            }
         }
         black_box(out[0] + out[count - 1]);
     };
-    for idx in 0..4 {
+    for idx in 0..3 {
         run_one(idx, &mut out);
     }
     for _ in 0..rounds {
-        for idx in 0..4 {
+        for idx in 0..3 {
             let t0 = Instant::now();
             run_one(idx, &mut out);
             times[idx].push(t0.elapsed().as_secs_f64() * 1000.0);
