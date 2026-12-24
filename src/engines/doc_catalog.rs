@@ -1045,6 +1045,56 @@ impl Catalog {
         best.map(|b| b.3)
     }
 
+    /// In a multi-product catalog group (e.g. HashiCorp), prefer the landing
+    /// page whose last path segment matches the project named in the query.
+    fn named_entry(&self, projects: &HashSet<usize>, lower: &str, japanese: bool) -> Option<Row> {
+        let mut ranges: Vec<_> = projects
+            .iter()
+            .map(|&id| (self.projects[id].start, self.projects[id].end))
+            .collect();
+        ranges.sort_unstable();
+        let query_words: Vec<String> = tokens(lower)
+            .into_iter()
+            .filter(|w| w.len() >= 3 && !GENERIC.contains(&w.as_str()))
+            .collect();
+        if query_words.is_empty() {
+            return None;
+        }
+        let mut block = Vec::new();
+        let mut inflate = flate2::Decompress::new(true);
+        let mut best: Option<(bool, usize, usize, Row)> = None;
+        for word in &query_words {
+            let suffix = format!("/{word}");
+            let rows: Vec<u32> = self
+                .hits(word.as_bytes(), &ranges)
+                .filter(|&(row, title)| {
+                    title && (japanese || self.row_flags[row as usize] & JAPANESE == 0)
+                })
+                .map(|(row, _)| row)
+                .take(POOL)
+                .collect();
+            for row in rows {
+                let id = row as usize / BLOCK_ROWS;
+                self.decode_block(id, self.row_end(row as usize), &mut block, &mut inflate);
+                let found = self.row(row as usize, &block);
+                let trimmed = found
+                    .url
+                    .trim_end_matches("index.html")
+                    .trim_end_matches("index.htm")
+                    .trim_end_matches('/');
+                if !trimmed.to_ascii_lowercase().ends_with(&suffix) {
+                    continue;
+                }
+                let local = self.row_flags[row as usize] & JAPANESE != 0;
+                let key = (!local, path_depth(&found.url), found.url.len());
+                if best.as_ref().is_none_or(|b| key < (b.0, b.1, b.2)) {
+                    best = Some((key.0, key.1, key.2, found));
+                }
+            }
+        }
+        best.map(|b| b.3)
+    }
+
     fn search(&self, query: &str) -> Vec<Row> {
         let cjk = query.chars().any(is_cjk);
         let japanese = is_japanese_script(query);
@@ -1085,7 +1135,12 @@ impl Catalog {
                 } else {
                     None
                 };
-                tutorial.or(entry).into_iter().collect()
+                let named = if wants_tutorial {
+                    None
+                } else {
+                    self.named_entry(&projects, &lower, japanese)
+                };
+                tutorial.or(named).or(entry).into_iter().collect()
             } else {
                 Vec::new()
             };
@@ -1805,6 +1860,15 @@ acme\ten\thttps://docs.acme.test/docs/current/index.html\tDocumentation\t
             !urls[0].contains("/faq/") && !urls[0].ends_with(".svg"),
             "unexpected entry point: {}",
             urls[0]
+        );
+    }
+
+    #[test]
+    fn terraform_entry_point_matches_terraform_not_hcp() {
+        let urls = catalog_urls("terraform documentation");
+        assert_eq!(
+            urls.first().map(String::as_str),
+            Some("https://developer.hashicorp.com/terraform")
         );
     }
 
