@@ -210,56 +210,103 @@ pub fn entity_id_of(url: &str) -> Option<String> {
 
 /// Longer suffixes must match before shorter ones such as "ホームページ".
 const SITE_NOISE: &[&str] = &[
-    "official site",
-    "official",
-    "homepage",
     "公式ウェブサイト",
     "公式ホームページ",
-    "website",
     "ホームページ",
     "公式サイト",
     "公式ページ",
     "公式HP",
     "公式hp",
     "公式",
+    "料金",
+    "価格",
+    "費用",
+    "値段",
+    "プラン",
+    "手数料",
+    "見積もり",
+    "見積",
+    "無料",
+    "有料",
+    "確定申告",
+    "営業時間",
+    "時刻表",
+    "入園料",
+    "利用料",
+    "運賃",
+    "アクセス",
+    "予約",
+    "地図",
+    "住所",
+    "電話番号",
+    "おすすめ",
 ];
 
-fn strip_site_noise(word: &str) -> &str {
-    // English terms require a word boundary so "unofficial" stays intact.
-    for &noise in SITE_NOISE {
-        if !noise.is_ascii()
-            && let Some(subject) = word.strip_suffix(noise)
-        {
-            return subject.strip_suffix(['の', 'が', 'は']).unwrap_or(subject);
-        }
+const SITE_WORDS: &[&str] = &[
+    "official",
+    "homepage",
+    "website",
+    "pricing",
+    "price",
+    "prices",
+    "cost",
+    "costs",
+    "plan",
+    "plans",
+    "billing",
+    "fee",
+    "fees",
+    "hours",
+    "timetable",
+    "tickets",
+    "admission",
+    "address",
+    "phone",
+];
+
+fn strip_site_noise(mut word: &str) -> &str {
+    while let Some(subject) = SITE_NOISE
+        .iter()
+        .find_map(|suffix| word.strip_suffix(suffix))
+    {
+        word = subject.strip_suffix(['の', 'が', 'は']).unwrap_or(subject);
     }
     word
 }
 
-/// The subject of an official-site query: the query without the words that
-/// only ask for the site. "気象庁 公式サイト" -> "気象庁",
-/// "npm official site" -> "npm"; empty when nothing but noise remains.
-pub fn official_search_term(query: &str) -> String {
-    let mut kept: Vec<&str> = Vec::new();
+fn official_subject(query: &str) -> (String, bool) {
+    let mut kept = Vec::new();
+    let mut intent = false;
     let mut after_official = false;
     for word in query.split_whitespace() {
         let stripped = strip_site_noise(word);
-        let lower = stripped.to_lowercase();
-        if SITE_NOISE.contains(&lower.as_str()) {
-            // "official site": drop a "site" right after "official" too.
-            after_official = lower == "official";
-            continue;
-        }
-        if lower == "site" && after_official {
-            after_official = false;
-            continue;
-        }
-        after_official = false;
-        if !stripped.is_empty() {
+        let lower = stripped.to_ascii_lowercase();
+        let site_word = SITE_WORDS.contains(&lower.as_str()) || (after_official && lower == "site");
+        intent |= stripped != word || site_word;
+        after_official = lower == "official";
+        // Product qualifiers alone do not justify a network lookup.
+        if !stripped.is_empty()
+            && !site_word
+            && !matches!(
+                lower.as_str(),
+                "api" | "sdk" | "cli" | "docs" | "documentation"
+            )
+        {
             kept.push(stripped);
         }
     }
-    kept.join(" ")
+    (kept.join(" "), intent)
+}
+
+/// Returns the entity name without site, pricing, or service qualifiers.
+pub fn official_search_term(query: &str) -> String {
+    official_subject(query).0
+}
+
+/// Checks for a named subject and intent to find official information.
+pub fn wants_official_lookup(query: &str) -> bool {
+    let (term, intent) = official_subject(query);
+    intent && !term.is_empty()
 }
 
 /// The Wikidata `wbsearchentities` API URL for `term` in `language` ("ja",
@@ -279,8 +326,7 @@ pub fn wbsearchentities_url(term: &str, language: &str) -> String {
     )
 }
 
-/// The entity-search URL for an official-site query, or `None` when the query
-/// says nothing but "official" words.
+/// Returns the entity-search URL if a subject remains.
 pub fn official_entity_search_url(query: &str, language: &str) -> Option<String> {
     let term = official_search_term(query);
     (!term.is_empty()).then(|| wbsearchentities_url(&term, language))
@@ -767,6 +813,34 @@ mod tests {
         assert_eq!(official_search_term("rust site"), "rust site");
         assert_eq!(official_search_term("公式"), "");
         assert_eq!(official_search_term("official site"), "");
+    }
+
+    #[test]
+    fn official_subject_preserves_names_and_regional_context() {
+        for (query, expected) in [
+            ("OpenAI API 料金 公式", "OpenAI"),
+            ("OpenAIの料金", "OpenAI"),
+            ("Claude API 料金", "Claude"),
+            ("Supabase 料金 プラン", "Supabase"),
+            ("Stripe 決済 手数料", "Stripe 決済"),
+            ("金沢 兼六園 入園料", "金沢 兼六園"),
+            ("Acme SDK CLI Docs PRICING", "Acme"),
+            ("pricing api", ""),
+        ] {
+            assert_eq!(official_search_term(query), expected, "{query}");
+        }
+        assert_eq!(official_entity_search_url("pricing api", "en"), None);
+        for query in [
+            "capital city",
+            "coffee shop",
+            "planet earth",
+            "unofficial guide",
+            "fastapi",
+            "airfareprices",
+        ] {
+            assert_eq!(official_search_term(query), query);
+            assert!(!wants_official_lookup(query));
+        }
     }
 
     #[test]

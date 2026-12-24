@@ -1645,15 +1645,10 @@ impl Searcher {
         });
     }
 
-    /// Whether the query asks for the entity's own site by name ("... 公式",
-    /// "official site"): a subject remains after the official-site words are
-    /// stripped, so the search asks for more than the subject itself.
     fn official_site_query(query_text: &str) -> bool {
-        let term = crate::official::official_search_term(query_text);
-        !term.is_empty() && term != query_text.split_whitespace().collect::<Vec<_>>().join(" ")
+        crate::official::wants_official_lookup(query_text)
     }
 
-    /// Starts a direct Wikidata search for an explicit official-site query.
     fn start_official_entity_lookup(
         &self,
         request: &SearchRequest,
@@ -3928,6 +3923,36 @@ mod orchestration_tests {
         // Nothing but the official words remains.
         assert!(!Searcher::official_site_query("公式"));
         assert!(!Searcher::official_site_query("official site"));
+    }
+
+    #[test]
+    fn official_entity_lookup_requires_intent_and_a_subject() {
+        for query in [
+            "OpenAI API 料金",
+            "Claude API 料金",
+            "Supabase 料金 プラン",
+            "金沢 兼六園 入園料",
+            "兼六園の営業時間",
+            "JR 時刻表",
+            "JR 運賃",
+            "国税庁 確定申告",
+            "Stripe 手数料",
+            "Acme 価格",
+            "Acme pricing",
+            "Acme Price",
+            "Acme fees",
+        ] {
+            assert!(Searcher::official_site_query(query), "{query}");
+        }
+        for query in [
+            "rust async",
+            "python list methods documentation",
+            "attention is all you need arxiv",
+            "pricing api",
+            "Rust API docs",
+        ] {
+            assert!(!Searcher::official_site_query(query), "{query}");
+        }
     }
 
     #[tokio::test]
