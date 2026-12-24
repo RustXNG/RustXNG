@@ -1374,6 +1374,11 @@ impl Searcher {
         for outcome in &outcomes {
             start_official(outcome);
         }
+        // A query that names the official site keeps its lookup even when
+        // no Wikipedia or Wikidata result named the entity.
+        if let Ok(mut tasks) = official_tasks.lock() {
+            self.start_official_entity_lookup(&request, &mut tasks);
+        }
         let mut official_tasks = official_tasks
             .into_inner()
             .unwrap_or_else(|error| error.into_inner());
@@ -1648,6 +1653,81 @@ impl Searcher {
                 &kinds,
                 OFFICIAL_SITE_BUDGET,
                 &locale,
+            )
+            .await
+        });
+    }
+
+    /// Whether the query asks for the entity's own site by name ("... 公式",
+    /// "official site"): a subject remains after the official-site words are
+    /// stripped, so the search asks for more than the subject itself.
+    fn official_site_query(query_text: &str) -> bool {
+        let term = crate::official::official_search_term(query_text);
+        !term.is_empty() && term != query_text.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    /// Start the official-site lookup for a query that names the official
+    /// site when no Wikipedia or Wikidata result named the entity: the
+    /// subject is searched on Wikidata directly instead.
+    fn start_official_entity_lookup(
+        &self,
+        request: &SearchRequest,
+        tasks: &mut tokio::task::JoinSet<Vec<SearchResult>>,
+    ) {
+        let query_text = request.query.query_text();
+        if !self.settings.search.official_sites
+            || !request.is_general_search()
+            || !tasks.is_empty()
+            || !Self::official_site_query(&query_text)
+        {
+            return;
+        }
+        // wbsearchentities wants a single language code; "" defaults to "en".
+        let language = match request.language.split(['-', '_']).next() {
+            Some("" | "all") | None => String::new(),
+            Some(language) => language.to_string(),
+        };
+        let Some(url) = crate::official::official_entity_search_url(&query_text, &language) else {
+            return;
+        };
+        let network = Arc::clone(&self.network);
+        let cache = Arc::clone(&self.cache);
+        let reader = self.page_reader.clone();
+        let kinds = crate::official::kinds_for(&query_text);
+        let locale = request.language.clone();
+        tasks.spawn(async move {
+            // The entity search shares the official-site budget.
+            let started = Instant::now();
+            let search =
+                crate::engine::EngineRequest::get(url).header("Accept", "application/json");
+            let response = match network
+                .fetch(search, OFFICIAL_SITE_BUDGET, Some(&cache), None)
+                .await
+            {
+                Ok(response) if response.status == 200 => response,
+                Ok(response) => {
+                    tracing::debug!(status = response.status, "official entity search refused");
+                    return Vec::new();
+                }
+                Err(error) => {
+                    tracing::debug!(%error, "official entity search failed");
+                    return Vec::new();
+                }
+            };
+            let Ok(json) = response.json() else {
+                return Vec::new();
+            };
+            let targets: Vec<crate::official::Target> =
+                crate::official::parse_wbsearchentities(&json, crate::official::MAX_ARTICLES)
+                    .into_iter()
+                    .map(|(id, label)| crate::official::Target::Entity { id, label })
+                    .collect();
+            if targets.is_empty() {
+                return Vec::new();
+            }
+            let remaining = OFFICIAL_SITE_BUDGET.saturating_sub(started.elapsed());
+            crate::official::lookup_targets_cached(
+                &network, &cache, &reader, &targets, &kinds, remaining, &locale,
             )
             .await
         });
@@ -3826,6 +3906,41 @@ mod orchestration_tests {
         searcher.start_official_lookup(&general_req, &wd_outcome, &mut wd_tasks);
         assert_eq!(wd_tasks.len(), 1);
         drop(wd_tasks);
+    }
+
+    #[test]
+    fn official_entity_lookups_want_explicit_official_queries() {
+        assert!(Searcher::official_site_query("気象庁 公式"));
+        assert!(Searcher::official_site_query("npm official site"));
+        assert!(Searcher::official_site_query("Rust Official"));
+        // Plain queries keep their own words as the term.
+        assert!(!Searcher::official_site_query("気象庁 天気"));
+        assert!(!Searcher::official_site_query("rust site"));
+        // Nothing but the official words remains.
+        assert!(!Searcher::official_site_query("公式"));
+        assert!(!Searcher::official_site_query("official site"));
+    }
+
+    #[tokio::test]
+    async fn official_entity_lookup_starts_only_without_a_result_lookup() {
+        let searcher = searcher(vec![]);
+        let mut tasks = tokio::task::JoinSet::new();
+        let plain = SearchRequest::new(query("気象庁 天気", &searcher.registry));
+        searcher.start_official_entity_lookup(&plain, &mut tasks);
+        assert!(tasks.is_empty());
+
+        let mut named = SearchRequest::new(query("気象庁 公式サイト", &searcher.registry));
+        named.engines = vec!["wikipedia".to_string()];
+        searcher.start_official_entity_lookup(&named, &mut tasks);
+        assert!(tasks.is_empty());
+
+        let official = SearchRequest::new(query("気象庁 公式サイト", &searcher.registry));
+        searcher.start_official_entity_lookup(&official, &mut tasks);
+        assert_eq!(tasks.len(), 1);
+        // A lookup already started from results takes precedence.
+        searcher.start_official_entity_lookup(&official, &mut tasks);
+        assert_eq!(tasks.len(), 1);
+        drop(tasks);
     }
 
     #[test]

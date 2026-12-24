@@ -3,6 +3,7 @@
 //! The MediaWiki search API is used (upstream additionally fetches the REST
 //! summary for the infobox; that part is documented as not ported).
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::engine::util::*;
@@ -206,12 +207,22 @@ impl Engine for Wikipedia {
     }
 
     fn build_request(&self, query: &Query, pageno: u32) -> Result<EngineRequest, EngineError> {
+        let search = self.search_text(query);
+        let offset = ((pageno - 1) * 10).to_string();
         let pairs: Vec<(&str, String)> = vec![
             ("action", "query".to_string()),
             ("list", "search".to_string()),
-            ("srsearch", self.search_text(query)),
+            ("srsearch", search.clone()),
             ("srlimit", "10".to_string()),
-            ("sroffset", ((pageno - 1) * 10).to_string()),
+            ("sroffset", offset.clone()),
+            // list=search alone does not resolve redirects: repeating the
+            // same search as a generator with redirects=1 makes query.pages
+            // carry the canonical titles, in the same request.
+            ("generator", "search".to_string()),
+            ("gsrsearch", search),
+            ("gsrlimit", "10".to_string()),
+            ("gsroffset", offset),
+            ("redirects", "1".to_string()),
             ("format", "json".to_string()),
         ];
         Ok(EngineRequest::get(format!(
@@ -232,6 +243,18 @@ impl Engine for Wikipedia {
             Some(items) => items,
             None => return Ok(Vec::new()),
         };
+        let pages = json_path(&json, "query.pages").and_then(|value| value.as_object());
+        let redirects: HashMap<&str, &str> = json_path(&json, "query.redirects")
+            .and_then(|value| value.as_array())
+            .map(|entries| {
+                entries
+                    .iter()
+                    .filter_map(|entry| {
+                        Some((entry.get("from")?.as_str()?, entry.get("to")?.as_str()?))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         let host = self.host(query);
         let mut results = Vec::new();
         for item in items {
@@ -239,8 +262,7 @@ impl Engine for Wikipedia {
             if title.is_empty() {
                 continue;
             }
-            // The readable article URL: it is what other engines return, so
-            // duplicates merge, and what a reader expects to see.
+            let title = canonical_title(item, &title, pages, &redirects);
             // The canonical form other engines link to (`Rust_(programming_language)`),
             // so the same article from two sources merges into one result.
             let url = format!("{host}/wiki/{}", wiki_title_path(&title));
@@ -252,6 +274,30 @@ impl Engine for Wikipedia {
         }
         Ok(results)
     }
+}
+
+/// The canonical title of a search hit. With the generator, query.pages holds
+/// the redirect-resolved titles keyed by pageid and query.redirects the
+/// `from -> to` pairs; a response without either (older fixtures) falls back
+/// to the hit's own title.
+fn canonical_title(
+    item: &serde_json::Value,
+    title: &str,
+    pages: Option<&serde_json::Map<String, serde_json::Value>>,
+    redirects: &HashMap<&str, &str>,
+) -> String {
+    if let Some(pages) = pages
+        && let Some(page) = item
+            .get("pageid")
+            .and_then(|value| value.as_u64())
+            .and_then(|pageid| pages.get(&pageid.to_string()))
+    {
+        let resolved = json_str(page, "title");
+        if !resolved.is_empty() {
+            return resolved;
+        }
+    }
+    redirects.get(title).copied().unwrap_or(title).to_string()
 }
 
 #[cfg(test)]
@@ -323,5 +369,116 @@ mod tests {
         assert_eq!(strip_lookup_words("python 入門 公式"), "python 入門");
         assert_eq!(strip_lookup_words("電気 料金"), "電気 料金");
         assert_eq!(strip_lookup_words("料金"), "料金");
+    }
+
+    #[test]
+    fn the_search_repeats_as_a_generator_with_redirects() {
+        let url = request_url("rust programming", "en");
+        for part in [
+            "list=search",
+            "srsearch=rust%20programming",
+            "srlimit=10",
+            "sroffset=0",
+            "generator=search",
+            "gsrsearch=rust%20programming",
+            "gsrlimit=10",
+            "gsroffset=0",
+            "redirects=1",
+        ] {
+            assert!(url.contains(part), "missing {part} in {url}");
+        }
+    }
+
+    #[test]
+    fn redirect_hits_resolve_to_the_canonical_article() {
+        // The documented MediaWiki shape: query.search (relevance order),
+        // query.redirects (from -> to) and query.pages (resolved titles).
+        let body = r#"{"batchcomplete": true, "query": {
+            "redirects": [{"from": "Rust lang", "to": "Rust (programming language)"}],
+            "search": [
+                {"ns": 0, "pageid": 123, "title": "Rust lang",
+                 "snippet": "a <span class=\"searchmatch\">systems</span> language"},
+                {"ns": 0, "pageid": 456, "title": "Cargo (software)",
+                 "snippet": "the <b>package</b> manager"}
+            ],
+            "pages": {
+                "789": {"pageid": 789, "ns": 0, "title": "Rust (programming language)", "index": 1},
+                "456": {"pageid": 456, "ns": 0, "title": "Cargo (software)", "index": 2}
+            }
+        }}"#;
+        let response = EngineResponse::new(
+            200,
+            "https://en.wikipedia.org/w/api.php",
+            body.as_bytes().to_vec(),
+        );
+        let config = EngineConfig::new("wikipedia", "wikipedia", "wp", &["general"]);
+        let engine = Wikipedia::from_config(&config).unwrap();
+        let mut query = Query::parse("rust", &EngineRegistry::default(), &[]);
+        query.locale = "en".to_string();
+        let items = engine.parse(&response, &query).unwrap();
+        assert_eq!(items.len(), 2);
+        let EngineItem::Result(first) = &items[0] else {
+            panic!("expected a result");
+        };
+        assert_eq!(first.title, "Rust (programming language)");
+        assert_eq!(
+            first.url,
+            "https://en.wikipedia.org/wiki/Rust_(programming_language)"
+        );
+        assert_eq!(first.content, "a systems language");
+        let EngineItem::Result(second) = &items[1] else {
+            panic!("expected a result");
+        };
+        assert_eq!(second.title, "Cargo (software)");
+        assert_eq!(second.url, "https://en.wikipedia.org/wiki/Cargo_(software)");
+    }
+
+    #[test]
+    fn redirects_without_pages_still_canonicalize() {
+        let body = r#"{"query": {
+            "redirects": [{"from": "Rust lang", "to": "Rust (programming language)"}],
+            "search": [{"ns": 0, "pageid": 123, "title": "Rust lang", "snippet": ""}]
+        }}"#;
+        let response = EngineResponse::new(
+            200,
+            "https://en.wikipedia.org/w/api.php",
+            body.as_bytes().to_vec(),
+        );
+        let config = EngineConfig::new("wikipedia", "wikipedia", "wp", &["general"]);
+        let engine = Wikipedia::from_config(&config).unwrap();
+        let mut query = Query::parse("rust", &EngineRegistry::default(), &[]);
+        query.locale = "en".to_string();
+        let items = engine.parse(&response, &query).unwrap();
+        let EngineItem::Result(result) = &items[0] else {
+            panic!("expected a result");
+        };
+        assert_eq!(result.title, "Rust (programming language)");
+        assert_eq!(
+            result.url,
+            "https://en.wikipedia.org/wiki/Rust_(programming_language)"
+        );
+    }
+
+    #[test]
+    fn responses_without_the_generator_fall_back_to_the_hit_title() {
+        // Older fixtures: no query.pages, no query.redirects.
+        let body = r#"{"query": {"search": [
+            {"ns": 0, "pageid": 456, "title": "Cargo (software)", "snippet": "manager"}
+        ]}}"#;
+        let response = EngineResponse::new(
+            200,
+            "https://en.wikipedia.org/w/api.php",
+            body.as_bytes().to_vec(),
+        );
+        let config = EngineConfig::new("wikipedia", "wikipedia", "wp", &["general"]);
+        let engine = Wikipedia::from_config(&config).unwrap();
+        let mut query = Query::parse("cargo", &EngineRegistry::default(), &[]);
+        query.locale = "en".to_string();
+        let items = engine.parse(&response, &query).unwrap();
+        let EngineItem::Result(result) = &items[0] else {
+            panic!("expected a result");
+        };
+        assert_eq!(result.title, "Cargo (software)");
+        assert_eq!(result.url, "https://en.wikipedia.org/wiki/Cargo_(software)");
     }
 }
