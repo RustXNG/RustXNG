@@ -24,13 +24,20 @@ pub fn query_terms(text: &str) -> Vec<String> {
         if word.is_empty() {
             continue;
         }
-        let is_short_tech = word.is_ascii()
-            && matches!(
-                word,
-                "go" | "js" | "ts" | "jr" | "ai" | "ml" | "db" | "ui" | "os"
-            );
-        if word.chars().count() >= 3 || is_short_tech {
-            terms.push(word.to_string());
+        // A title like "Rust" still matches the topic in "Rustとは".
+        let topic = word.find(|ch: char| !ch.is_ascii()).and_then(|i| {
+            let (prefix, suffix) = word.split_at(i);
+            matches!(suffix, "とは" | "入門" | "使い方" | "の使い方").then_some(prefix)
+        });
+        for term in std::iter::once(word).chain(topic) {
+            if term.chars().count() >= 3
+                || matches!(
+                    term,
+                    "go" | "js" | "ts" | "jr" | "ai" | "ml" | "db" | "ui" | "os"
+                )
+            {
+                terms.push(term.to_string());
+            }
         }
         // Keep CJK bigrams within each non-ASCII run so spaces, punctuation,
         // and Latin tokens never produce cross-boundary phantom bigrams.
@@ -83,6 +90,47 @@ fn is_pricing_query(lower: &str) -> bool {
         || lower
             .split(|c: char| !c.is_alphanumeric())
             .any(|word| PRICING_EN.contains(&word))
+}
+
+fn introductory_query(lower: &str) -> bool {
+    [
+        "how to",
+        "intro",
+        "introduction",
+        "basics",
+        "getting started",
+        "tutorial",
+        "とは",
+        "入門",
+        "使い方",
+    ]
+    .iter()
+    .any(|term| contains_concept(lower, term))
+}
+
+fn guide_page(text: &PreparedText) -> bool {
+    let url = &text.heading[..text.url_len];
+    let path = url
+        .split(['?', '#'])
+        .next()
+        .unwrap_or_default()
+        .split_once("://")
+        .and_then(|(_, rest)| rest.split_once('/'))
+        .map_or("", |(_, path)| path);
+    [path, text.title()].iter().any(|part| {
+        introductory_query(part)
+            || [
+                "guide",
+                "guides",
+                "tutorials",
+                "concept",
+                "concepts",
+                "getting-started",
+                "book",
+            ]
+            .iter()
+            .any(|term| contains_concept(part, term))
+    })
 }
 
 struct PreparedText {
@@ -234,14 +282,19 @@ fn is_unmatched_mdn_result(result: &SearchResult, text: &PreparedText, terms: &[
 #[derive(Default)]
 pub(super) struct RankingSignals<'a> {
     recent: bool,
+    introductory: bool,
     focus: Vec<&'a str>,
     hints: RankingHints,
 }
 
 impl<'a> RankingSignals<'a> {
-    pub(super) fn new(understanding: Option<&'a QueryUnderstanding>) -> Self {
+    pub(super) fn new(text: &str, understanding: Option<&'a QueryUnderstanding>) -> Self {
+        let introductory = introductory_query(&text.to_lowercase());
         let Some(query) = understanding else {
-            return Self::default();
+            return Self {
+                introductory,
+                ..Self::default()
+            };
         };
         let mut focus = query.important_terms(0.7);
         focus.extend(query.entities.iter().map(String::as_str));
@@ -249,6 +302,7 @@ impl<'a> RankingSignals<'a> {
         focus.dedup();
         Self {
             recent: query.freshness == Freshness::Recent,
+            introductory,
             focus,
             hints: query.ranking_hints(),
         }
@@ -383,7 +437,7 @@ fn spam_penalty(title: &str, snippet: &str, url: &str) -> f64 {
 pub struct ScoreBreakdown {
     /// Engine weights fused with the result's position in each engine.
     pub position: f64,
-    /// Query-term coverage of the URL, title and snippet.
+    /// Query-term coverage adjusted for introductory guides.
     pub relevance: f64,
     /// Agreement between independent engines.
     pub agreement: f64,
@@ -448,9 +502,15 @@ pub(super) fn score_candidate(
     let rel = text
         .as_ref()
         .map_or(0.0, |text| prepared_relevance(&result.url, text, terms));
+    // Scale existing coverage so a guide with no matches earns nothing.
+    let guide_factor = if signals.introductory && text.as_ref().is_some_and(guide_page) {
+        1.02
+    } else {
+        1.0
+    };
     let mut score = ScoreBreakdown {
         position: if position.is_finite() { position } else { 0.0 },
-        relevance: relevance * rel,
+        relevance: relevance * rel * guide_factor,
         agreement: 0.0,
         text_match: 0.0,
         freshness: 0.0,
@@ -1023,7 +1083,28 @@ pub(crate) fn authority(query: &str, url: &str) -> f64 {
             0.85
         };
     }
+    if host == "developer.mozilla.org" && non_web_topic(&lower) {
+        return 0.395;
+    }
     if is_mirror() { 0.0 } else { 0.4 }
+}
+
+fn non_web_topic(lower: &str) -> bool {
+    // Ambiguous queries such as "array map" can still target browser APIs.
+    let mut non_web = false;
+    for word in lower.split(|c: char| !c.is_ascii_alphanumeric()) {
+        match word {
+            "web" | "js" | "javascript" | "typescript" | "css" | "html" | "html5" | "dom"
+            | "http" | "https" | "svg" | "browser" | "mdn" | "mozilla" | "fetch" | "wasm"
+            | "webassembly" | "webgl" | "websocket" | "react" | "cors" => return false,
+            "rust" | "rustlang" | "python" | "python3" | "linux" | "kernel" | "docker"
+            | "kubernetes" | "postgresql" | "postgres" | "sqlite" | "numpy" | "git" | "tokio" => {
+                non_web = true
+            }
+            _ => {}
+        }
+    }
+    non_web && !lower.contains("ブラウザ") && !lower.contains("ウェブ")
 }
 
 /// Moves results beyond `max_per_host` per site behind the rest, dropping none.
@@ -1185,6 +1266,97 @@ mod tests {
     }
 
     #[test]
+    fn introductory_queries_lift_matching_guides_only() {
+        let score = |query: &str, path: &str, title: &str| {
+            let result = SearchResult::new(format!("https://docs.example/{path}"), title);
+            let options = RankingOptions {
+                relevance: 1.0,
+                ..Default::default()
+            };
+            let (raw, score, _) = score_candidate(
+                &result,
+                1.0,
+                &query_terms(query),
+                query,
+                &options,
+                &RankingSignals::new(query, None),
+                Utc::now(),
+            );
+            assert_eq!(score.total(), 1.0 + score.relevance);
+            (raw, score.relevance)
+        };
+        for query in [
+            "How to use Rust",
+            "Rust intro",
+            "Rust introduction",
+            "Rust basics",
+            "getting started with Rust",
+            "Rust tutorial",
+            "Rustとは",
+            "Rust 入門",
+            "Rustの使い方",
+        ] {
+            let (raw, reference) = score(query, "api", "Rust");
+            assert_eq!(reference, raw);
+            for path in [
+                "guide",
+                "tutorial",
+                "concepts",
+                "intro",
+                "getting-started",
+                "book",
+            ] {
+                let (raw, guide) = score(query, path, "Rust");
+                assert!(guide > reference, "{query} / {path}");
+                assert_eq!(guide, raw * 1.02);
+            }
+        }
+        for title in ["Rust Guide", "Rustとは", "Rust 入門", "Rustの使い方"] {
+            let (raw, guide) = score("Rust basics", "index", title);
+            assert!(guide > raw);
+        }
+        for (query, path) in [
+            ("Rust API", "guide"),
+            ("Rust introspection", "book"),
+            ("Rust basics", "guidebook"),
+            ("Rust basics", "api?q=guide"),
+        ] {
+            let (raw, value) = score(query, path, "Rust");
+            assert_eq!(value, raw);
+        }
+        assert_eq!(score("Rust basics", "guide", "Unrelated"), (0.0, 0.0));
+    }
+
+    #[test]
+    fn mdn_adjustment_is_small_and_requires_a_non_web_topic() {
+        let mdn = "https://developer.mozilla.org/en-US/docs/Web/API";
+        let other = "https://developer.mozilla.org.example.org/api";
+        for query in ["Rust ownership", "Python 入門", "Linux kernel"] {
+            let difference = authority(query, other) - authority(query, mdn);
+            assert!(difference > 0.0 && difference < 0.01, "{query}");
+        }
+        for query in [
+            "array map",
+            "Rust Web",
+            "Rust JS",
+            "Python JavaScript",
+            "Rust CSS",
+            "Linux HTML",
+            "Python DOM",
+            "Rust HTTP/2",
+            "Rust SVG",
+            "Linux browser",
+            "Rust fetch API",
+            "Rust WebAssembly",
+            "Python ブラウザ",
+            "Rust MDN",
+        ] {
+            assert!(authority(query, mdn) >= authority(query, other), "{query}");
+        }
+        assert_eq!(authority("MDN fetch API", mdn), 1.0);
+    }
+
+    #[test]
     fn freshness_rewards_only_matching_text() {
         let now = "2026-05-01T00:00:00Z".parse().unwrap();
         let options = RankingOptions {
@@ -1218,7 +1390,7 @@ mod tests {
         };
         let text = r#"latest "rust release""#;
         let understanding = QueryUnderstanding::analyze(text);
-        let signals = RankingSignals::new(Some(&understanding));
+        let signals = RankingSignals::new(text, Some(&understanding));
         let score = |title: &str, signals: &RankingSignals| {
             let mut hit = SearchResult::new("https://a.test", title);
             hit.published_date = Some("2026-05-01".into());
@@ -1727,7 +1899,7 @@ mod tests {
     #[test]
     fn alias_credit_is_capped_per_concept_and_obeys_snippet_limit() {
         let query = QueryUnderstanding::analyze("ai");
-        let signals = RankingSignals::new(Some(&query));
+        let signals = RankingSignals::new("ai", Some(&query));
         let score = |title: &str, body: &str| {
             let title_lower = title.to_lowercase();
             let snippet_lower: String = body.chars().take(600).collect::<String>().to_lowercase();

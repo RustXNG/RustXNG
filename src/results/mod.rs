@@ -287,7 +287,7 @@ pub struct RankingOptions {
 /// baseline.
 #[derive(Debug, Clone, Copy)]
 pub struct DedupPolicy {
-    /// Strip AMP / mobile / print markers from a URL before comparing it.
+    /// Fold copy markers and known documentation aliases into one key.
     pub url_variants: bool,
     /// Merge same-host results whose title and body are nearly identical.
     pub near_duplicates: bool,
@@ -472,6 +472,10 @@ impl ResultContainer {
                 result.img_src = result.img_src.filter(|url| is_web_url(url));
                 result.thumbnail = result.thumbnail.filter(|url| is_web_url(url));
                 *position = position.saturating_add(1);
+                // Cross-host aliases must not give an excluded source a vote.
+                if !domain_allowed(&result.url, &self.include_domains, &self.exclude_domains) {
+                    return;
+                }
                 result.positions = vec![*position];
                 result.engine = engine_name.to_string();
                 result.engines = vec![engine_name.to_string()];
@@ -541,9 +545,7 @@ impl ResultContainer {
         self.dedup = policy;
     }
 
-    /// Set the domain filter applied when the container closes. Filtering
-    /// there precedes duplicate consolidation, so an excluded copy can
-    /// never absorb and erase an eligible one.
+    /// Sets domain filters before collecting results and merging aliases.
     pub fn set_domain_filter(&mut self, include: &[String], exclude: &[String]) {
         self.include_domains = include.to_vec();
         self.exclude_domains = exclude.to_vec();
@@ -618,7 +620,7 @@ impl ResultContainer {
         self.infoboxes
             .sort_by_key(|infobox| infobox.img_src.is_none());
 
-        let signals = rank::RankingSignals::new(understanding);
+        let signals = rank::RankingSignals::new(query_text, understanding);
         let now = chrono::Utc::now();
         let mut source_ranks = self.source_ranks.iter();
         self.main.retain_mut(|result| {
@@ -816,19 +818,32 @@ fn is_web_url(value: &str) -> bool {
     }
 }
 
+fn display_preference(url: &str) -> (bool, bool, u8) {
+    let path = url
+        .split(['?', '#'])
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches('/');
+    let format = match path.rsplit_once('.') {
+        Some((_, "xml" | "txt")) => 0,
+        Some((_, "html")) => 1,
+        _ => 2,
+    };
+    let kernel_docs = host_of(url).as_deref() == Some("docs.kernel.org");
+    (url.starts_with("https://"), kernel_docs, format)
+}
+
 /// Merge `other` into `origin`, keeping the richer field of each pair.
 fn merge_result(origin: &mut SearchResult, other: &SearchResult) {
-    // Only upgrade to an HTTPS spelling that an engine actually returned.
-    // MCP authorization still uses the exact final URL; no caller-provided
-    // scheme substitution is accepted.
-    if origin.url.starts_with("http://") && other.url.starts_with("https://") {
-        origin.url = other.url.clone();
-    }
     if !origin.engines.contains(&other.engine) {
         origin.engines.push(other.engine.clone());
     }
     if (origin.title.is_empty() || origin.title == origin.url) && !other.title.is_empty() {
         origin.title = other.title.clone();
+    }
+    // MCP authorization requires an exact URL returned by an engine.
+    if origin.url != other.url && display_preference(&other.url) > display_preference(&origin.url) {
+        origin.url.clone_from(&other.url);
     }
     if origin.content.chars().count() < other.content.chars().count() {
         origin.content = other.content.clone();
@@ -1301,6 +1316,17 @@ pub(crate) fn normalize_domain(domain: &str) -> String {
         .to_lowercase()
 }
 
+fn domain_allowed(url: &str, include: &[String], exclude: &[String]) -> bool {
+    if include.is_empty() && exclude.is_empty() {
+        return true;
+    }
+    let Some(host) = host_of(url) else {
+        return include.is_empty();
+    };
+    let matches = |domain: &String| domain_matches(&host, domain);
+    (include.is_empty() || include.iter().any(matches)) && !exclude.iter().any(matches)
+}
+
 /// Apply the optional agent-facing result filters.
 pub fn filter_results(
     results: &mut Vec<SearchResult>,
@@ -1308,23 +1334,8 @@ pub fn filter_results(
     exclude_domains: &[String],
     max_results: Option<usize>,
 ) {
-    if !include_domains.is_empty() {
-        results.retain(|result| {
-            host_of(&result.url).is_some_and(|host| {
-                include_domains
-                    .iter()
-                    .any(|domain| domain_matches(&host, domain))
-            })
-        });
-    }
-    if !exclude_domains.is_empty() {
-        results.retain(|result| {
-            host_of(&result.url).is_none_or(|host| {
-                !exclude_domains
-                    .iter()
-                    .any(|domain| domain_matches(&host, domain))
-            })
-        });
+    if !include_domains.is_empty() || !exclude_domains.is_empty() {
+        results.retain(|result| domain_allowed(&result.url, include_domains, exclude_domains));
     }
     if let Some(limit) = max_results {
         results.truncate(limit.max(1));
@@ -1364,10 +1375,14 @@ fn dedup_key_with(url: &str, strip_variants: bool) -> String {
     };
     parsed.set_fragment(None);
     let _ = parsed.set_scheme("https");
-    let host = parsed.host_str().unwrap_or_default().to_lowercase();
+    let mut host = parsed.host_str().unwrap_or_default().to_lowercase();
     let wiki_title = host.ends_with(".wikipedia.org") && parsed.path().starts_with("/wiki/");
     if strip_variants {
         strip_copy_markers(&mut parsed, !wiki_title);
+    }
+    let mut path = normalize_percent_hex(parsed.path().trim_end_matches('/'));
+    if strip_variants {
+        normalize_document_key(&mut host, &mut path);
     }
     // `port()` keeps an explicit port unless it is the default for the current
     // scheme, and `set_scheme` does not renormalise, so compare explicitly.
@@ -1375,7 +1390,6 @@ fn dedup_key_with(url: &str, strip_variants: bool) -> String {
         Some(port) => format!("{host}:{port}"),
         None => host,
     };
-    let path = normalize_percent_hex(parsed.path().trim_end_matches('/'));
     let mut serializer = url::form_urlencoded::Serializer::new(String::new());
     for (key, value) in parsed.query_pairs() {
         if is_tracking_param(&key) {
@@ -1399,6 +1413,47 @@ fn dedup_key_with(url: &str, strip_variants: bool) -> String {
             format!("?{query}")
         }
     )
+}
+
+fn normalize_document_key(host: &mut String, path: &mut String) {
+    match host.as_str() {
+        "rfc-editor.org" | "www.rfc-editor.org" => {
+            let stem = match path.rsplit_once('.') {
+                Some((stem, "html" | "txt" | "xml")) => stem,
+                _ => path.as_str(),
+            };
+            if let Some(number) = stem.strip_prefix("/rfc/rfc")
+                && !number.is_empty()
+                && number.bytes().all(|b| b.is_ascii_digit())
+            {
+                path.truncate(stem.len());
+                *host = "rfc-editor.org".into();
+            }
+        }
+        "kernel.org" | "www.kernel.org" => {
+            const PREFIX: &str = "/doc/html/latest";
+            if path
+                .strip_prefix(PREFIX)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+            {
+                path.replace_range(..PREFIX.len(), "");
+                *host = "docs.kernel.org".into();
+            }
+        }
+        "docs.kernel.org" => {}
+        _ if host.starts_with("docs.")
+            || host.starts_with("doc.")
+            || host.ends_with(".readthedocs.io")
+            || host.ends_with(".readthedocs.org")
+            || matches!(host.as_str(), "sphinx-doc.org" | "www.sphinx-doc.org") =>
+        {
+            // Numeric releases and language directories identify separate manuals.
+            if path == "/en/latest" || path.starts_with("/en/latest/") {
+                path.replace_range(.."/en/latest".len(), "/en/stable");
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Uppercase `%xx` hex escapes so cross-provider Japanese URLs share one dedup key.
@@ -1581,6 +1636,134 @@ mod tests {
         container.extend("b", 1.0, vec![result("http://example.com/x#anchor", "one")]);
         assert_eq!(container.main_results().len(), 1);
         assert_eq!(container.main_results()[0].engines.len(), 2);
+    }
+
+    #[test]
+    fn document_variants_share_votes_and_keep_a_returned_url_in_either_order() {
+        for (alias, preferred) in [
+            (
+                "https://www.rfc-editor.org/rfc/rfc9110.txt",
+                "https://rfc-editor.org/rfc/rfc9110.html",
+            ),
+            (
+                "https://rfc-editor.org/rfc/rfc9110.xml#section-2",
+                "https://www.rfc-editor.org/rfc/rfc9110",
+            ),
+            (
+                "https://rfc-editor.org/rfc/rfc9110.html",
+                "https://rfc-editor.org/rfc/rfc9110",
+            ),
+            (
+                "https://www.kernel.org/doc/html/latest/admin-guide/index.html",
+                "https://docs.kernel.org/admin-guide/index.html",
+            ),
+            (
+                "https://kernel.org/doc/html/latest/",
+                "https://docs.kernel.org/",
+            ),
+        ] {
+            assert_eq!(dedup_key(alias), dedup_key(preferred));
+            assert_ne!(
+                dedup_key_with(alias, false),
+                dedup_key_with(preferred, false)
+            );
+            for [first, second] in [[alias, preferred], [preferred, alias]] {
+                let mut container = ResultContainer::new();
+                container.extend(
+                    "a",
+                    1.0,
+                    vec![result(first, "First"), result(second, "Copy")],
+                );
+                container.extend("b", 1.0, vec![result(second, "Second")]);
+                container.close(|_| 1.0, &[], 0.0, "", 0.0);
+                let [hit] = container.ordered() else {
+                    panic!("unmerged: {first}, {second}")
+                };
+                assert_eq!(hit.url, preferred);
+                assert_eq!(hit.engines, ["a", "b"]);
+                assert_eq!(hit.positions, [1, 1]);
+                assert_eq!(hit.score, 4.0);
+            }
+        }
+    }
+
+    #[test]
+    fn english_manual_aliases_merge_only_for_the_same_page() {
+        for host in [
+            "docs.python.org",
+            "project.readthedocs.io",
+            "docs.example.org",
+        ] {
+            let mut container = ResultContainer::new();
+            for (engine, path) in [
+                ("a", "en/latest/library.html"),
+                ("b", "en/stable/library.html"),
+                ("c", "en/latest/tutorial.html"),
+                ("d", "ja/stable/library.html"),
+                ("e", "3.11/library.html"),
+                ("f", "3.12/library.html"),
+            ] {
+                container.extend(
+                    engine,
+                    1.0,
+                    vec![result(&format!("https://{host}/{path}"), "Manual")],
+                );
+            }
+            container.close(|_| 1.0, &[], 0.0, "", 0.0);
+            assert_eq!(container.ordered().len(), 5);
+            assert_eq!(container.ordered()[0].engines, ["a", "b"]);
+        }
+    }
+
+    #[test]
+    fn document_keys_preserve_unrelated_paths_editions_and_queries() {
+        for (left, right) in [
+            (
+                "rfc-editor.org/rfc/rfc9110.txt",
+                "rfc-editor.org/rfc/rfc9111.xml",
+            ),
+            (
+                "rfc-editor.org/rfc/rfc9110.pdf",
+                "rfc-editor.org/rfc/rfc9110",
+            ),
+            (
+                "rfc-editor.org/rfc/rfcindex.xml",
+                "rfc-editor.org/rfc/rfcindex",
+            ),
+            ("example.org/rfc/rfc9110.txt", "example.org/rfc/rfc9110"),
+            ("docs.kernel.org/a", "kernel.org/doc/html/6.1/a"),
+            ("docs.kernel.org/a", "kernel.org/doc/html/latest/b"),
+            (
+                "docs.kernel.org/a",
+                "kernel.org/doc/html/latest/a?edition=2",
+            ),
+            ("docs.kernel.org/a", "kernel.org/doc/html/latest-dev/a"),
+            ("docs.kernel.org/a", "kernel.org:8443/doc/html/latest/a"),
+            ("docs.python.org/en/latest/a", "docs.python.org/en/stable/b"),
+            ("example.org/en/latest/news", "example.org/en/stable/news"),
+        ] {
+            assert_ne!(
+                dedup_key(&format!("https://{left}")),
+                dedup_key(&format!("https://{right}")),
+                "{left} / {right}"
+            );
+        }
+    }
+
+    #[test]
+    fn excluded_kernel_alias_does_not_absorb_an_eligible_vote() {
+        let mut container = ResultContainer::new();
+        container.set_domain_filter(&[], &["docs.kernel.org".into()]);
+        let allowed = "https://kernel.org/doc/html/latest/admin-guide/";
+        container.extend("a", 1.0, vec![result(allowed, "Guide")]);
+        container.extend(
+            "b",
+            1.0,
+            vec![result("https://docs.kernel.org/admin-guide/", "Guide")],
+        );
+        container.close(|_| 1.0, &[], 0.0, "", 0.0);
+        assert_eq!(container.ordered()[0].url, allowed);
+        assert_eq!(container.ordered()[0].engines, ["a"]);
     }
 
     #[test]
