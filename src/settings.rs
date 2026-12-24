@@ -3091,7 +3091,7 @@ engines:
             assert!(!enabled(&standard, name), "{name} enabled in Standard");
             assert!(!enabled(&full, name), "{name} enabled in Full");
         }
-        assert!(enabled(&standard, "openalex"));
+        assert!(!enabled(&standard, "openalex"));
         assert!(standard.enabled_engines().all(|e| enabled(&full, &e.name)));
         assert!(enabled(&full, "exaapi"));
         assert!(enabled(&full, "wikipedia"));

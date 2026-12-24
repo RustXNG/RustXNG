@@ -194,9 +194,10 @@ hotkeys = "default"
 
 [outgoing]
 # Send the honest `rustxng/<version> (+repo; contact)` User-Agent on every
-# upstream request. Setting this to false only drops the repo URL and contact
-# from the UA (still `rustxng/<version>`, never a browser look-alike); it must
-# not be used to evade provider blocks or access restrictions.
+# upstream request. Setting this to false omits the repo URL and contact on
+# general hosts (still `rustxng/<version>`, never a browser look-alike), while
+# documented API hosts keep the identified User-Agent with contact info to
+# honor their published policies. It must not be used to evade provider blocks.
 identified_ua = true
 # Operator contact (mail address or URL) appended to the identified User-Agent
 # so public API providers that ask for one can reach the operator.
@@ -1173,7 +1174,10 @@ paging = true
 [[engines]]
 name = "openalex"
 engine = "openalex"
-disabled = false
+# Disabled by default: the adapter sends only `mailto` and OpenAlex's shared
+# keyless budget is ~100 searches/day. Enable only after configuring an API key
+# or verifying quota for your deployment.
+disabled = true
 shortcut = "oa"
 categories = ["science", "scientific publications"]
 paging = true

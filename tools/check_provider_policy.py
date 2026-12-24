@@ -26,14 +26,46 @@ def identity(engine: dict) -> dict:
     }
 
 
+def normalize_domain(key: str) -> str:
+    return key.strip().lstrip(".").lower()
+
+
 def spacing_for(outgoing: dict, host: str) -> int:
     matches = [
         (domain, millis)
         for key, millis in outgoing.get("host_spacing_overrides", {}).items()
-        if (domain := key.strip().lstrip(".").lower())
+        if (domain := normalize_domain(key))
         and (host == domain or host.endswith("." + domain))
     ]
     return max(matches, key=lambda item: len(item[0]))[1] if matches else outgoing.get("host_spacing_ms", 0)
+
+
+def duplicate_spacing_domains(outgoing: dict) -> list[str]:
+    seen: dict[str, str] = {}
+    duplicates: list[str] = []
+    for key in outgoing.get("host_spacing_overrides", {}):
+        domain = normalize_domain(key)
+        if not domain:
+            continue
+        if domain in seen:
+            duplicates.append(domain)
+        else:
+            seen[domain] = key
+    return sorted(set(duplicates))
+
+
+def has_startup_key_gate(source: Path) -> bool:
+    if not source.exists():
+        return False
+    text = source.read_text(encoding="utf-8")
+    _, sep, after = text.partition("fn from_config")
+    if not sep:
+        return False
+    # Inspect the from_config block (before the next `impl ` or `fn ` at column 0..4).
+    body = after.split("\nimpl ", 1)[0]
+    has_key = "api_key" in body or "_API_KEY" in body
+    fails_closed = "Err(" in body or "?" in body
+    return has_key and fails_closed
 
 
 def profile_settings(settings: dict, overlay: dict) -> dict:
@@ -44,7 +76,9 @@ def profile_settings(settings: dict, overlay: dict) -> dict:
         for entry in engines:
             name = entry["name"]
             if name not in merged:
-                merged[name] = entry.copy()
+                copy = entry.copy()
+                copy["_overlay_only"] = True
+                merged[name] = copy
                 continue
             # Rust keeps the original adapter and never clears the inactive flag.
             base = merged[name]
@@ -52,6 +86,8 @@ def profile_settings(settings: dict, overlay: dict) -> dict:
             inactive = base.get("inactive", False) or entry.get("inactive", False)
             base.update(entry, engine=module, inactive=inactive)
         engines = list(merged.values())
+    else:
+        engines = [{**entry, "_overlay_only": True} for entry in engines]
     reviewed = {**settings, "engines": engines}
     for section in ("search", "outgoing"):
         reviewed[section] = {**settings.get(section, {}), **overlay.get(section, {})}
@@ -64,6 +100,8 @@ def profile_settings(settings: dict, overlay: dict) -> dict:
 
 def validate(settings: dict, policy: dict, pending: dict, profile: str = "standard") -> list[str]:
     errors = []
+    for domain in duplicate_spacing_domains(settings.get("outgoing", {})):
+        errors.append(f"host_spacing_overrides: duplicate normalized domain {domain}")
     allowlist = {name.strip().lower() for name in settings.get("search", {}).get("engine_allowlist", [])}
     for engine in settings["engines"]:
         if engine.get("inactive", False):
@@ -74,6 +112,9 @@ def validate(settings: dict, policy: dict, pending: dict, profile: str = "standa
         elif engine.get("disabled", False):
             continue
         name = engine["name"]
+        if engine.get("_overlay_only") and not engine.get("engine"):
+            errors.append(f"{name}: overlay-only engine requires an explicit engine type")
+            continue
         module = engine.get("engine", name)
         review = review_for(engine, policy)
         allowed = review.get("standard_allowed")
@@ -88,6 +129,8 @@ def validate(settings: dict, policy: dict, pending: dict, profile: str = "standa
             source = adapter_source(ROOT, module)
             if not source.exists() or hashlib.sha256(source.read_bytes()).hexdigest() != review.get("source_sha256"):
                 errors.append(f"{name}: adapter changed; verify endpoint/use conditions and update its review")
+            if key_review and not standard_review and not has_startup_key_gate(source):
+                errors.append(f"{name}: reviewed_allowed_with_operator_key requires a startup key gate in from_config")
             if module in GENERIC_MODULES and name not in policy.get("engines", {}):
                 errors.append(f"{name}: generic module {module} needs an exact named endpoint review")
             if (name in policy.get("engines", {}) and review.get("module") != module) or review.get("module", module) != module:

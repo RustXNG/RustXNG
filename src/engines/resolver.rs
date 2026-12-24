@@ -10,7 +10,21 @@
 use std::collections::HashSet;
 use std::sync::{Arc, LazyLock};
 
+use percent_encoding::{AsciiSet, CONTROLS, utf8_percent_encode};
 use regex::Regex;
+
+/// Characters that would act as URL delimiters or invalid path bytes in a DOI.
+const DOI_PATH_ENCODE: &AsciiSet = &CONTROLS
+    .add(b' ')
+    .add(b'"')
+    .add(b'#')
+    .add(b'%')
+    .add(b'<')
+    .add(b'>')
+    .add(b'?')
+    .add(b'`')
+    .add(b'{')
+    .add(b'}');
 
 use crate::engine::{
     Engine, EngineDefaults, EngineError, EngineItem, EngineMeta, EngineRequest, EngineResponse,
@@ -146,7 +160,7 @@ fn valid_go_path(path: &str) -> bool {
         && host
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
-        && segments.all(|segment| !segment.is_empty())
+        && segments.all(|segment| !segment.is_empty() && segment != "." && segment != "..")
 }
 
 type Hit = (usize, String, String, String);
@@ -175,7 +189,12 @@ pub fn resolve_identifiers(query: &str) -> Vec<SearchResult> {
         if glued_before(query, m.start()) || glued_after(query, m.end(), &['-', '_']) {
             continue;
         }
-        let n: u32 = cap[1].parse().unwrap_or(0);
+        if !cap[1].bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        let Ok(n) = cap[1].parse::<u32>() else {
+            continue;
+        };
         push(
             &mut hits,
             &mut seen,
@@ -191,7 +210,12 @@ pub fn resolve_identifiers(query: &str) -> Vec<SearchResult> {
         if glued_before(query, m.start()) || glued_after(query, m.end(), &['-', '_']) {
             continue;
         }
-        let n: u32 = cap[1].parse().unwrap_or(0);
+        if !cap[1].bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        let Ok(n) = cap[1].parse::<u32>() else {
+            continue;
+        };
         push(
             &mut hits,
             &mut seen,
@@ -216,6 +240,13 @@ pub fn resolve_identifiers(query: &str) -> Vec<SearchResult> {
             continue;
         }
         let id = &cap[1];
+        // Modern arXiv IDs encode YYMM.NNNN[N][vM], so month must be 01..=12.
+        let Ok(month) = id[2..4].parse::<u8>() else {
+            continue;
+        };
+        if !(1..=12).contains(&month) {
+            continue;
+        }
         push(
             &mut hits,
             &mut seen,
@@ -237,17 +268,25 @@ pub fn resolve_identifiers(query: &str) -> Vec<SearchResult> {
             .get(..4)
             .filter(|prefix| prefix.eq_ignore_ascii_case("doi:"))
             .map_or(raw, |_| raw[4..].trim_start());
-        // Sentence punctuation after the suffix is not part of the DOI.
-        let doi = body.trim_end_matches(|c: char| ".,;:!?)]}\"'`".contains(c));
+        // Strip outer sentence punctuation while keeping balanced `)` inside valid DOIs.
+        let mut doi = body.trim_end_matches(|c: char| ".,;:!?]}\"'`".contains(c));
+        while doi.ends_with(')')
+            && doi.bytes().filter(|&b| b == b')').count()
+                > doi.bytes().filter(|&b| b == b'(').count()
+        {
+            doi = &doi[..doi.len() - 1];
+            doi = doi.trim_end_matches(|c: char| ".,;:!?]}\"'`".contains(c));
+        }
         let Some(slash) = doi.find('/') else { continue };
         if doi[slash + 1..].is_empty() {
             continue;
         }
+        let encoded = utf8_percent_encode(doi, DOI_PATH_ENCODE).to_string();
         push(
             &mut hits,
             &mut seen,
             m.start(),
-            format!("https://doi.org/{doi}"),
+            format!("https://doi.org/{encoded}"),
             format!("DOI {doi}"),
             format!("The publication registered as {doi}, resolved via doi.org."),
         );
@@ -485,8 +524,24 @@ mod tests {
         assert!(urls("2301.123").is_empty());
         assert!(urls("what crate should i use").is_empty());
         assert!(urls("pkg.go.dev foo/bar").is_empty());
+        assert!(urls("pkg.go.dev example.com/../secret").is_empty());
+        assert!(urls("pkg.go.dev example.com/./pkg").is_empty());
+        assert!(urls("rfc ٩١١٠").is_empty());
+        assert!(urls("pep ٨").is_empty());
+        assert!(urls("arxiv:2300.12345").is_empty());
+        assert!(urls("arxiv:2313.12345").is_empty());
         assert!(urls("富士山の高さはどれくらいですか").is_empty());
         assert!(urls("").is_empty());
+    }
+
+    #[test]
+    fn doi_preserves_balanced_parens_and_encodes_delimiters() {
+        assert_eq!(
+            urls("10.1000/abc(def)"),
+            ["https://doi.org/10.1000/abc(def)"]
+        );
+        assert_eq!(urls("(10.1000/xyz)"), ["https://doi.org/10.1000/xyz"]);
+        assert_eq!(urls("10.1000/a#b?c"), ["https://doi.org/10.1000/a%23b%3Fc"]);
     }
 
     #[test]

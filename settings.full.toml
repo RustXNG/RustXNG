@@ -1,8 +1,9 @@
 # Full adds reviewed APIs to Standard. Each additional API is skipped at
 # startup unless the operator supplies a key. Provider terms and charges apply.
+# Use `--profile full` so the Full startup notice is printed; use `--config`
+# only for your own operator override file.
 #
 #   rustxng --profile full
-#   rustxng --config settings.full.toml
 
 [general]
 instance_name = "RustXNG (full)"

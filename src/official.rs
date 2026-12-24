@@ -218,12 +218,12 @@ const SITE_NOISE: &[&str] = &[
     "official",
 ];
 
-/// Strip a trailing noise suffix from one word ("気象庁公式" -> "気象庁").
+/// Strip a trailing Japanese noise suffix from one word ("気象庁公式" -> "気象庁").
+/// English "official" requires a word boundary so "unofficial" stays intact.
 fn strip_site_noise(word: &str) -> &str {
-    let lower = word.to_lowercase();
-    for noise in SITE_NOISE {
+    for noise in ["公式サイト", "公式", "ホームページ"] {
         // Only a suffix, never the whole word: "公式" alone stays to be dropped.
-        if lower.len() > noise.len() && lower.ends_with(noise) {
+        if word.len() > noise.len() && word.ends_with(noise) {
             return &word[..word.len() - noise.len()];
         }
     }
@@ -756,7 +756,7 @@ mod tests {
         assert_eq!(official_search_term("気象庁 ホームページ"), "気象庁");
         assert_eq!(official_search_term("npm official site"), "npm");
         assert_eq!(official_search_term("Rust Official"), "Rust");
-        assert_eq!(official_search_term("npmofficial"), "npm");
+        assert_eq!(official_search_term("npmofficial"), "npmofficial");
         // "site" alone is a subject word, not noise.
         assert_eq!(official_search_term("rust site"), "rust site");
         assert_eq!(official_search_term("公式"), "");
@@ -815,5 +815,10 @@ mod tests {
         );
         assert_eq!(kinds_for("Transformer論文"), vec![Kind::Paper, Kind::Site]);
         assert_eq!(kinds_for("rust official site"), vec![Kind::Site]);
+        assert_eq!(
+            official_search_term("unofficial rust guide"),
+            "unofficial rust guide"
+        );
+        assert_eq!(official_search_term("気象庁公式サイト"), "気象庁");
     }
 }

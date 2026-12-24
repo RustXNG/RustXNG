@@ -3,7 +3,6 @@
 //! The MediaWiki search API is used (upstream additionally fetches the REST
 //! summary for the infobox; that part is documented as not ported).
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::engine::util::*;
@@ -189,28 +188,6 @@ pub fn without_site_name(text: &str) -> String {
     kept.join(" ")
 }
 
-/// Canonical titles the API reported for redirects and normalizations
-/// (`query.redirects` / `query.normalized`): the redirect's target is what
-/// other engines link to, so the redirect's own title must not survive.
-fn redirect_targets(json: &serde_json::Value) -> HashMap<String, String> {
-    let mut map = HashMap::new();
-    for path in ["query.redirects", "query.normalized"] {
-        let Some(entries) = json_path(json, path).and_then(|value| value.as_array()) else {
-            continue;
-        };
-        for entry in entries {
-            let from = json_str(entry, "from");
-            let to = json_str(entry, "to");
-            if !from.is_empty() && !to.is_empty() && from != to {
-                map.insert(from.clone(), to.clone());
-                // MediaWiki titles ignore the first letter's case.
-                map.entry(from.to_lowercase()).or_insert(to);
-            }
-        }
-    }
-    map
-}
-
 impl Engine for Wikipedia {
     fn meta(&self) -> &EngineMeta {
         &self.meta
@@ -235,7 +212,6 @@ impl Engine for Wikipedia {
             ("srsearch", self.search_text(query)),
             ("srlimit", "10".to_string()),
             ("sroffset", ((pageno - 1) * 10).to_string()),
-            ("redirects", "1".to_string()),
             ("format", "json".to_string()),
         ];
         Ok(EngineRequest::get(format!(
@@ -257,19 +233,12 @@ impl Engine for Wikipedia {
             None => return Ok(Vec::new()),
         };
         let host = self.host(query);
-        let redirects = redirect_targets(&json);
         let mut results = Vec::new();
         for item in items {
-            let found = json_str(item, "title");
-            if found.is_empty() {
+            let title = json_str(item, "title");
+            if title.is_empty() {
                 continue;
             }
-            // A redirect's target title is the canonical article.
-            let title = redirects
-                .get(&found)
-                .or_else(|| redirects.get(&found.to_lowercase()))
-                .cloned()
-                .unwrap_or(found);
             // The readable article URL: it is what other engines return, so
             // duplicates merge, and what a reader expects to see.
             // The canonical form other engines link to (`Rust_(programming_language)`),
@@ -344,61 +313,6 @@ mod tests {
         assert!(request_url("mount fuji", "").starts_with("https://en.wikipedia.org/"));
         // A chosen language still wins.
         assert!(request_url("富士山", "en-US").starts_with("https://en.wikipedia.org/"));
-    }
-
-    #[test]
-    fn the_request_asks_mediawiki_to_resolve_redirects() {
-        assert!(request_url("mount fuji", "en-US").contains("redirects=1"));
-    }
-
-    #[test]
-    fn redirect_targets_become_the_canonical_title_and_url() {
-        let config = EngineConfig::new("wikipedia", "wikipedia", "wp", &["general"]);
-        let engine = Wikipedia::from_config(&config).unwrap();
-        let query = Query::parse("rust", &EngineRegistry::default(), &[]);
-        let body = serde_json::json!({
-            "query": {
-                "redirects": [{"from": "Rust", "to": "Rust (programming language)"}],
-                "normalized": [{"from": "rust lang", "to": "Rust (programming language)"}],
-                "search": [
-                    {"title": "Rust", "snippet": "Rust may refer to <b>Rust</b> ..."},
-                    {"title": "Rust (programming language)", "snippet": "Rust is a language"}
-                ]
-            }
-        });
-        let response = EngineResponse::new(
-            200,
-            "https://en.wikipedia.org/w/api.php",
-            body.to_string().into_bytes(),
-        );
-        let items = engine.parse(&response, &query).unwrap();
-        let urls: Vec<String> = items
-            .iter()
-            .map(|item| match item {
-                EngineItem::Result(result) => result.url.clone(),
-                _ => String::new(),
-            })
-            .collect();
-        // Both hits canonicalize to the redirect target's title.
-        assert_eq!(
-            urls,
-            [
-                "https://en.wikipedia.org/wiki/Rust_(programming_language)",
-                "https://en.wikipedia.org/wiki/Rust_(programming_language)"
-            ]
-        );
-    }
-
-    #[test]
-    fn without_redirect_metadata_titles_stay_as_returned() {
-        let json = serde_json::json!({"query": {"search": [{"title": "Npm", "snippet": "..."}]}});
-        let map = redirect_targets(&json);
-        assert!(map.is_empty());
-        let mut with_map = redirect_targets(&serde_json::json!({"query": {
-            "normalized": [{"from": "NPMjs", "to": "Npm"}]
-        }}));
-        assert_eq!(with_map.remove("NPMjs"), Some("Npm".to_string()));
-        assert_eq!(with_map.remove("npmjs"), Some("Npm".to_string()));
     }
 
     #[test]

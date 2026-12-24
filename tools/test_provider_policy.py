@@ -118,6 +118,25 @@ class ProviderPolicyTests(unittest.TestCase):
                 overrides["nominatim.openstreetmap.org"] = millis
             self.assertIn("nominatim.openstreetmap.org requires", " ".join(validate(settings, self.policy, self.pending)))
 
+    def test_duplicate_normalized_spacing_domain_is_rejected(self) -> None:
+        settings = copy.deepcopy(self.settings)
+        settings["outgoing"]["host_spacing_overrides"]["nominatim.openstreetmap.org "] = 0
+        self.assertIn("duplicate normalized domain", " ".join(validate(settings, self.policy, self.pending)))
+
+    def test_overlay_only_entry_requires_explicit_engine(self) -> None:
+        settings = profile_settings(self.settings, {"use_default_settings": False, "engines": [{"name": "wikipedia"}]})
+        self.assertIn("requires an explicit engine type", " ".join(validate(settings, self.policy, self.pending, "full")))
+
+    def test_operator_key_review_rejects_keyless_adapter(self) -> None:
+        settings = profile_settings(self.settings, {"engines": [{"name": "wikipedia", "disabled": False}]})
+        policy = copy.deepcopy(self.policy)
+        policy["providers"]["wikipedia"].update(
+            standard_allowed=False,
+            full_allowed=True,
+            status="reviewed_allowed_with_operator_key",
+        )
+        self.assertIn("startup key gate", " ".join(validate(settings, policy, self.pending, "full")))
+
     def test_longest_domain_override_wins(self) -> None:
         outgoing = {"host_spacing_ms": 0, "host_spacing_overrides": {"openstreetmap.org": 1100, "nominatim.openstreetmap.org": 0}}
         self.assertEqual(spacing_for(outgoing, "nominatim.openstreetmap.org"), 0)

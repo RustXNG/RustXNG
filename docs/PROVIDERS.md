@@ -57,12 +57,12 @@ iQiyiは[利用規約](https://www.iqiyi.com/kszt/iQIYI_Partner_Services_Terms_o
 この3件について、有効化を前提とした個別許諾の確認は行いません。
 
 CIの`python tools/check_provider_policy.py`はStandard・Clean・Fullを検査します。Cleanは検索時に外部プロバイダーを呼ばないローカル索引専用構成です。Fullは`full_allowed`または`standard_allowed`の確認記録を持つ任意のBYOK/API検索元のみを追加でき、未確認・制限対象のHTML検索元は含みません。
-**有効41件（外部39件・ローカル検索元2件）すべてに、対象の取得先と用途を限定した確認記録があります。** 未確認・制限対象は既定無効です。
+**有効40件（外部38件・ローカル検索元2件）すべてに、対象の取得先と用途を限定した確認記録があります。** 未確認・制限対象は既定無効です。
 一般的なMediaWiki/JSONアダプターの確認を別サイトに流用できません。設定の取得先、最低間隔、
 アダプターのソースハッシュを照合し、変更時は一次資料と実装の再確認を必要とします。
 [確認待ち一覧](provider-review-pending.json)は無効な検索元の作業一覧で、例外許可ではありません。
 
-Standardも識別できるUser-Agentを既定で使います。`identified_ua`（既定`true`）では全上流リクエストが `rustxng/<版> (+https://github.com/RustXNG/RustXNG; 連絡先)` を送り、かつてのブラウザ風ローテーション用UAプールはコードから削除しました。`identified_ua = false` は設定として引き続き受け付けますが、その場合もブラウザを装わない `rustxng/<版>` だけを送ります。この互換設定は、ブロックやアクセス制限の回避に使ってはいけません。
+Standardも識別できるUser-Agentを既定で使います。`identified_ua`（既定`true`）では全上流リクエストが `rustxng/<版> (+https://github.com/RustXNG/RustXNG[; 連絡先])` を送り、かつてのブラウザ風ローテーション用UAプールはコードから削除しました。`identified_ua = false` は設定として引き続き受け付けますが、その場合もブラウザを装わない `rustxng/<版>` だけを送ります（ただし文書化されたAPIホスト向けには、各提供元の識別要件に従い連絡先付きの識別UAを維持します）。この互換設定は、ブロックやアクセス制限の回避に使ってはいけません。
 `[outgoing] contact`（メールアドレスまたはURL）を設定すると、識別UAの末尾に運用者への連絡先が付きます。Nominatimなど、クライアントの連絡先を求める公開APIの運用方針に合わせるための設定です。RustXNGはUA偽装・CAPTCHA突破・プロキシ切替で拒否を回避しません。
 追加したホスト別の間隔は、
 crates.io・Repology・Packagist・Wibyが1,100ms、arXiv・Openverseが3,100msです。PubMedは独自の二段階通信が共有制御を通らないため、既定無効にしました。
@@ -125,7 +125,7 @@ Yahoo! JAPANとMojeekのアダプターは残します。利用者が明示的�
 Hacker News（Algolia）と Europe PMC も、自動利用についての規定を確認できませんでした。HN の API ページは規約を載せておらず、Europe PMC の規約ページは 403 を返しました。EMBL-EBI の一般規約は、他の利用者を妨げない範囲での利用を認めています。
 
 **測定**（SealQA 254 問、URL 完全一致、直列 2 秒間隔、1 回、自前索引あり）: hit@1 70、hit@5 116、**hit@10 132（52.0%）**、MRR@10 0.352、エラー 0、中央値 1.4 s。
-クリーン構成は hit@10 123、フル構成（`settings.full.toml`）は 165 です。技術文書 100 問と Exa・Tavily との比較は `docs/COMPARISON-2026-11-04.md` を参照してください。旧監査で、保存済みの結果から Swisscows と Yahoo! JAPAN を除いて試算した値は hit@10 57 でした（新しい検索ではないため、直接は比べられません）。
+クリーン構成（旧`clean-legacy`）は hit@10 123、旧フル版（`full-legacy`、現在の `settings.full.toml` とは別）は 165 です。技術文書 100 問と Exa・Tavily との比較は `docs/COMPARISON-2026-11-04.md` を参照してください。旧監査で、保存済みの結果から Swisscows と Yahoo! JAPAN を除いて試算した値は hit@10 57 でした（新しい検索ではないため、直接は比べられません）。
 正解が Wikipedia 以外の 58 問で取れたのは 2 問です。
 
 ## 任意のBYOK/API検索元を含む構成（`settings.full.toml`）
@@ -150,8 +150,8 @@ Hacker News（Algolia）と Europe PMC も、自動利用についての規定�
 
 ## 全設定エントリの台帳
 
-[機械可読CSV](providers.csv)は同梱設定の全183エントリ（設定上有効41、無効142）を列挙します。[一次資料の確認記録](provider-policy.json)から、
-接続方式・規約URL・確認日・判断を載せます。**183件中53件は `unreviewed` のまま**で、すべて既定無効です。その他の無効な検索元には制限・登録条件などの確認記録があります。有効41件の条件付き確認と、無効な検索元の調査記録は区別します。
+[機械可読CSV](providers.csv)は同梱設定の全183エントリ（設定上有効40、無効143）を列挙します。[一次資料の確認記録](provider-policy.json)から、
+接続方式・規約URL・確認日・判断を載せます。**183件中53件は `unreviewed` のまま**で、すべて既定無効です。その他の無効な検索元には制限・登録条件などの確認記録があります。有効40件の条件付き確認と、無効な検索元の調査記録は区別します。
 
 自動取得を拒否する、検索に失敗し続ける、設定されたXPathを解釈できない、または未確認のまま放置されていた既定無効エントリと専用アダプター（57モジュール・75エントリ）を同梱設定から削除しました。
 
@@ -174,7 +174,7 @@ python3 tools/provider_inventory.py --check
 
 旧SealQAでは統合後の1位結果の代表エンジンが189/254問でYahoo! JAPANでした。この件数は、
 Yahoo! JAPANを外した場合の性能低下量を表すものではありません。
-**その後、2026-11-04に`standard`・`clean`・`full`で再測定しました**（[構成別の比較・条件・限界](COMPARISON-2026-11-04.md)）。同じ254問のhit@10は、`standard`が128〜132、`clean`が123、`full`が165です。どの数値も検索による参考URL到達率で、回答精度や利用許諾の保証ではありません。**保存メタデータのコミットはv0.28.0のリリースコミットと一致していない**ため、リリースバイナリの再測定値とも断定しません。
+**その後、2026-11-04に当時の構成（`standard`・`clean-legacy`・`full-legacy`）で測定しました**（[構成別の比較・条件・限界](COMPARISON-2026-11-04.md)）。同じ254問のhit@10は、当時の`standard`が128〜132、`clean-legacy`が123、`full-legacy`が165です。現行の`full`は禁止・未確認のHTML検索元を含まないため、この165は現行構成の測定値ではありません。どの数値も検索による参考URL到達率で、回答精度や利用許諾の保証ではありません。**保存メタデータのコミットはv0.28.0のリリースコミットと一致していない**ため、リリースバイナリの再測定値とも断定しません。
 
 新しい比較では、未見の設問、取得時刻、キャッシュ・索引の有無、プロバイダーの利用条件を記録して検証します。
 元の観測は履歴として保存し、[URL照合を修正した再集計](BENCHMARK-RESCORE-2026-11-03.md)も別に公開します。
@@ -188,6 +188,10 @@ CAPTCHA・アクセス拒否による休止は固定期間（1日〜15日）を�
 1時間 → 6時間 → 24時間 → 7日（上限）と延び、成功した検索でリセットされます。
 休止中のエンジンは結果ページと JSON の `suspended_engines` に理由と残り秒数を表示します。
 接続先や利用条件は変更していません。
+
+## Optional OpenAlex note
+
+`openalex` has a scoped policy record for keyless works search, but remains disabled by default because the adapter currently sends only `mailto` (not an `Authorization` API key) and OpenAlex's shared keyless quota is limited (~100 searches/day). Enable it explicitly in an operator overlay only after checking quota needs for your deployment.
 
 ## Optional Context.dev engine
 

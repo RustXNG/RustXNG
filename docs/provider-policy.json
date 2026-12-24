@@ -1,6 +1,6 @@
 {
   "checked_at": "2026-11-22",
-  "scope": "All enabled endpoints in Standard, Clean and Full require an affirmative conditional review. Full also accepts full_allowed with reviewed_allowed_with_operator_key. Unknown endpoints are disabled. API access and returned-content rights remain distinct.",
+  "scope": "All enabled endpoints in Standard, Clean and Full require an affirmative conditional review. Full also accepts full_allowed with reviewed_allowed_with_operator_key (enforced only when the adapter validates a key at startup; none of the shipped entries currently rely on this status). Unknown endpoints are disabled. API access and returned-content rights remain distinct.",
   "providers": {
     "yahoo_japan": {
       "review_date": "2026-11-03",
@@ -222,7 +222,7 @@
       ],
       "access_scope": "documented_api_with_conditions",
       "review_scope": "Documented search/metadata retrieval and bounded operational caching; operator quotas, content licences and deployment-specific restrictions remain conditions. No blanket storage, commercial-reuse or training licence.",
-      "source_sha256": "a3e8b5a1fce98f2a551794205f166e42cfa47d1b6b7fd9e5290e2ef8e30d3ad5",
+      "source_sha256": "7e893f29ff04fa20b48d33c0d4e7ffa6535d798c0ef835aae1806beea637affb",
       "authentication": "No credentials sent by this search adapter",
       "quota": "Endpoint limits can change; obey delay and rate-reduction responses",
       "retention_and_redistribution": "Content-license conditions apply to cached and republished text; generally CC BY-SA 4.0 with project and imported-content exceptions",
@@ -250,7 +250,7 @@
       ],
       "access_scope": "documented_api_with_conditions",
       "review_scope": "Documented search/metadata retrieval and bounded operational caching; operator quotas, content licences and deployment-specific restrictions remain conditions. No blanket storage, commercial-reuse or training licence.",
-      "source_sha256": "a3e8b5a1fce98f2a551794205f166e42cfa47d1b6b7fd9e5290e2ef8e30d3ad5"
+      "source_sha256": "7e893f29ff04fa20b48d33c0d4e7ffa6535d798c0ef835aae1806beea637affb"
     },
     "wikipedia_any": {
       "request_url": "https://{language}.wikipedia.org/w/api.php (any-words variant)",
@@ -269,7 +269,7 @@
       ],
       "access_scope": "documented_api_with_conditions",
       "review_scope": "Documented search/metadata retrieval and bounded operational caching; operator quotas, content licences and deployment-specific restrictions remain conditions. No blanket storage, commercial-reuse or training licence.",
-      "source_sha256": "a3e8b5a1fce98f2a551794205f166e42cfa47d1b6b7fd9e5290e2ef8e30d3ad5"
+      "source_sha256": "7e893f29ff04fa20b48d33c0d4e7ffa6535d798c0ef835aae1806beea637affb"
     },
     "wikidata": {
       "request_url": "https://www.wikidata.org/w/api.php",
@@ -1650,7 +1650,7 @@
       ],
       "access_scope": "local_data",
       "review_scope": "Local string formatting of public identifier URLs only. Destination site terms govern any subsequent fetch.",
-      "source_sha256": "e466b7fea420da5a100b061a99eb2a2868414c16146eb588b83718393163b62d"
+      "source_sha256": "501c4853c1e83c0004f4c1729160fec7f8908343d6c33bf0a474eb2041f75283"
     }
   },
   "engines": {
