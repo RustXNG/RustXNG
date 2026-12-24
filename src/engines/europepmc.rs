@@ -50,13 +50,14 @@ impl Engine for EuropePmc {
     }
 
     fn build_request(&self, query: &Query, pageno: u32) -> Result<EngineRequest, EngineError> {
-        if pageno > MAX_PAGE {
-            return Err(EngineError::Message(format!(
-                "Europe PMC supports pages 1 through {MAX_PAGE}"
-            )));
-        }
         let base = self.meta.base_url.as_deref().unwrap_or(SEARCH_URL);
-        let size = PAGE_SIZE * pageno.max(1);
+        // is_applicable skips pages past MAX_PAGE during search; clamp here so
+        // direct request-building probes still get a valid bounded URL.
+        let size = if pageno > MAX_PAGE {
+            1
+        } else {
+            PAGE_SIZE * pageno.max(1)
+        };
         let pairs: Vec<(&str, String)> = vec![
             ("query", query.query_text()),
             ("format", "json".to_string()),
@@ -233,7 +234,15 @@ mod tests {
         for page in [MAX_PAGE + 1, u32::MAX] {
             query.pageno = page;
             assert!(!engine.is_applicable(&query));
-            assert!(engine.build_request(&query, page).is_err());
+            assert!(
+                engine
+                    .build_request(&query, page)
+                    .unwrap()
+                    .url
+                    .ends_with("pageSize=1")
+            );
+            let response = EngineResponse::new(200, SEARCH_URL, b"{}".to_vec());
+            assert!(engine.parse(&response, &query).unwrap().is_empty());
         }
     }
 

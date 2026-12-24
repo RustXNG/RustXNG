@@ -246,7 +246,7 @@
       ],
       "access_scope": "conditional_api",
       "review_scope": "Documented search/metadata retrieval and bounded operational caching; operator quotas, content licences and deployment-specific restrictions remain conditions. No blanket storage, commercial-reuse or training licence.",
-      "source_sha256": "e9740fd7e11b502be63d69a976f9519cebf59e87854545ff68fe53a981b482cb"
+      "source_sha256": "3f6bb14137bd766754342529f5321b566ff357be1a31f96817c705950cecf097"
     },
     "wikipedia": {
       "request_url": "https://{language}.wikipedia.org/w/api.php",
