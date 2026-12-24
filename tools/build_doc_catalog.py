@@ -231,6 +231,7 @@ def _allowed_sitemap_loc(loc: str, origin_host: str) -> bool:
         if not ip.is_global:
             return False
     except ValueError:
+        # The host is a DNS name; the same-origin check above has already constrained it.
         pass
     return True
 
