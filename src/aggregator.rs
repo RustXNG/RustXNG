@@ -1859,10 +1859,19 @@ impl Searcher {
             let offline_query = query.clone();
             let pageno = request.pageno;
             let expires = deadline.min(Instant::now() + timeout);
+            let network = Arc::clone(&self.network);
+            let cache = Arc::clone(&self.cache);
             // Dropping the set aborts a search still queued for a thread.
             let mut task = tokio::task::JoinSet::new();
             task.spawn_blocking(move || {
-                (Instant::now() < expires).then(|| handle.search_offline(&offline_query, pageno))
+                (Instant::now() < expires).then(|| {
+                    handle.search_offline_with(
+                        &offline_query,
+                        pageno,
+                        &network,
+                        Some(cache.as_ref()),
+                    )
+                })
             });
             return match tokio::time::timeout_at(expires.into(), task.join_next()).await {
                 // Decoy detection is for remote pages, not for a local database.
