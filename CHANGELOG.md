@@ -3,6 +3,14 @@
 
 このファイルの形式は [Keep a Changelog](https://keepachangelog.com/ja/1.1.0/) に従います。バージョニング方針は本文末尾の「セマンティックバージョニング」を参照してください。
 
+## [1.5.0](https://github.com/RustXNG/RustXNG/compare/v1.4.1...v1.5.0) (2026-12-24)
+
+
+### Features
+
+* compliance-clean full profile, stronger keyless standard, doc_catalog packing, and optional AVX2+FMA kernels ([#221](https://github.com/RustXNG/RustXNG/issues/221)) ([a106eb2](https://github.com/RustXNG/RustXNG/commit/a106eb2b8413cfd051bdc43d89147ba1dfc1dc66))
+* **fetch:** add optional rustcrawl backend for Markdown extraction ([#222](https://github.com/RustXNG/RustXNG/issues/222)) ([3ecc902](https://github.com/RustXNG/RustXNG/commit/3ecc902550afdc79b22c82022faa73a7fbd61c56))
+
 ## [1.4.1](https://github.com/RustXNG/RustXNG/compare/v1.4.0...v1.4.1) (2026-12-24)
 
 
