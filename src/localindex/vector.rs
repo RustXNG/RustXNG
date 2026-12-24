@@ -474,6 +474,11 @@ fn has_unit_norm(vector: &[f32]) -> bool {
 }
 
 fn norm2(vector: &[f32]) -> f32 {
+    // Linked AVX2+FMA kernels win first when built with `native-kernels`.
+    #[cfg(feature = "native-kernels")]
+    if crate::native_kernels::avx2_fma_available() {
+        return crate::native_kernels::asm_norm2_f32(vector);
+    }
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
         // SAFETY: Both target features were detected above.
@@ -503,6 +508,11 @@ fn normalized(vector: &[f32]) -> Option<Vec<f32>> {
 
 /// Dot product using runtime-dispatched SIMD with an 8-lane scalar fallback.
 fn dot(left: &[f32], right: &[f32]) -> f32 {
+    // Linked AVX2+FMA kernels win first when built with `native-kernels`.
+    #[cfg(feature = "native-kernels")]
+    if crate::native_kernels::avx2_fma_available() {
+        return crate::native_kernels::asm_dot_f32(left, right);
+    }
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     {
         if is_x86_feature_detected!("avx2") {
