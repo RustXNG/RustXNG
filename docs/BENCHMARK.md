@@ -221,7 +221,7 @@ Exa の強みは「公式ドキュメントの意図を掴む意味検索」。R
 ### 再現
 
 ```bash
-set -a; source ~/.dsh/search-keys.env; set +a
+export EXA_API_KEY=... TAVILY_API_KEY=...  # load from your secret manager
 python3 tools/collect_commercial.py            # Exa/Tavily/Ollama を収集
 python3 tools/hit_from_content.py --top 10     # URL 中率
 python3 tools/eval_quality.py --base http://127.0.0.1:8888  # RustXNG 単体

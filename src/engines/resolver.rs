@@ -327,11 +327,17 @@ pub fn resolve_identifiers(query: &str) -> Vec<SearchResult> {
             continue;
         }
         // Bare `crate <word>` needs a Rust signal or crate-like punctuation/digit
-        // so phrases like "crate training" never resolve to docs.rs.
-        let is_docs_rs = m.as_str().len() >= 7 && m.as_str()[..7].eq_ignore_ascii_case("docs.rs");
-        let looks_like_crate = name
-            .bytes()
-            .any(|b| b == b'_' || b == b'-' || b.is_ascii_digit());
+        // so phrases like "crate training" or "crate 2" never resolve to docs.rs.
+        let is_docs_rs = m
+            .as_str()
+            .as_bytes()
+            .get(..7)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"docs.rs"));
+        let has_letter = name.bytes().any(|b| b.is_ascii_alphabetic());
+        let looks_like_crate = has_letter
+            && name
+                .bytes()
+                .any(|b| b == b'_' || b == b'-' || b.is_ascii_digit());
         if !is_docs_rs && !mentions_rust && !looks_like_crate {
             continue;
         }
@@ -534,6 +540,10 @@ mod tests {
         assert!(urls("2301.123").is_empty());
         assert!(urls("what crate should i use").is_empty());
         assert!(urls("crate training").is_empty());
+        assert!(urls("crate 2").is_empty());
+        assert!(urls("crate 5 stars").is_empty());
+        assert!(urls("crate\u{3000}serde").is_empty());
+        assert_eq!(urls("rust crate\u{3000}serde"), ["https://docs.rs/serde"]);
         assert!(urls("pkg.go.dev foo/bar").is_empty());
         assert!(urls("pkg.go.dev example.com/../secret").is_empty());
         assert!(urls("pkg.go.dev example.com/./pkg").is_empty());

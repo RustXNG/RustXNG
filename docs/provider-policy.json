@@ -573,7 +573,7 @@
       ],
       "access_scope": "public_instance_best_effort",
       "review_scope": "Documented search/metadata retrieval and bounded operational caching; operator quotas, content licences and deployment-specific restrictions remain conditions. No blanket storage, commercial-reuse or training licence.",
-      "source_sha256": "7490fb60ba8bae202f11a69c2346810f3ee634430306275cea63168d128f2097",
+      "source_sha256": "4ef4fe85e4caf32244ee840213190d7fcbe227570ec5e34fe6a106a4e61d1203",
       "review_log": [
         {
           "date": "2026-11-21",
@@ -1132,7 +1132,8 @@
       "conditions": [
         "規約頁は2026-11-05に404",
         "人間による確認が必要"
-      ]
+      ],
+      "source_sha256": "67b2f33929a780c7c5853bff7fc0638c5d27cc64bb2e710a01740c94f7ad29cc"
     },
     "gitlab": {
       "request_url": "https://gitlab.com/api/v4/projects",
@@ -1565,7 +1566,7 @@
       ],
       "full_allowed": true,
       "documentation_url": "https://about.marginalia-search.com/article/api/",
-      "source_sha256": "305f8edc15a06fa2c9f21ebe4bc07562b1c75fa934be51842cb859f9263ab31e"
+      "source_sha256": "567b7324d2444e23ea0fe14960f9a064731e559813b8810246b85d6f95069dba"
     },
     "braveapi": {
       "authentication": "Operator API key and plan/order form required",
@@ -1665,7 +1666,7 @@
       ],
       "access_scope": "local_data",
       "review_scope": "Links and titles that projects publish for discovery. No licence to the linked pages is implied.",
-      "source_sha256": "18689049bc51f72c876a48936bc3d560c3510b4837b3c98d571146148f6acd1e"
+      "source_sha256": "7d2a50bc342c61ecda30121493ba6b69ee2af572be57008c2514af4b1b6723ae"
     },
     "resolver": {
       "request_url": "local://resolver",
@@ -1682,7 +1683,7 @@
       ],
       "access_scope": "local_data",
       "review_scope": "Local string formatting of public identifier URLs only. Destination site terms govern any subsequent fetch.",
-      "source_sha256": "3db62eb16e82f51b6639dd26c180c7e85d50053896c89daf844407a67f021f4b"
+      "source_sha256": "2b9642bd9bb9902a39f7c449153122e9719d449324bf33e046d4e41d3f1dd73f"
     }
   },
   "engines": {

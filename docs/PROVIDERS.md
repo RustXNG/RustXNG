@@ -139,7 +139,7 @@ Hacker News（Algolia）と Europe PMC も、自動利用についての規定�
 | `exaapi`（要 `EXA_API_KEY`） | 有料の意味検索API。料金・アカウントの枠・第三者コンテンツの権利はExaの利用条件による |
 | `context_dev`（要 `CONTEXT_DEV_API_KEY` または `api_key`） | クレジット課金の検索API。2026-10-26規約で自動API利用・検証公開を許容（手法開示要）。第三者本文の権利は運用者負担 |
 | `deepseek`（要 `DEEPSEEK_API_KEY` または `api_key`） | 従量課金の検索API。2026-04-29規約で外部向け製品への利用を許容。第三者本文の権利は運用者負担 |
-| `braveapi`（要 `api_key`） | 有料プランの検索API。2026-09-01規約でアプリ表示を許諾。一時保持のみ・再配布禁止・AI評価/ベンチ禁止など個別条件あり |
+| `braveapi`（`full` では既定無効） | 2026-09-01規約が一時保持のみ（応答キャッシュと競合）・AI評価/ベンチ禁止・利用者拘束を要求するため、個別契約を確認できる運用者オーバーレイでのみ有効化 |
 | `marginalia`（要 `api_key`） | 商用従量キーは商用利用可。無料/非商用キーはCC BY-NC-SA 4.0。開発用 `public` キーは本番・ベンチ不可 |
 
 `tinysearch` は2026-08-17規約が社内利用限定・第三者配布禁止のため、`full` でも無効のままにしています。
@@ -201,7 +201,7 @@ CAPTCHA・アクセス拒否による休止は固定期間（1日〜15日）を�
 
 ## Optional Context.dev engine
 
-`context_dev` is disabled in the shipped profiles. To enable it explicitly, set
+`context_dev` is disabled in `standard` and `clean`, and enabled in `full` (skipped at startup unless `CONTEXT_DEV_API_KEY` or the engine's `api_key` is set). To enable it outside `full`, set
 `CONTEXT_DEV_API_KEY` (or the engine's `api_key`) and `disabled = false` in its
 `[[engines]]` entry. Calls use account credits; consult your Context account's
 current limits. `results_per_page` defaults to 10 and accepts 1–100.
@@ -209,8 +209,7 @@ current limits. `results_per_page` defaults to 10 and accepts 1–100.
 The engine uses the authenticated [web search API](https://docs.context.dev/api-reference/web-scraping/search.md)
 with query-relevant Highlights as result snippets, falling back to descriptions
 when Highlights are absent. Pagination, language, safe-search, and time-range
-filters are not advertised. This optional adapter does not enable Context in
-Standard, Clean, or Full by default. API access does not grant rights to
+filters are not advertised. API access does not grant rights to
 third-party source content; operators remain responsible for their use.
 
 ## Optional TinySearch engine

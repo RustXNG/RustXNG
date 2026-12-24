@@ -929,4 +929,26 @@ acme,acme db\tja\thttps://docs.acme.test/ja/index.html\t入門\t関数
         .unwrap();
         assert_eq!(count, catalog.row_flags.len());
     }
+
+    #[test]
+    fn partial_inflate_decodes_multibyte_rows_cleanly() {
+        let catalog = catalog().expect("catalog");
+        let mut block = Vec::new();
+        let mut inflate = flate2::Decompress::new(true);
+        let mut checked = 0usize;
+        for row in 0..catalog.row_flags.len().min(2_048) {
+            let is_multibyte = catalog.row_flags[row] & JAPANESE != 0;
+            if row % 64 != 0 && !is_multibyte {
+                continue;
+            }
+            let id = row / BLOCK_ROWS;
+            catalog.decode_block(id, catalog.row_end(row), &mut block, &mut inflate);
+            let partial = catalog.row(row, &block);
+            catalog.decode_block(id, usize::MAX, &mut block, &mut inflate);
+            let full = catalog.row(row, &block);
+            assert_eq!(partial, full);
+            checked += 1;
+        }
+        assert!(checked > 20);
+    }
 }

@@ -53,9 +53,9 @@ USAGE:
 OPTIONS:
     --profile <NAME>       Built-in provider set (default: standard)
                              standard  keyless providers that allow automated use
-                             full      standard + search engines whose terms
-                                       forbid automated access (private use only;
-                                       read their terms first)
+                             full      standard + policy-reviewed optional BYOK
+                                       API providers (skipped when no key is set;
+                                       see docs/PROVIDERS.md for terms)
                              clean     local indexes only, no external search;
                                        build them first (--check-config shows
                                        `ready` in its JSON)

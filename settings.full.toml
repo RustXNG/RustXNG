@@ -29,10 +29,13 @@ disabled = false
 name = "deepseek"
 disabled = false
 
-# Brave Search API. Set api_key in a private overlay (plan/storage/AI-eval terms apply).
+# Brave Search API stays disabled here: its general terms restrict storage
+# (transient only, conflicting with response caches), forbid AI evaluation/
+# benchmarking, and require binding end users. Enable only in a private overlay
+# if your plan/order form covers your deployment.
 [[engines]]
 name = "braveapi"
-disabled = false
+disabled = true
 
 # Marginalia Search API. Set api_key in a private overlay (commercial metered key for commercial use).
 [[engines]]

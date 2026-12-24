@@ -17,6 +17,7 @@ import concurrent.futures
 import gzip
 import hashlib
 import html
+import ipaddress
 import json
 import re
 import sys
@@ -152,7 +153,11 @@ def sphinx_pages(base: str, blob: bytes) -> list[tuple[str, str, str]]:
         return []
     head = blob.split(b"\n", 4)
     try:
-        lines = zlib.decompress(head[4]).decode("utf-8", "replace").splitlines()
+        dec = zlib.decompressobj()
+        raw = dec.decompress(head[4], MAX_BYTES)
+        if dec.unconsumed_tail:
+            return []
+        lines = raw.decode("utf-8", "replace").splitlines()
     except (zlib.error, IndexError):
         return []
     pages: dict[str, str] = {}
@@ -214,6 +219,22 @@ def pkg_segment(path: str) -> str | None:
     return None
 
 
+def _allowed_sitemap_loc(loc: str, origin_host: str) -> bool:
+    parts = urllib.parse.urlsplit(loc)
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        return False
+    host = parts.hostname.lower().rstrip(".")
+    if host != origin_host:
+        return False
+    try:
+        ip = ipaddress.ip_address(host)
+        if not ip.is_global:
+            return False
+    except ValueError:
+        pass
+    return True
+
+
 def sitemap_pages(
     site: Site,
     url: str,
@@ -223,10 +244,13 @@ def sitemap_pages(
 ) -> list[str]:
     # `budget` bounds fetched sitemaps, `max_depth` bounds nested sitemapindex
     # recursion, and `max_pages` caps collected URLs against sitemap bombs.
+    origin_host = (urllib.parse.urlsplit(url).hostname or "").lower().rstrip(".")
+    if not origin_host:
+        return []
     queue, seen, pages = [(url, 0)], set(), []
     while queue and budget > 0 and len(pages) < max_pages:
         current, depth = queue.pop(0)
-        if current in seen:
+        if current in seen or not _allowed_sitemap_loc(current, origin_host):
             continue
         seen.add(current)
         budget -= 1

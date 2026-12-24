@@ -1884,8 +1884,8 @@ pub enum Profile {
     /// `settings.toml`: reviewed keyless default entries, subject to their recorded conditions.
     #[default]
     Standard,
-    /// `settings.full.toml`: opt-in sources that may require additional permissions.
-    /// Private or personal use does not override any provider's terms.
+    /// `settings.full.toml`: `standard` plus policy-reviewed optional BYOK API providers
+    /// skipped at startup when their key is unset. Operator billing and terms apply.
     Full,
     /// `settings.clean.toml`: search only locally prebuilt crawl and dump indexes.
     Clean,
