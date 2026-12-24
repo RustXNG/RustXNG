@@ -285,11 +285,13 @@ pub(super) struct RankingSignals<'a> {
     introductory: bool,
     focus: Vec<&'a str>,
     hints: RankingHints,
+    page_intent: Option<PageIntent>,
 }
 
 impl<'a> RankingSignals<'a> {
     pub(super) fn new(text: &str, understanding: Option<&'a QueryUnderstanding>) -> Self {
-        let introductory = introductory_query(&text.to_lowercase());
+        let lower = text.to_lowercase();
+        let introductory = introductory_query(&lower);
         let Some(query) = understanding else {
             return Self {
                 introductory,
@@ -305,6 +307,7 @@ impl<'a> RankingSignals<'a> {
             introductory,
             focus,
             hints: query.ranking_hints(),
+            page_intent: Some(PageIntent::new(lower)),
         }
     }
 }
@@ -536,6 +539,9 @@ pub(super) fn score_candidate(
     }
     if authority_weight > 0.0 {
         let mut raw = authority(query, &result.url);
+        if let Some(intent) = &signals.page_intent {
+            raw = intent.adjust_authority(result, raw);
+        }
         // Apply the page-type demotion before the resolver floor: a resolver
         // URL is the page the query named, so it keeps the full canonical lift.
         raw += glossary_stub_penalty(query, &result.url);
@@ -862,6 +868,88 @@ const DEFINITION_MARKERS: &[&str] = &[
     "용어",
     "정의",
 ];
+
+struct PageIntent {
+    github_query: Option<String>,
+    list: bool,
+    faq: bool,
+    c_api: bool,
+    tutorial: bool,
+}
+
+impl PageIntent {
+    fn new(lower: String) -> Self {
+        let asks = |terms: &[&str]| terms.iter().any(|term| contains_concept(&lower, term));
+        Self {
+            list: asks(&["list", "一覧", "목록"]),
+            faq: asks(&["faq", "frequently asked", "よくある質問"]),
+            c_api: asks(&["c api", "c-api", "cpython", "extension", "c拡張"]),
+            tutorial: asks(&[
+                "tutorial",
+                "入門",
+                "チュートリアル",
+                "입문",
+                "튜토리얼",
+                "getting started",
+            ]),
+            github_query: lower
+                .split_whitespace()
+                .any(|word| word == "github")
+                .then_some(lower),
+        }
+    }
+
+    fn adjust_authority(&self, result: &SearchResult, mut raw: f64) -> f64 {
+        let url = &result.url;
+        let path = url
+            .split(['?', '#'])
+            .next()
+            .unwrap_or_default()
+            .split_once("://")
+            .and_then(|(_, rest)| rest.find('/').map(|start| &rest[start..]))
+            .unwrap_or("");
+        if let Some(lower) = &self.github_query
+            && host_of(url).as_deref() == Some("github.com")
+            && let Some((owner, repo)) = path
+                .trim_start_matches('/')
+                .trim_end_matches('/')
+                .split_once('/')
+            && !matches!(
+                owner,
+                "topics"
+                    | "orgs"
+                    | "users"
+                    | "collections"
+                    | "marketplace"
+                    | "features"
+                    | "settings"
+                    | "sponsors"
+            )
+            && crate::engines::github::valid_repository(owner, repo)
+            && (contains_concept(lower, &repo.to_ascii_lowercase())
+                || contains_concept(lower, &owner.to_ascii_lowercase()))
+        {
+            return 1.0;
+        }
+
+        if (path.starts_with("/wiki/List_of_") || result.title.starts_with("List of "))
+            && host_of(url).is_some_and(|host| domain_matches(&host, "wikipedia.org"))
+            && !self.list
+        {
+            raw -= 0.1;
+        }
+        if path.contains("/faq/") && !self.faq {
+            raw -= 0.08;
+        }
+        if path.contains("/c-api/") && !self.c_api {
+            raw -= 0.08;
+        }
+        if path.contains("/tutorial/") && self.tutorial {
+            raw += 0.06;
+        }
+        raw
+    }
+}
 
 /// Demotion for glossary stub pages (`/glossary/` in the path): they are short
 /// definitions, not the reference or API material a documentation query wants.
@@ -2082,6 +2170,119 @@ mod tests {
             authority("some repo github", "https://github.com/example/repo"),
             0.5
         );
+    }
+
+    fn page_score(query: &str, url: &str, title: &str) -> ScoreBreakdown {
+        score_candidate(
+            &SearchResult::new(url, title),
+            1.0,
+            &query_terms(query),
+            query,
+            &RankingOptions {
+                authority: 8.0,
+                relevance: 4.0,
+                ..Default::default()
+            },
+            &RankingSignals::new(query, Some(&QueryUnderstanding::analyze(query))),
+            Utc::now(),
+        )
+        .1
+    }
+
+    #[test]
+    fn named_github_repository_beats_project_tutorial() {
+        let query = "tokio-rs tokio GitHub";
+        let repo = "https://github.com/tokio-rs/tokio";
+        let root = page_score(query, repo, "tokio-rs/tokio");
+        let tutorial = page_score(
+            query,
+            "https://tokio.rs/tokio/tutorial/hello-tokio",
+            "Hello Tokio",
+        );
+        assert_eq!(root.authority, 4.0);
+        assert!(root.total() > tutorial.total());
+        for other in ["tokio-rs tokio", "tokio-rs tokio githubish"] {
+            assert!(page_score(other, repo, "Tokio").authority < 0.0);
+        }
+        for path in [
+            "tokio-rs/tokio/issues",
+            "topics/tokio",
+            "tokio-rs",
+            "other/tokio-course",
+        ] {
+            assert!(
+                page_score(query, &format!("https://github.com/{path}"), "Tokio").authority < 0.0
+            );
+        }
+    }
+
+    #[test]
+    fn wikipedia_lists_lose_authority_only_for_non_list_queries() {
+        let article = "https://en.wikipedia.org/wiki/Internet_protocol_suite";
+        let list = "https://en.wikipedia.org/wiki/List_of_TCP_and_UDP_port_numbers";
+        for query in [
+            "tcp ip wikipedia",
+            "tcp ip list wikipedia",
+            "一覧 wikipedia",
+            "목록 wikipedia",
+        ] {
+            let reference = page_score(query, article, "Internet protocol suite").authority;
+            for (url, title) in [(list, "Ports"), (article, "List of ports")] {
+                let score = page_score(query, url, title).authority;
+                if query == "tcp ip wikipedia" {
+                    assert!(score < reference);
+                } else {
+                    assert_eq!(score, reference);
+                }
+            }
+        }
+        assert_eq!(
+            page_score(
+                "tcp ip",
+                "https://example.org/wiki/List_of_TCP",
+                "List of TCP"
+            )
+            .authority,
+            0.0
+        );
+    }
+
+    #[test]
+    fn documentation_page_types_follow_explicit_intent() {
+        let score = |query: &str, path: &str| {
+            page_score(
+                query,
+                &format!("https://docs.python.org/3/{path}/index.html"),
+                "Python",
+            )
+            .authority
+        };
+        for (path, terms) in [
+            ("faq", &["faq", "frequently asked", "よくある質問"][..]),
+            (
+                "c-api",
+                &["c api", "c-api", "cpython", "extension", "c拡張"][..],
+            ),
+        ] {
+            let query = "python list methods documentation";
+            assert!(score(query, path) < score(query, "library"));
+            for term in terms {
+                let query = format!("python {term}");
+                assert_eq!(score(&query, path), score(&query, "library"));
+            }
+        }
+        for term in [
+            "tutorial",
+            "入門",
+            "チュートリアル",
+            "입문",
+            "튜토리얼",
+            "getting started",
+        ] {
+            let query = format!("python {term}");
+            assert!(score(&query, "tutorial") > score(&query, "library"));
+        }
+        assert_eq!(score("python", "tutorial"), score("python", "library"));
     }
 
     #[test]

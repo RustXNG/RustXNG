@@ -293,11 +293,19 @@ fn canonical_title(
             .and_then(|pageid| pages.get(&pageid.to_string()))
     {
         let resolved = json_str(page, "title");
-        if !resolved.is_empty() {
+        if !resolved.is_empty() && resolved != title {
             return resolved;
         }
     }
-    redirects.get(title).copied().unwrap_or(title).to_string()
+    let mut current = title;
+    // Bound traversal even if the response contains a redirect cycle.
+    for _ in 0..=redirects.len() {
+        let Some(next) = redirects.get(current).filter(|next| !next.is_empty()) else {
+            return current.to_owned();
+        };
+        current = next;
+    }
+    title.to_owned()
 }
 
 #[cfg(test)]
@@ -431,6 +439,22 @@ mod tests {
         };
         assert_eq!(second.title, "Cargo (software)");
         assert_eq!(second.url, "https://en.wikipedia.org/wiki/Cargo_(software)");
+    }
+
+    #[test]
+    fn redirect_chains_resolve_and_cycles_keep_the_hit() {
+        let item = serde_json::json!({"pageid": 123});
+        let pages = serde_json::json!({"123": {"title": "TCP/IP"}});
+        let mut redirects = HashMap::from([
+            ("TCP/IP", "TCP/IP suite"),
+            ("TCP/IP suite", "Internet protocol suite"),
+        ]);
+        assert_eq!(
+            canonical_title(&item, "TCP/IP", pages.as_object(), &redirects),
+            "Internet protocol suite"
+        );
+        redirects.insert("Internet protocol suite", "TCP/IP");
+        assert_eq!(canonical_title(&item, "TCP/IP", None, &redirects), "TCP/IP");
     }
 
     #[test]

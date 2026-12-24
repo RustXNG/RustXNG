@@ -1754,6 +1754,21 @@ mod tests {
     }
 
     #[test]
+    fn wikipedia_merges_prefer_https_in_either_order() {
+        let http = "http://en.wikipedia.org/wiki/TCP/IP";
+        let https = "https://en.wikipedia.org/wiki/TCP/IP";
+        for (first, second) in [(http, https), (https, http)] {
+            let mut container = ResultContainer::new();
+            container.extend("a", 1.0, vec![result(first, "TCP/IP")]);
+            container.extend("b", 1.0, vec![result(second, "TCP/IP")]);
+            let hits = container.main_results();
+            assert_eq!(hits.len(), 1);
+            assert_eq!(hits[0].url, https);
+            assert_eq!(hits[0].engines.len(), 2);
+        }
+    }
+
+    #[test]
     fn duplicate_urls_are_merged() {
         let mut container = ResultContainer::new();
         container.extend("a", 1.0, vec![result("https://example.com/x", "one")]);

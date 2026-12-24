@@ -35,6 +35,89 @@ impl GitHub {
     }
 }
 
+pub(crate) fn valid_repository(owner: &str, repo: &str) -> bool {
+    (1..=39).contains(&owner.len())
+        && !owner.starts_with('-')
+        && !owner.ends_with('-')
+        && !owner.contains("--")
+        && owner
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        && (1..=100).contains(&repo.len())
+        && !matches!(repo, "." | "..")
+        && repo
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+}
+
+fn repository_query(text: &str) -> Option<String> {
+    const TOPICS: &[&str] = &[
+        "rust",
+        "python",
+        "go",
+        "js",
+        "ts",
+        "node",
+        "java",
+        "c",
+        "cpp",
+        "web",
+        "http",
+        "json",
+        "sql",
+        "api",
+        "cli",
+        "async",
+        "test",
+        "learn",
+        "awesome",
+        "docker",
+        "linux",
+        "react",
+        "tutorial",
+        "guide",
+        "docs",
+        "best",
+        "open",
+        "free",
+        "new",
+        "javascript",
+        "typescript",
+        "golang",
+        "ruby",
+        "php",
+        "swift",
+        "kotlin",
+        "android",
+        "ai",
+        "machine",
+        "deep",
+        "data",
+        "code",
+        "git",
+        "github",
+        "windows",
+        "macos",
+        "vue",
+        "html",
+        "css",
+    ];
+    let mut words = text.split_whitespace();
+    let first = words.next()?;
+    let (owner, repo) = match words.next() {
+        None => first.split_once('/')?,
+        Some(second)
+            if words.next().is_none()
+                && !second.starts_with('-')
+                && !TOPICS.contains(&first.to_ascii_lowercase().as_str()) =>
+        {
+            (first, second)
+        }
+        _ => return None,
+    };
+    valid_repository(owner, repo).then(|| format!("{owner}/{repo} in:name"))
+}
+
 impl Engine for GitHub {
     fn meta(&self) -> &EngineMeta {
         &self.meta
@@ -43,7 +126,8 @@ impl Engine for GitHub {
     fn build_request(&self, query: &Query, _pageno: u32) -> Result<EngineRequest, EngineError> {
         // With a time range, recently pushed repositories are searched for
         // instead of the most starred ones.
-        let mut text = query.query_text();
+        let text = query.query_text();
+        let mut text = repository_query(&text).unwrap_or(text);
         let mut sort = "stars";
         if let Some(since) = crate::query::TimeRange::since(query.time_range) {
             text = format!("{text} pushed:>{}", since.format("%Y-%m-%d"));
@@ -116,5 +200,61 @@ impl Engine for GitHub {
             );
         }
         Ok(results)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::EngineRegistry;
+
+    fn request_query(text: &str) -> String {
+        let config = EngineConfig::new("github", "github", "gh", &["it"]);
+        let engine = GitHub::from_config(&config).unwrap();
+        let query = Query::parse(text, &EngineRegistry::default(), &[]);
+        let request = engine.build_request(&query, 1).unwrap();
+        url::Url::parse(&request.url)
+            .unwrap()
+            .query_pairs()
+            .find(|(key, _)| key == "q")
+            .unwrap()
+            .1
+            .into_owned()
+    }
+
+    #[test]
+    fn routed_repository_names_use_name_search() {
+        for (query, expected) in [
+            ("burntsushi ripgrep github", "burntsushi/ripgrep in:name"),
+            ("rust-lang rust github", "rust-lang/rust in:name"),
+            ("tokio-rs tokio github", "tokio-rs/tokio in:name"),
+            ("tokio-rs/tokio github", "tokio-rs/tokio in:name"),
+            ("Rust/foo_bar.js github", "Rust/foo_bar.js in:name"),
+        ] {
+            // Site routing removes the engine name before building the request.
+            assert_eq!(
+                request_query(query.strip_suffix(" github").unwrap()),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn topics_qualifiers_and_invalid_names_stay_literal() {
+        for text in [
+            "rust async",
+            "Python cli",
+            "machine learning",
+            "user:org project",
+            "org/repo in:name",
+            "language:rust cli",
+            "a/b/c",
+            "bad_owner name",
+            "some three words",
+            "foo --help",
+            "foo 日本語",
+        ] {
+            assert_eq!(request_query(text), text);
+        }
     }
 }
