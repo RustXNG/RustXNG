@@ -16,7 +16,6 @@
 //! | `mojeek`              | `mojeek.py`                  |
 //! | `mwmbl`               | `mwmbl.py`                   |
 //! | `npm`                 | `npm.py`                     |
-//! | `openlibrary`         | `openlibrary.py`             |
 //! | `openstreetmap`       | `openstreetmap.py`           |
 //! | `photon`              | `photon.py`                  |
 //! | `pypi`                | `pypi.py`                    |

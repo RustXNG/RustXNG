@@ -621,10 +621,39 @@ fn read_rows(
     Ok(row as usize)
 }
 
+type EntryKey = (u8, u8, usize, usize, u32);
+
+fn entry_key(url: &str, row: u32) -> EntryKey {
+    let lower = url.to_ascii_lowercase();
+    let without_query = lower.split(['?', '#']).next().unwrap_or(&lower);
+    let bad_kind = u8::from(
+        without_query.contains("/faq/")
+            || without_query.contains("/c-api/")
+            || without_query.ends_with(".svg")
+            || without_query.ends_with(".png")
+            || without_query.ends_with(".jpg")
+            || without_query.ends_with(".gif")
+            || without_query.ends_with(".pdf"),
+    );
+    let is_dir_or_index = without_query.ends_with('/')
+        || without_query.ends_with("/index.html")
+        || without_query.ends_with("/index.htm");
+    let non_index = u8::from(!is_dir_or_index);
+    let path = url.trim_end_matches("index.html").trim_end_matches('/');
+    (
+        bad_kind,
+        non_index,
+        path.matches('/').count(),
+        path.len(),
+        row,
+    )
+}
+
 fn index<R: BufRead>(reader: impl Fn() -> R) -> io::Result<Catalog> {
     let mut catalog = Catalog::default();
     let mut counts = Counts::default();
     let mut current = String::new();
+    let mut entry_keys: Vec<[Option<EntryKey>; 2]> = Vec::new();
     let rows = read_rows(reader(), |row, record| {
         if row == 0 || current != record.names {
             current.clear();
@@ -638,6 +667,7 @@ fn index<R: BufRead>(reader: impl Fn() -> R) -> io::Result<Catalog> {
                 prefix: record.url.to_owned(),
                 ..Project::default()
             });
+            entry_keys.push([None, None]);
         }
         let project = catalog.projects.last_mut().unwrap();
         project.end = row + 1;
@@ -653,14 +683,12 @@ fn index<R: BufRead>(reader: impl Fn() -> R) -> io::Result<Catalog> {
             }
             project.prefix.truncate(common);
         }
-        let path = record
-            .url
-            .trim_end_matches("index.html")
-            .trim_end_matches('/');
-        let key = (path.matches('/').count(), path.len(), row);
-        let entry = &mut project.entries[record.japanese as usize];
-        if entry.is_none_or(|best| key < best) {
-            *entry = Some(key);
+        let lang = record.japanese as usize;
+        let ranked = entry_key(record.url, row);
+        let best = &mut entry_keys.last_mut().unwrap()[lang];
+        if best.is_none_or(|prev| ranked < prev) {
+            *best = Some(ranked);
+            project.entries[lang] = Some((ranked.2, ranked.3, row));
         }
         for (_, word) in record.tokens.iter() {
             counts.add(word);
@@ -1750,6 +1778,34 @@ acme\ten\thttps://acme.test/valid.html\tValid Page
         let catalog = index(|| DATA.as_bytes()).unwrap();
         assert_eq!(catalog.row_flags.len(), 1);
         assert!(!is_valid_catalog_url("https:///x"));
+    }
+
+    #[test]
+    fn entry_point_skips_faq_assets_and_prefers_index_pages() {
+        const DATA: &str = "\
+acme\ten\thttps://docs.acme.test/docs/faq/\tFAQ\t
+acme\ten\thttps://docs.acme.test/docs/current/gin.svg\tgin svg\t
+acme\ten\thttps://docs.acme.test/docs/6.3/a01.htm\ta01\t
+acme\ten\thttps://docs.acme.test/docs/current/index.html\tDocumentation\t
+";
+        let found: Vec<String> = index(|| DATA.as_bytes())
+            .unwrap()
+            .search("acme documentation")
+            .into_iter()
+            .map(|r| r.url)
+            .collect();
+        assert_eq!(found, ["https://docs.acme.test/docs/current/index.html"]);
+    }
+
+    #[test]
+    fn postgresql_entry_point_avoids_faq_and_svg_assets() {
+        let urls = catalog_urls("postgresql 日本語 ドキュメント");
+        assert!(!urls.is_empty());
+        assert!(
+            !urls[0].contains("/faq/") && !urls[0].ends_with(".svg"),
+            "unexpected entry point: {}",
+            urls[0]
+        );
     }
 
     #[test]
