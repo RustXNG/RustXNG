@@ -1584,6 +1584,20 @@ impl Searcher {
         response
     }
 
+    /// Skip clearly unrelated Wikipedia/Wikidata candidates when the query
+    /// names concrete ASCII subject words (e.g. "flask" must not look up
+    /// FreeBSD, and "openai" must not look up Google Cloud).
+    fn target_matches_ascii_subject(subject_tokens: &[String], title: &str, url: &str) -> bool {
+        if subject_tokens.is_empty() {
+            return true;
+        }
+        let title_lower = title.to_lowercase();
+        let url_lower = url.to_lowercase();
+        subject_tokens
+            .iter()
+            .any(|tok| title_lower.contains(tok) || url_lower.contains(tok))
+    }
+
     /// Start the official-site lookup for Wikipedia articles or Wikidata entities.
     fn start_official_lookup(
         &self,
@@ -1604,11 +1618,59 @@ impl Searcher {
         let Ok(items) = &outcome.items else {
             return;
         };
+        const SKIP_ASCII: &[&str] = &[
+            "and",
+            "api",
+            "app",
+            "cli",
+            "cost",
+            "doc",
+            "docs",
+            "documentation",
+            "fee",
+            "fees",
+            "for",
+            "free",
+            "from",
+            "guide",
+            "how",
+            "manual",
+            "max",
+            "new",
+            "official",
+            "plan",
+            "plans",
+            "price",
+            "pricing",
+            "pro",
+            "quickstart",
+            "sdk",
+            "site",
+            "the",
+            "tutorial",
+            "web",
+            "what",
+            "with",
+        ];
+        let subject = crate::official::official_search_term(&request.query.query_text());
+        let subject_tokens: Vec<String> = subject
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|w| w.len() >= 3)
+            .map(str::to_ascii_lowercase)
+            .filter(|w| !SKIP_ASCII.contains(&w.as_str()))
+            .collect();
         let is_wikidata = outcome.engine == "wikidata";
         let targets: Vec<crate::official::Target> = items
             .iter()
             .filter_map(|item| match item {
                 EngineItem::Result(result) if is_wikidata => {
+                    if !Self::target_matches_ascii_subject(
+                        &subject_tokens,
+                        &result.title,
+                        &result.url,
+                    ) {
+                        return None;
+                    }
                     crate::official::entity_id_of(&result.url).map(|id| {
                         crate::official::Target::Entity {
                             id,
@@ -1617,6 +1679,13 @@ impl Searcher {
                     })
                 }
                 EngineItem::Result(result) => {
+                    if !Self::target_matches_ascii_subject(
+                        &subject_tokens,
+                        &result.title,
+                        &result.url,
+                    ) {
+                        return None;
+                    }
                     crate::official::article_of(&result.url).map(crate::official::Target::Article)
                 }
                 _ => None,
@@ -3932,6 +4001,37 @@ mod orchestration_tests {
         // Nothing but the official words remains.
         assert!(!Searcher::official_site_query("公式"));
         assert!(!Searcher::official_site_query("official site"));
+    }
+
+    #[test]
+    fn official_lookup_skips_unrelated_ascii_subjects() {
+        let flask = vec!["flask".to_string()];
+        assert!(!Searcher::target_matches_ascii_subject(
+            &flask,
+            "FreeBSD",
+            "https://en.wikipedia.org/wiki/FreeBSD"
+        ));
+        assert!(Searcher::target_matches_ascii_subject(
+            &flask,
+            "Flask (web framework)",
+            "https://en.wikipedia.org/wiki/Flask_(web_framework)"
+        ));
+        let openai = vec!["openai".to_string()];
+        assert!(!Searcher::target_matches_ascii_subject(
+            &openai,
+            "Google Cloud",
+            "https://en.wikipedia.org/wiki/Google_Cloud_Platform"
+        ));
+        assert!(Searcher::target_matches_ascii_subject(
+            &openai,
+            "OpenAI",
+            "https://en.wikipedia.org/wiki/OpenAI"
+        ));
+        assert!(Searcher::target_matches_ascii_subject(
+            &[],
+            "国税庁",
+            "https://ja.wikipedia.org/wiki/%E5%9B%BD%E7%A8%8E%E5%BA%81"
+        ));
     }
 
     #[test]
