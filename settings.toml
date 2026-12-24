@@ -203,7 +203,7 @@ identified_ua = true
 # so public API providers that ask for one can reach the operator.
 # contact = "mailto:you@example.com"
 # Public services with published per-host limits. Other hosts remain parallel.
-host_spacing_overrides = { "api.mwmbl.org" = 1100, "api.openverse.org" = 3100, "crates.io" = 1100, "developer.mozilla.org" = 1100, "eutils.ncbi.nlm.nih.gov" = 434, "export.arxiv.org" = 3100, "gitlab.com" = 1500, "hex.pm" = 1100, "laws.e-gov.go.jp" = 1100, "nominatim.openstreetmap.org" = 1100, "packagist.org" = 1100, "pub.dev" = 1100, "repology.org" = 1100, "rubygems.org" = 1100, "wiby.me" = 1100, "wikidata.org" = 200, "wikipedia.org" = 200 }
+host_spacing_overrides = { "api.dblp.org" = 550, "api.mwmbl.org" = 1100, "api.openverse.org" = 3100, "crates.io" = 1100, "developer.mozilla.org" = 1100, "eutils.ncbi.nlm.nih.gov" = 434, "export.arxiv.org" = 3100, "gitlab.com" = 1500, "hex.pm" = 1100, "laws.e-gov.go.jp" = 1100, "nominatim.openstreetmap.org" = 1100, "packagist.org" = 1100, "pub.dev" = 1100, "repology.org" = 1100, "rubygems.org" = 1100, "wiby.me" = 1100, "wikidata.org" = 200, "wikipedia.org" = 200 }
 # Additional trusted CA bundle for TLS-intercepting proxies (PEM).
 # ca_bundle = "/path/to/proxy-ca.pem"
 request_timeout = 4.0
@@ -1179,6 +1179,16 @@ engine = "openalex"
 # or verifying quota for your deployment.
 disabled = true
 shortcut = "oa"
+categories = ["science", "scientific publications"]
+paging = true
+
+# Dedicated automated DBLP API (CC0 1.0, launched 2026-12-16). Uses
+# app=rustxng_<version> for 2 req/s without a daily cap.
+[[engines]]
+name = "dblp"
+engine = "dblp"
+disabled = false
+shortcut = "dblp"
 categories = ["science", "scientific publications"]
 paging = true
 

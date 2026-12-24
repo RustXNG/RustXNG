@@ -244,6 +244,7 @@ pub fn build(config: &EngineConfig) -> Result<EngineHandle, String> {
         "crates" => crates::Crates::from_config(config)?,
         "crossref" => crossref::Crossref::from_config(config)?,
         "dailymotion" => dailymotion::Dailymotion::from_config(config)?,
+        "dblp" => dblp::Dblp::from_config(config)?,
         "deezer" => deezer::Deezer::from_config(config)?,
         "doc_catalog" => doc_catalog::DocCatalog::from_config(config)?,
         "docker_hub" => docker_hub::DockerHub::from_config(config)?,

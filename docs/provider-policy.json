@@ -1666,7 +1666,7 @@
       ],
       "access_scope": "local_data",
       "review_scope": "Links and titles that projects publish for discovery. No licence to the linked pages is implied.",
-      "source_sha256": "7350163e30c58287795140ca83d7c015fd8e477ce98e42b42d29460e8672bc42"
+      "source_sha256": "3c817c17c1e5bc6572113922967030507f57a394612e11ac8c9f7b5819bb9119"
     },
     "resolver": {
       "request_url": "local://resolver",
@@ -1684,6 +1684,26 @@
       "access_scope": "local_data",
       "review_scope": "Local string formatting of public identifier URLs only. Destination site terms govern any subsequent fetch.",
       "source_sha256": "f33c0a74d4dfa135adeb27b1681a1089bd4ce44f63ace8c364cc92b8ea79cde5"
+    },
+    "dblp": {
+      "request_url": "https://api.dblp.org/v1/search/publ/api",
+      "access_method": "Keyless documented JSON API on dedicated automated host (app self-identification)",
+      "terms_url": "https://blog.dblp.org/2019/11/24/licence-change-to-cc-0/",
+      "documentation_url": "https://blog.dblp.org/2026/12/16/introducing-our-new-dedicated-home-for-automated-api-access-to-dblp/",
+      "review_date": "2026-12-24",
+      "status": "reviewed_allowed_for_scope",
+      "standard_allowed": true,
+      "decision": "dedicated_automated_api_cc0_allowed",
+      "minimum_spacing_ms": 550,
+      "rate_limit_host": "api.dblp.org",
+      "conditions": [
+        "Uses only the dedicated automated API host api.dblp.org/v1 (launched 2026-12-16); robots.txt allows /",
+        "Sends app=rustxng_<version> self-identification per live ratelimit-policy (20 req/10s, 120 req/60s); spaced at 550 ms",
+        "DBLP metadata is CC0 1.0; linked publisher articles retain their own licences"
+      ],
+      "access_scope": "documented_api_with_conditions",
+      "review_scope": "Documented publication metadata search with bounded operational caching. No licence to linked full text is implied.",
+      "source_sha256": "7650d6cc069db11b29b94c45286d06a85e5e64fdc4ccf188cea1721861a59504"
     }
   },
   "engines": {
