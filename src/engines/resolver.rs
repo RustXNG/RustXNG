@@ -46,11 +46,24 @@ const DEFAULTS: EngineDefaults = EngineDefaults {
 
 /// `rfc 9110`, `RFC-9110`, `rfc9110` (1-5 digits).
 static RFC: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i-u)\brfc[- ]?(\d{1,5})").unwrap());
+static CVE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i-u)\bCVE-\d{4}-\d{4,7}\b").unwrap());
+static RUST_ERROR: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i-u)\b(?:error\[(E\d{4})\]|(?:rust|rustc)\s+(?:error\s+)?(E\d{4})\b)").unwrap()
+});
+static HTTP_STATUS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i-u)\b(?:http(?:\s+status)?(?:\s+code)?|status\s+code)\s+([1-5]\d{2})\b")
+        .unwrap()
+});
 /// `pep 8`, `PEP-0008` (1-4 digits).
 static PEP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i-u)\bpep[- ]?(\d{1,4})").unwrap());
-/// arXiv ID `2301.12345` / `2301.12345v2`, optionally with an `arxiv:` prefix.
-static ARXIV: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i-u)(?:\barxiv:)?\b(\d{4}\.\d{4,5}(?:v\d+)?)").unwrap());
+static ARXIV: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"(?i-u)(?:\barxiv:)?\b((?:\d{4}\.\d{4,5}|",
+        r"(?:astro-ph|cond-mat|cs|gr-qc|hep-ex|hep-lat|hep-ph|hep-th|math|math-ph|",
+        r"nlin|nucl-ex|nucl-th|physics|quant-ph|q-bio|q-fin|stat)/\d{7})(?:v\d+)?)\b"
+    ))
+    .unwrap()
+});
 /// A DOI `10.<registrant>/<suffix>`, optionally with a `doi:` prefix.
 static DOI: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)(?:doi:\s*)?(?-u:\b)10\.[0-9]{4,9}/[A-Za-z0-9\-._~:/?#@!$&()*+,;=%]+").unwrap()
@@ -367,7 +380,56 @@ pub fn resolve_identifiers(query: &str) -> Vec<SearchResult> {
     let mut hits: Vec<Hit> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
 
+    for m in CVE.find_iter(query) {
+        let id = m.as_str().to_ascii_uppercase();
+        push(
+            &mut hits,
+            &mut seen,
+            m.start(),
+            format!("https://nvd.nist.gov/vuln/detail/{id}"),
+            id.clone(),
+            format!("National Vulnerability Database entry for {id}."),
+        );
+    }
+    for cap in RUST_ERROR.captures_iter(query) {
+        let m = cap.get(1).or_else(|| cap.get(2)).unwrap();
+        let code = m.as_str().to_ascii_uppercase();
+        push(
+            &mut hits,
+            &mut seen,
+            m.start(),
+            format!("https://doc.rust-lang.org/error_codes/{code}.html"),
+            format!("Rust error {code}"),
+            format!("Rust compiler explanation for {code}."),
+        );
+    }
+    for cap in HTTP_STATUS.captures_iter(query) {
+        let code = cap[1].parse::<u16>().unwrap();
+        if matches!(code, 100..=103 | 200..=208 | 226 | 300..=308 | 400..=418 | 421..=426 | 428 | 429 | 431 | 451 | 500..=508 | 510 | 511)
+        {
+            push(
+                &mut hits,
+                &mut seen,
+                cap.get(0).unwrap().start(),
+                format!(
+                    "https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Status/{code}"
+                ),
+                format!("HTTP {code}"),
+                format!("MDN reference for HTTP status code {code}."),
+            );
+        }
+    }
+
+    let mentions_rust = mentions(query, "rust");
     for cap in RFC.captures_iter(query) {
+        // Rust and the IETF number their RFCs independently.
+        if mentions_rust
+            && !["ietf", "http", "tls", "oauth", "dns", "tcp", "udp", "smtp"]
+                .iter()
+                .any(|word| mentions(query, word))
+        {
+            break;
+        }
         let m = cap.get(0).unwrap();
         if glued_before(query, m.start()) || glued_after(query, m.end(), &['-', '_']) {
             continue;
@@ -416,9 +478,9 @@ pub fn resolve_identifiers(query: &str) -> Vec<SearchResult> {
         {
             continue;
         }
-        let id = &cap[1];
-        // Modern arXiv IDs encode YYMM.NNNN[N][vM], so month must be 01..=12.
-        let Ok(month) = id[2..4].parse::<u8>() else {
+        let id = cap[1].to_ascii_lowercase();
+        let number = id.rsplit('/').next().unwrap();
+        let Ok(month) = number[2..4].parse::<u8>() else {
             continue;
         };
         if !(1..=12).contains(&month) {
@@ -496,7 +558,6 @@ pub fn resolve_identifiers(query: &str) -> Vec<SearchResult> {
         }
     }
 
-    let mentions_rust = mentions(query, "rust");
     for m in CRATE.find_iter(query) {
         if glued_before(query, m.start()) {
             continue;
@@ -609,6 +670,63 @@ mod tests {
             urls("what is RFC 9110?"),
             ["https://www.rfc-editor.org/rfc/rfc9110"]
         );
+    }
+
+    #[test]
+    fn resolves_cve_ids() {
+        for id in ["CVE-2024-1234", "CVE-2024-1234567"] {
+            assert_eq!(
+                urls(&id.to_lowercase()),
+                [format!("https://nvd.nist.gov/vuln/detail/{id}")]
+            );
+        }
+        assert!(urls("CVE-2024-123 CVE-2024-12345678").is_empty());
+    }
+
+    #[test]
+    fn requires_rust_error_context() {
+        for query in ["error[E0382]", "rust e0382", "RUSTC error E0382"] {
+            assert_eq!(
+                urls(query),
+                ["https://doc.rust-lang.org/error_codes/E0382.html"]
+            );
+        }
+        assert!(urls("Intel E1000").is_empty());
+    }
+
+    #[test]
+    fn resolves_only_anchored_known_http_codes() {
+        for query in [
+            "http 404",
+            "HTTP status code 404",
+            "status code 404",
+            "HTTP code 404",
+        ] {
+            assert_eq!(
+                urls(query),
+                ["https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Status/404"]
+            );
+        }
+        for query in ["http 999", "http 419", "http 509", "my error 404"] {
+            assert!(urls(query).is_empty());
+        }
+    }
+
+    #[test]
+    fn separates_rust_and_ietf_rfcs() {
+        assert!(urls("rust rfc 1234").is_empty());
+        assert_eq!(
+            urls("ietf http rfc 9110 rust"),
+            ["https://www.rfc-editor.org/rfc/rfc9110"]
+        );
+    }
+
+    #[test]
+    fn resolves_legacy_arxiv_ids() {
+        for id in ["math/0309136", "hep-th/9901001v2", "cs/0601001"] {
+            assert_eq!(urls(id), [format!("https://arxiv.org/abs/{id}")]);
+        }
+        assert!(urls("foo/0309136 math/0313136 cs/06010012").is_empty());
     }
 
     #[test]

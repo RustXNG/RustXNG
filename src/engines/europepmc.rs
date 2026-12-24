@@ -24,7 +24,8 @@ const DEFAULTS: EngineDefaults = EngineDefaults {
 const SEARCH_URL: &str = "https://www.ebi.ac.uk/europepmc/webservices/rest/search";
 const ARTICLE_URL: &str = "https://europepmc.org/article/";
 const PAGE_SIZE: u32 = 20;
-const MAX_PAGE_SIZE: u32 = 1000;
+// Stateless requests cannot reuse nextCursorMark. Bound the prefix to 100 core records.
+const MAX_PAGE: u32 = 5;
 
 /// Europe PMC life sciences literature search.
 pub struct EuropePmc {
@@ -44,13 +45,18 @@ impl Engine for EuropePmc {
         &self.meta
     }
 
+    fn is_applicable(&self, query: &Query) -> bool {
+        query.pageno <= MAX_PAGE
+    }
+
     fn build_request(&self, query: &Query, pageno: u32) -> Result<EngineRequest, EngineError> {
-        // Upstream stores the nextCursorMark the API returns in a cache and
-        // sends it for the following pages. The frozen interface has no cache,
-        // so a page is fetched together with all preceding ones and parse skips
-        // them (the API has no plain page parameter).
+        if pageno > MAX_PAGE {
+            return Err(EngineError::Message(format!(
+                "Europe PMC supports pages 1 through {MAX_PAGE}"
+            )));
+        }
         let base = self.meta.base_url.as_deref().unwrap_or(SEARCH_URL);
-        let size = (PAGE_SIZE * pageno.max(1)).min(MAX_PAGE_SIZE);
+        let size = PAGE_SIZE * pageno.max(1);
         let pairs: Vec<(&str, String)> = vec![
             ("query", query.query_text()),
             ("format", "json".to_string()),
@@ -68,6 +74,9 @@ impl Engine for EuropePmc {
         response: &EngineResponse,
         query: &Query,
     ) -> Result<Vec<EngineItem>, EngineError> {
+        if !self.is_applicable(query) {
+            return Ok(Vec::new());
+        }
         let json = response.json()?;
         let items = match json_path(&json, "resultList.result").and_then(|value| value.as_array()) {
             Some(items) => items,
@@ -204,6 +213,46 @@ mod tests {
         let response = EngineResponse::new(200, SEARCH_URL, b"{}".to_vec());
         let query = Query::parse("rust", &crate::engine::EngineRegistry::default(), &[]);
         assert!(engine().parse(&response, &query).unwrap().is_empty());
+    }
+
+    #[test]
+    fn bounds_the_stateless_window() {
+        let engine = engine();
+        let mut query = Query::parse("rust", &crate::engine::EngineRegistry::default(), &[]);
+        assert_eq!(
+            engine.build_request(&query, 1).unwrap().url,
+            format!("{SEARCH_URL}?query=rust&format=json&resultType=core&pageSize=20")
+        );
+        assert!(
+            engine
+                .build_request(&query, MAX_PAGE)
+                .unwrap()
+                .url
+                .ends_with("pageSize=100")
+        );
+        for page in [MAX_PAGE + 1, u32::MAX] {
+            query.pageno = page;
+            assert!(!engine.is_applicable(&query));
+            assert!(engine.build_request(&query, page).is_err());
+        }
+    }
+
+    #[test]
+    fn skips_the_first_page_on_page_two() {
+        let mut query = Query::parse("rust", &crate::engine::EngineRegistry::default(), &[]);
+        query.pageno = 2;
+        let records: Vec<_> = (1..=21)
+            .map(|id| {
+                serde_json::json!({
+                    "id": id.to_string(), "source": "MED", "title": "Article"
+                })
+            })
+            .collect();
+        let body = serde_json::json!({"resultList":{"result":records}});
+        let response = EngineResponse::new(200, SEARCH_URL, body.to_string().into_bytes());
+        let items = engine().parse(&response, &query).unwrap();
+        assert_eq!(items.len(), 1);
+        assert!(matches!(&items[0], EngineItem::Result(result) if result.url.ends_with("/MED/21")));
     }
 
     #[test]

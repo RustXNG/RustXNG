@@ -332,12 +332,31 @@ pub fn official_entity_search_url(query: &str, language: &str) -> Option<String>
     (!term.is_empty()).then(|| wbsearchentities_url(&term, language))
 }
 
+fn label_matches_term(label: &str, term: &str) -> bool {
+    let label = label.to_lowercase();
+    let term = term.to_lowercase();
+    // Keep hyphenated names intact so a shared prefix cannot identify a different entity.
+    label.match_indices(&term).any(|(start, _)| {
+        let boundary = |c: char| c.is_whitespace() || "(),（）".contains(c);
+        label[..start].chars().next_back().is_none_or(boundary)
+            && label[start + term.len()..]
+                .chars()
+                .next()
+                .is_none_or(boundary)
+    })
+}
+
 /// Candidate `(QID, label)` pairs from a `wbsearchentities` response, at
 /// most `limit`. Only items (`Q...`) are kept, not properties or lexemes.
 pub fn parse_wbsearchentities(json: &serde_json::Value, limit: usize) -> Vec<(String, String)> {
     let Some(entries) = json.get("search").and_then(|value| value.as_array()) else {
         return Vec::new();
     };
+    let term = json
+        .pointer("/searchinfo/search")
+        .and_then(|value| value.as_str())
+        .map(str::trim)
+        .filter(|term| !term.is_empty());
     entries
         .iter()
         .filter_map(|entry| {
@@ -350,6 +369,9 @@ pub fn parse_wbsearchentities(json: &serde_json::Value, limit: usize) -> Vec<(St
                 .get("label")
                 .and_then(|value| value.as_str())
                 .unwrap_or(id);
+            if term.is_some_and(|term| !label_matches_term(label, term)) {
+                return None;
+            }
             Some((id.to_string(), label.to_string()))
         })
         .take(limit)
@@ -882,6 +904,21 @@ mod tests {
             Some(wbsearchentities_url("気象庁", "ja"))
         );
         assert_eq!(official_entity_search_url("公式", "ja"), None);
+    }
+
+    #[test]
+    fn filters_unrelated_labels_before_limiting_candidates() {
+        let json = serde_json::json!({"searchinfo":{"search":"Vercel"}, "search":[
+            {"id":"Q1","label":"Vercel-Villedieu-le-Camp"},
+            {"id":"Q2","label":"Unrelated agency"},
+            {"id":"Q3","label":"vercel Inc."}
+        ]});
+        assert_eq!(
+            parse_wbsearchentities(&json, 1),
+            [("Q3".into(), "vercel Inc.".into())]
+        );
+        assert!(!label_matches_term("韓国気象庁", "気象庁"));
+        assert!(label_matches_term("気象庁（日本）", "気象庁"));
     }
 
     #[test]
