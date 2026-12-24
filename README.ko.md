@@ -200,7 +200,7 @@ auth_token = "change-me"
 - **Docker**(Linux AMD64 / ARM64, [GHCR](https://github.com/orgs/RustXNG/packages/container/package/rustxng)):
 
   <!-- x-release-please-start-version -->
-  안정 버전은 `latest`, 버전 고정은 `ghcr.io/rustxng/rustxng:1.4.0`처럼 지정하세요.
+  안정 버전은 `latest`, 버전 고정은 `ghcr.io/rustxng/rustxng:1.4.1`처럼 지정하세요.
   <!-- x-release-please-end -->
 
   ```bash

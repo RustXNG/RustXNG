@@ -3,6 +3,13 @@
 
 このファイルの形式は [Keep a Changelog](https://keepachangelog.com/ja/1.1.0/) に従います。バージョニング方針は本文末尾の「セマンティックバージョニング」を参照してください。
 
+## [1.4.1](https://github.com/RustXNG/RustXNG/compare/v1.4.0...v1.4.1) (2026-12-24)
+
+
+### Bug Fixes
+
+* **doc_catalog:** preserve title hits, separate Korean, validate URLs ([#219](https://github.com/RustXNG/RustXNG/issues/219)) ([6e7f5dd](https://github.com/RustXNG/RustXNG/commit/6e7f5dd95801e878c9752f64f9eb84fe931fb78c))
+
 ## [1.4.0](https://github.com/RustXNG/RustXNG/compare/v1.3.0...v1.4.0) (2026-12-23)
 
 
