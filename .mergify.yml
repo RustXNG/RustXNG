@@ -10,6 +10,9 @@ merge_protections_settings:
     - -draft
     - -conflict
     - -closed
+    - '-title ~= (?i)^chore\(.*\): release'
+    - -body ~= (?i)generated with \[Release Please\]
+    - -head ~= (?i)^release-please(?:[-/]|$)
     - -label = merge:hold
     - -label = needs-design
     - -label = needs-ci
@@ -50,6 +53,9 @@ queue_rules:
       - -draft
       - -conflict
       - -closed
+      - '-title ~= (?i)^chore\(.*\): release'
+      - -body ~= (?i)generated with \[Release Please\]
+      - -head ~= (?i)^release-please(?:[-/]|$)
       - -label = merge:hold
       - -label = needs-design
       - -label = needs-ci
