@@ -137,8 +137,8 @@ impl Engine for GitHubCode {
             if !is_http_url(&url) || name.is_empty() {
                 continue;
             }
-            let repository = item.get("repository").cloned().unwrap_or_default();
-            let full_name = json_str(&repository, "full_name");
+            let repository = &item["repository"];
+            let full_name = json_str(repository, "full_name");
             let title = if full_name.is_empty() {
                 name
             } else {
@@ -147,9 +147,9 @@ impl Engine for GitHubCode {
             let code = self.extract_code(item).join("\n");
             results.push(
                 ResultBuilder::new(url, title)
-                    .content(json_str(&repository, "description"))
+                    .content(json_str(repository, "description"))
                     .metadata("filename", json_str(item, "path"))
-                    .metadata("repository", json_str(&repository, "html_url"))
+                    .metadata("repository", json_str(repository, "html_url"))
                     .metadata("code", code)
                     .build(),
             );

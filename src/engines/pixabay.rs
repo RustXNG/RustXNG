@@ -115,8 +115,8 @@ impl Engine for Pixabay {
                     results.push(
                         ResultBuilder::new(url, title)
                             .content(json_str(item, "description"))
-                            .image(sources.last().cloned().unwrap_or_default())
-                            .thumbnail(sources.first().cloned().unwrap_or_default())
+                            .image(sources.last().copied().unwrap_or_default())
+                            .thumbnail(sources.first().copied().unwrap_or_default())
                             .template(Template::Images)
                             .build(),
                     );
@@ -147,7 +147,7 @@ impl Engine for Pixabay {
 /// quality levels are ordered ascending. This port ranks the known Pixabay
 /// source names explicitly instead, which is order independent; unknown names
 /// sort after the known ones.
-fn ordered_sources(item: &serde_json::Value) -> Vec<String> {
+fn ordered_sources(item: &serde_json::Value) -> Vec<&str> {
     const QUALITY: &[&str] = &[
         "tiny",
         "small",
@@ -171,7 +171,6 @@ fn ordered_sources(item: &serde_json::Value) -> Vec<String> {
     });
     keys.into_iter()
         .filter_map(|key| object.get(key).and_then(serde_json::Value::as_str))
-        .map(str::to_string)
         .filter(|url| !url.is_empty())
         .collect()
 }

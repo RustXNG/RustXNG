@@ -504,31 +504,33 @@ const MAX_RAW_CONTENT_LIMIT: usize = 10;
 
 /// Keep at most MAX hits per host, best first.
 fn cap_per_host(hits: Vec<Hit>, max: usize) -> Vec<Hit> {
-    let hosts: std::collections::HashSet<_> = hits
+    let hosts: Vec<String> = hits
         .iter()
-        .filter_map(|hit| {
+        .map(|hit| {
             url::Url::parse(&hit.url)
-                .ok()?
-                .host_str()
-                .map(str::to_owned)
+                .ok()
+                .and_then(|parsed| parsed.host_str().map(str::to_owned))
+                .unwrap_or_default()
         })
         .collect();
-    if hosts.len() <= 1 {
+    let mut first: Option<&str> = None;
+    let multi_host = hosts
+        .iter()
+        .filter(|host| !host.is_empty())
+        .any(|host| *first.get_or_insert(host.as_str()) != host.as_str());
+    if !multi_host {
         return hits;
     }
     let mut counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     hits.into_iter()
-        .filter(|hit| {
-            let host = url::Url::parse(&hit.url)
-                .ok()
-                .and_then(|parsed| parsed.host_str().map(str::to_string))
-                .unwrap_or_default();
+        .zip(hosts)
+        .filter_map(|(hit, host)| {
             let count = counts.entry(host).or_insert(0);
             if *count >= max {
-                return false;
+                return None;
             }
             *count += 1;
-            true
+            Some(hit)
         })
         .collect()
 }

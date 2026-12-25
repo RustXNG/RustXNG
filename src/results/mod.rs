@@ -1417,23 +1417,30 @@ pub fn host_of(url: &str) -> Option<String> {
 
 /// Whether [host] is [domain] itself or one of its subdomains.
 pub fn domain_matches(host: &str, domain: &str) -> bool {
-    let domain = normalize_domain(domain);
-    !domain.is_empty() && (host == domain || host.ends_with(&format!(".{domain}")))
+    let stripped = strip_domain_wrapper(domain);
+    if stripped.is_empty() {
+        return false;
+    }
+    let normalized: std::borrow::Cow<'_, str> = if stripped
+        .bytes()
+        .all(|b| b.is_ascii() && !b.is_ascii_uppercase())
+    {
+        std::borrow::Cow::Borrowed(stripped)
+    } else {
+        std::borrow::Cow::Owned(stripped.to_lowercase())
+    };
+    host.strip_suffix(normalized.as_ref())
+        .is_some_and(|prefix| prefix.is_empty() || prefix.ends_with('.'))
 }
 
-pub(crate) fn normalize_domain(domain: &str) -> String {
-    domain
+fn strip_domain_wrapper(domain: &str) -> &str {
+    let domain = domain
         .trim()
         .trim_start_matches("http://")
-        .trim_start_matches("https://")
-        .split('/')
-        .next()
-        .unwrap_or(domain)
-        .split(':')
-        .next()
-        .unwrap_or(domain)
-        .trim_start_matches("www.")
-        .to_lowercase()
+        .trim_start_matches("https://");
+    let domain = domain.split('/').next().unwrap_or(domain);
+    let domain = domain.split(':').next().unwrap_or(domain);
+    domain.trim_start_matches("www.")
 }
 
 fn domain_allowed(url: &str, include: &[String], exclude: &[String]) -> bool {

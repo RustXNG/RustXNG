@@ -1686,18 +1686,13 @@ pub(crate) fn order_results(results: &mut Vec<SearchResult>) {
     // 比例するメモリ帯域を使う。usize の並べ替えなら同じ回数でも定数分の
     // 1/30 ほどで済み、最後に一度だけ実体を並べ替えられる。
     let mut grouped: Vec<usize> = Vec::with_capacity(results.len());
-    let mut positions: HashMap<String, GroupState> = HashMap::new();
+    let mut positions: HashMap<(&str, &'static str, bool), GroupState> = HashMap::new();
 
     for (sequence, result) in results.iter().enumerate() {
-        let category = format!(
-            "{}:{}:{}",
-            result.category,
+        let category = (
+            result.category.as_str(),
             result.template.as_str(),
-            if result.thumbnail.is_some() || result.img_src.is_some() {
-                "img"
-            } else {
-                ""
-            }
+            result.thumbnail.is_some() || result.img_src.is_some(),
         );
         let group = positions.get(&category).copied();
         match group {
