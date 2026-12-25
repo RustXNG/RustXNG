@@ -76,12 +76,14 @@ impl Engine for Deezer {
             }
             let artist = json_str(item, "artist.name");
             let album = json_str(item, "album.title");
-            let content = [artist.clone(), album.clone(), title.clone()]
-                .iter()
-                .filter(|part| !part.is_empty())
-                .cloned()
-                .collect::<Vec<_>>()
-                .join(" - ");
+            let mut content = String::with_capacity(artist.len() + album.len() + title.len() + 6);
+            for part in [&artist, &album] {
+                if !part.is_empty() {
+                    content.push_str(part);
+                    content.push_str(" - ");
+                }
+            }
+            content.push_str(&title);
             results.push(
                 ResultBuilder::new(url, title)
                     .content(content)
