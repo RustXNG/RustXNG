@@ -1011,7 +1011,8 @@ pub(super) fn score_candidate(
         }
         raw += mdn_off_topic_penalty(query, &result.url)
             + tag_archive_penalty(query, &result.url)
-            + generic_wikipedia_penalty(query, &result.url, &result.title);
+            + generic_wikipedia_penalty(query, &result.url, &result.title)
+            + live_utility_authority_adjustment(query, &result.url);
         if result.engines.iter().any(|engine| engine == "resolver") {
             raw = raw.max(1.0);
         }
@@ -1896,6 +1897,64 @@ fn generic_wikipedia_penalty(query: &str, url: &str, title: &str) -> f64 {
     } else {
         -0.35
     }
+}
+
+/// Adjusts authority on Japanese live-utility queries (weather forecasts and
+/// stock quotes) so primary Japanese forecast/finance portals beat unrelated
+/// overseas sites and encyclopedia pages.
+fn live_utility_authority_adjustment(query: &str, url: &str) -> f64 {
+    let Some(host) = host_of(url) else {
+        return 0.0;
+    };
+    let lower = query.to_lowercase();
+    if lower.contains("wikipedia")
+        || ascii_words(&lower).any(|word| word == "wiki")
+        || ["とは", "意味", "仕組み"].iter().any(|w| lower.contains(w))
+    {
+        return 0.0;
+    }
+    const JA_WEATHER_DOMAINS: &[&str] = &[
+        "jma.go.jp",
+        "tenki.jp",
+        "weather.yahoo.co.jp",
+        "weathernews.jp",
+    ];
+    const JA_FINANCE_DOMAINS: &[&str] = &[
+        "finance.yahoo.co.jp",
+        "kabutan.jp",
+        "nikkei.com",
+        "minkabu.jp",
+        "irbank.net",
+        "bloomberg.co.jp",
+    ];
+    let weather_query = ["天気予報", "天気", "気温"]
+        .iter()
+        .any(|word| lower.contains(word));
+    let stock_query = ["株価", "株価チャート"]
+        .iter()
+        .any(|word| lower.contains(word));
+    if weather_query {
+        if JA_WEATHER_DOMAINS
+            .iter()
+            .any(|domain| domain_matches(&host, domain))
+        {
+            return 0.35;
+        }
+        if host.ends_with(".wikipedia.org") {
+            return -0.25;
+        }
+    } else if stock_query {
+        if JA_FINANCE_DOMAINS
+            .iter()
+            .any(|domain| domain_matches(&host, domain))
+        {
+            return 0.35;
+        }
+        if host.ends_with(".wikipedia.org") {
+            return -0.25;
+        }
+    }
+    0.0
 }
 
 /// Penalty for a Wikipedia edition that does not match the query language.
@@ -4221,5 +4280,62 @@ mod tests {
         for broken in [f64::NAN, f64::INFINITY, -1.0, 0.0] {
             assert_eq!(fused_position(&[1.0, broken]), 1.0, "{broken}");
         }
+    }
+
+    #[test]
+    fn japanese_weather_and_stock_queries_prefer_primary_portals_over_noise_and_wiki() {
+        let yahoo_weather = authority_total(
+            "東京 天気",
+            "https://weather.yahoo.co.jp/weather/jp/13/4410.html",
+            "東京都の天気 - Yahoo!天気・災害",
+            &["mwmbl"],
+        );
+        let overseas_noise = authority_total(
+            "東京 天気",
+            "https://spaceref.com/ja/weather/tokyo",
+            "東京 天気",
+            &["mwmbl"],
+        );
+        let wiki_tokyo = authority_total(
+            "大阪 天気予報",
+            "https://ja.wikipedia.org/wiki/大阪",
+            "大阪 - Wikipedia",
+            &["wikipedia"],
+        );
+        let tenki_osaka = authority_total(
+            "大阪 天気予報",
+            "https://tenki.jp/forecast/6/30/",
+            "大阪府の天気予報",
+            &["mwmbl"],
+        );
+        assert!(yahoo_weather > overseas_noise);
+        assert!(tenki_osaka > wiki_tokyo);
+
+        let yahoo_finance = authority_total(
+            "任天堂 株価",
+            "https://finance.yahoo.co.jp/quote/7974.T",
+            "任天堂(株)【7974】：株価",
+            &["mwmbl"],
+        );
+        let wiki_nintendo = authority_total(
+            "任天堂 株価",
+            "https://ja.wikipedia.org/wiki/任天堂",
+            "任天堂 - Wikipedia",
+            &["wikipedia"],
+        );
+        assert!(yahoo_finance > wiki_nintendo);
+
+        // Explicit encyclopedia/definition queries are never penalized.
+        assert_eq!(
+            live_utility_authority_adjustment(
+                "天気 wikipedia",
+                "https://ja.wikipedia.org/wiki/天気"
+            ),
+            0.0
+        );
+        assert_eq!(
+            live_utility_authority_adjustment("株価 とは", "https://ja.wikipedia.org/wiki/株価"),
+            0.0
+        );
     }
 }

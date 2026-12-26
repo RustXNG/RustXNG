@@ -52,6 +52,10 @@ pub trait Answerer: Send + Sync {
     }
     /// Keywords that select the answerer (the first query word is matched).
     fn keywords(&self) -> &'static [&'static str];
+    /// Whether this answerer applies to `query` (defaults to matching the first word).
+    fn matches(&self, query: &str) -> bool {
+        first_keyword(query).is_some_and(|keyword| self.keywords().contains(&keyword))
+    }
     /// The synchronous answer; empty when the query is not for this answerer.
     fn answer(&self, _query: &str, _context: &AnswerContext) -> Vec<String> {
         Vec::new()
@@ -106,11 +110,11 @@ pub async fn ask(
     query: &str,
     context: &AnswerContext,
 ) -> Vec<String> {
-    let Some(keyword) = first_keyword(query) else {
+    if query.trim().is_empty() {
         return Vec::new();
-    };
+    }
     let mut answers = Vec::new();
-    for answerer in matching(answerers, keyword) {
+    for answerer in answerers.iter().filter(|a| a.matches(query)) {
         answers.extend(answerer.answer_async(query, context).await);
     }
     answers
@@ -124,11 +128,11 @@ pub fn ask_sync(
     query: &str,
     context: &AnswerContext,
 ) -> Vec<String> {
-    let Some(keyword) = first_keyword(query) else {
+    if query.trim().is_empty() {
         return Vec::new();
-    };
+    }
     let mut answers = Vec::new();
-    for answerer in matching(answerers, keyword) {
+    for answerer in answerers.iter().filter(|a| a.matches(query)) {
         answers.extend(answerer.answer(query, context));
     }
     answers

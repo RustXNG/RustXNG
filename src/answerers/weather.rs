@@ -21,8 +21,8 @@ use crate::engine::EngineRequest;
 use crate::engine::util::query_string;
 use crate::network::Network;
 
-/// The keyword that triggers the answerer.
-pub const KEYWORDS: &[&str] = &["weather"];
+/// The keywords that trigger the answerer.
+pub const KEYWORDS: &[&str] = &["weather", "天気", "天気予報"];
 
 /// The geocoding endpoint (upstream 'geo_url').
 pub const GEOCODING_URL: &str = "https://geocoding-api.open-meteo.com/v1/search";
@@ -83,6 +83,9 @@ impl Answerer for Weather {
     fn keywords(&self) -> &'static [&'static str] {
         KEYWORDS
     }
+    fn matches(&self, query: &str) -> bool {
+        extract_place(query).is_some()
+    }
     fn answer_async<'a>(
         &'a self,
         query: &'a str,
@@ -93,18 +96,15 @@ impl Answerer for Weather {
             let Some(network) = context.network.clone() else {
                 return Vec::new();
             };
-            let place = query
-                .split_whitespace()
-                .skip(1)
-                .collect::<Vec<&str>>()
-                .join(" ");
-            if place.is_empty() {
+            let Some(place) = extract_place(query) else {
                 return Vec::new();
-            }
-            let locale = if context.locale.is_empty() {
-                "en"
-            } else {
+            };
+            let locale = if !context.locale.is_empty() {
                 context.locale.as_str()
+            } else if !query.is_ascii() {
+                "ja"
+            } else {
+                "en"
             };
             match weather_for(&network, &place, locale).await {
                 Some(answer) => vec![answer],
@@ -112,6 +112,82 @@ impl Answerer for Weather {
             }
         })
     }
+}
+
+/// Extracts a place name from `"weather <place>"` or Japanese `"<place> 天気(予報)"` queries.
+pub fn extract_place(query: &str) -> Option<String> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let words: Vec<&str> = trimmed.split_whitespace().collect();
+    if words.first().copied() == Some("weather") {
+        let place = words[1..].join(" ");
+        return (!place.is_empty()).then_some(place);
+    }
+    const JA_TRIGGERS: &[&str] = &["天気予報", "天気"];
+    const JA_NON_PLACE: &[&str] = &[
+        "とは",
+        "意味",
+        "仕組み",
+        "wikipedia",
+        "wiki",
+        "サイト",
+        "アプリ",
+        "記号",
+        "図",
+        "予報士",
+    ];
+    let lower = trimmed.to_lowercase();
+    if JA_NON_PLACE.iter().any(|word| lower.contains(word)) {
+        return None;
+    }
+    const JA_TIME_FILLER: &[&str] = &["今日", "明日", "明後日", "今週", "週間", "現在", "今"];
+    let clean_place = |raw: &str| -> Option<String> {
+        let mut s = raw.trim().trim_matches('の').trim();
+        for filler in JA_TIME_FILLER {
+            s = s.strip_prefix(filler).unwrap_or(s).trim();
+            s = s.strip_suffix(filler).unwrap_or(s).trim();
+            s = s.trim_matches('の').trim();
+        }
+        if s.is_empty() || s.chars().count() > 40 || JA_TRIGGERS.contains(&s) {
+            None
+        } else {
+            Some(s.to_string())
+        }
+    };
+    if words.len() == 1 {
+        let word = words[0];
+        for trigger in JA_TRIGGERS {
+            if let Some(prefix) = word.strip_suffix(trigger) {
+                return clean_place(prefix);
+            }
+        }
+        return None;
+    }
+    let mut saw_trigger = false;
+    let mut parts = Vec::new();
+    for word in words {
+        if JA_TRIGGERS.contains(&word) {
+            saw_trigger = true;
+            continue;
+        }
+        if let Some(prefix) = JA_TRIGGERS.iter().find_map(|t| word.strip_suffix(t)) {
+            saw_trigger = true;
+            if let Some(p) = clean_place(prefix) {
+                parts.push(p);
+            }
+            continue;
+        }
+        if JA_TIME_FILLER.contains(&word) {
+            continue;
+        }
+        parts.push(word.trim_end_matches('の').to_string());
+    }
+    if !saw_trigger || parts.is_empty() || parts.len() > 2 {
+        return None;
+    }
+    clean_place(&parts.join(" "))
 }
 
 /// The answer for a place: "Berlin: 21.4 °C, partly cloudy, wind 12.3 km/h".
@@ -474,5 +550,20 @@ mod tests {
         assert!(answers.is_empty());
         // The synchronous entry point has no answer either.
         assert!(answerer.answer("weather Berlin", &context()).is_empty());
+    }
+
+    #[test]
+    fn extract_place_supports_english_and_japanese_weather_queries() {
+        assert_eq!(extract_place("weather Tokyo"), Some("Tokyo".into()));
+        assert_eq!(extract_place("東京 天気"), Some("東京".into()));
+        assert_eq!(extract_place("大阪 天気予報"), Some("大阪".into()));
+        assert_eq!(extract_place("天気 札幌"), Some("札幌".into()));
+        assert_eq!(extract_place("東京の天気"), Some("東京".into()));
+        assert_eq!(extract_place("今日の東京 天気予報"), Some("東京".into()));
+        assert_eq!(extract_place("天気"), None);
+        assert_eq!(extract_place("天気予報とは"), None);
+        assert_eq!(extract_place("東京 天気 wikipedia"), None);
+        assert!(Weather.matches("東京 天気"));
+        assert!(!Weather.matches("天気予報 仕組み"));
     }
 }
