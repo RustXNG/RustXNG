@@ -8,17 +8,20 @@
 use std::collections::HashMap;
 
 use super::{RankingOptions, SearchResult, content_host, domain_matches, host_of};
+use crate::localindex::tokenizer::fold_width;
 use crate::query::{
-    Freshness, QueryUnderstanding, RankingHints, SearchIntent, contains_concept, query_language,
+    CJK_STOP_TERMS, Freshness, JA_ENDINGS, JA_PARTICLES, KO_PARTICLES, QueryUnderstanding,
+    RankingHints, SearchIntent, asks_for_formula, contains_concept, is_cjk, is_stopword,
+    mentions_official_ja, mentions_plan_ja, query_language, singular,
 };
 use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
 use rmcp::schemars::{self, JsonSchema};
 use serde::{Deserialize, Serialize};
 
-/// Lowercase query terms (latin words of 3+ plus common 2-char tech tokens,
-/// and CJK bigrams split at whitespace, punctuation, and script boundaries).
+/// Returns lowercase Latin words, versions and names such as "c++", plus CJK
+/// bigrams from segments cut at particles, punctuation and script boundaries.
 pub fn query_terms(text: &str) -> Vec<String> {
-    let lower = text.to_lowercase();
+    let lower = fold_width(text).to_lowercase();
     let terms = terms_of(&strip_official_filler(&lower));
     // A bare "公式" query has nothing else to rank by.
     if terms.is_empty() {
@@ -30,12 +33,21 @@ pub fn query_terms(text: &str) -> Vec<String> {
 
 /// Drops official-site intent words, which third-party titles repeat freely.
 fn strip_official_filler(lower: &str) -> String {
-    let mut kept = Vec::new();
+    if asks_for_formula(lower) {
+        return lower.to_owned();
+    }
+    let mut kept = String::with_capacity(lower.len());
     let mut after_official = false;
-    for word in lower.split(|c: char| !c.is_alphanumeric()) {
-        if word.is_empty() {
-            continue;
-        }
+    let mut rest = lower;
+    // Separators stay in place because "c++" and "3.12" depend on them.
+    while let Some(start) = rest.find(char::is_alphanumeric) {
+        kept.push_str(&rest[..start]);
+        let word = &rest[start..];
+        let end = word
+            .find(|c: char| !c.is_alphanumeric())
+            .unwrap_or(word.len());
+        let (word, tail) = word.split_at(end);
+        rest = tail;
         if after_official
             && matches!(
                 word,
@@ -54,87 +66,355 @@ fn strip_official_filler(lower: &str) -> String {
                 .filter(|stem| !stem.ends_with(['の', '非']))
         });
         after_official = word == "official" || stem.is_some();
-        let word = match stem {
+        kept.push_str(match stem {
             Some(stem) if !stem.ends_with('非') => stem.strip_suffix('の').unwrap_or(stem),
             _ if word == "official" => "",
             _ => word,
-        };
-        if !word.is_empty() {
-            kept.push(word);
-        }
+        });
     }
-    kept.join(" ")
+    kept.push_str(rest);
+    kept
+}
+
+fn is_latin(c: char) -> bool {
+    c.is_alphanumeric() && !is_cjk(c)
 }
 
 fn terms_of(lower: &str) -> Vec<String> {
+    let chars: Vec<char> = lower.chars().collect();
+    let latin_at = |index: usize| chars.get(index).copied().is_some_and(is_latin);
+    let digit_at = |index: usize| chars.get(index).is_some_and(char::is_ascii_digit);
     let mut terms: Vec<String> = Vec::new();
-    for word in lower.split(|character: char| !character.is_alphanumeric()) {
-        if word.is_empty() {
+    let mut index = 0;
+    while index < chars.len() {
+        let start = index;
+        if !chars[index].is_alphanumeric() {
+            index += 1;
             continue;
         }
-        // A title like "Rust" still matches the topic in "Rustとは".
-        let topic = word.find(|ch: char| !ch.is_ascii()).and_then(|i| {
-            let (prefix, suffix) = word.split_at(i);
-            matches!(suffix, "とは" | "入門" | "使い方" | "の使い方").then_some(prefix)
-        });
-        for term in std::iter::once(word).chain(topic) {
-            if term.chars().count() >= 3
-                || matches!(
-                    term,
-                    "go" | "js" | "ts" | "jr" | "ai" | "ml" | "db" | "ui" | "os"
-                )
+        if is_cjk(chars[index]) {
+            while chars
+                .get(index)
+                .is_some_and(|&c| c.is_alphanumeric() && is_cjk(c))
             {
-                terms.push(term.to_string());
+                index += 1;
             }
+            let counter = start > 0 && chars[start - 1].is_ascii_digit();
+            for segment in cjk_segments(&chars[start..index]) {
+                push_cjk_terms(&segment, counter, &mut terms);
+            }
+            continue;
         }
-        // Keep CJK bigrams within each non-ASCII run so spaces, punctuation,
-        // and Latin tokens never produce cross-boundary phantom bigrams.
-        let mut cjk_run: Vec<char> = Vec::new();
-        for ch in word.chars() {
-            if !ch.is_ascii() && ch.is_alphanumeric() {
-                cjk_run.push(ch);
-            } else {
-                for window in cjk_run.windows(2) {
-                    terms.push(window.iter().collect());
+        while latin_at(index) {
+            index += 1;
+        }
+        let mut word: String = chars[start..index].iter().collect();
+        if digit_at(index - 1) && chars.get(index) == Some(&'.') && digit_at(index + 1) {
+            let digits = word.trim_end_matches(|c: char| c.is_ascii_digit()).len();
+            let mut version = word.split_off(digits);
+            while chars.get(index) == Some(&'.') && digit_at(index + 1) {
+                version.push('.');
+                index += 1;
+                while digit_at(index) {
+                    version.push(chars[index]);
+                    index += 1;
                 }
-                cjk_run.clear();
+            }
+            terms.push(version);
+        } else if chars.get(index) == Some(&'+')
+            && chars.get(index + 1) == Some(&'+')
+            && !latin_at(index + 2)
+        {
+            word.push_str("++");
+            index += 2;
+        } else if chars.get(index) == Some(&'#') && word.len() <= 2 && !latin_at(index + 1) {
+            word.push('#');
+            index += 1;
+        } else if word == "net" && start > 0 && chars[start - 1] == '.' {
+            // "example.net" is a host, "asp.net" and ".net" are the platform.
+            let host = &chars[..start - 1];
+            if !host.last().copied().is_some_and(is_latin) || host.ends_with(&['a', 's', 'p']) {
+                word.insert(0, '.');
             }
         }
-        for window in cjk_run.windows(2) {
-            terms.push(window.iter().collect());
+        let separate = |c: Option<&char>| c.is_none_or(|&c| c.is_whitespace() || is_cjk(c));
+        let kept = word.chars().count() >= 3
+            || word.ends_with(['+', '#'])
+            || (word.len() == 2 && !is_stopword(&word))
+            || (matches!(word.as_str(), "c" | "r")
+                && separate(chars[..start].last())
+                && separate(chars.get(index)));
+        if kept {
+            terms.push(word);
         }
     }
     terms.sort();
     terms.dedup();
     // Preserve lone CJK queries (e.g. "鉄", "雪") so they do not score zero relevance.
     if terms.is_empty() {
-        for ch in lower.chars() {
-            if !ch.is_ascii() && ch.is_alphanumeric() {
-                terms.push(ch.to_string());
-                break;
-            }
-        }
+        terms.extend(
+            lower
+                .chars()
+                .find(|c| !c.is_ascii() && c.is_alphanumeric())
+                .map(String::from),
+        );
     }
     terms
 }
 
-/// Match 2-char ASCII tech terms (and "git" away from "github") at token boundaries.
-fn matches_term(text: &str, term: &str) -> bool {
-    if term.is_ascii() && (term.len() == 2 || term == "git") {
-        if term == "git" {
-            return contains_concept(text, "git")
-                || (text.contains("git") && !text.contains("github"));
-        }
-        contains_concept(text, term)
-    } else {
-        text.contains(term)
+/// Where a CJK run changes script, which is where its words end.
+#[derive(Clone, Copy, PartialEq)]
+enum Kana {
+    Hiragana,
+    Hangul,
+    Other,
+}
+
+fn kana_of(c: char) -> Kana {
+    match c as u32 {
+        0x3041..=0x309f => Kana::Hiragana,
+        0x1100..=0x11ff | 0x3130..=0x318f | 0xac00..=0xd7af => Kana::Hangul,
+        _ => Kana::Other,
     }
 }
 
+/// Cuts particles, inflected endings and question words from a CJK run.
+fn cjk_segments(run: &[char]) -> Vec<String> {
+    fn end(piece: &mut String, segments: &mut Vec<String>) {
+        let word = std::mem::take(piece);
+        if !word.is_empty() && !CJK_STOP_TERMS.contains(&word.as_str()) {
+            segments.push(word);
+        }
+    }
+    let mut segments = Vec::new();
+    let mut piece = String::new();
+    // A prolonged sound mark after hiragana belongs to it, as in "らーめん".
+    let same = |a: &char, b: &char| {
+        kana_of(*a) == kana_of(*b)
+            || (*b == 'ー' && kana_of(*a) == Kana::Hiragana)
+            || (*a == 'ー' && kana_of(*b) == Kana::Hiragana)
+    };
+    for part in run.chunk_by(same) {
+        let text: String = part.iter().collect();
+        match kana_of(part[0]) {
+            Kana::Hangul => {
+                if KO_PARTICLES.contains(&text.as_str()) || CJK_STOP_TERMS.contains(&text.as_str())
+                {
+                    end(&mut piece, &mut segments);
+                    continue;
+                }
+                // One remaining syllable is more likely part of the word.
+                let stem = KO_PARTICLES
+                    .iter()
+                    .filter_map(|particle| text.strip_suffix(particle))
+                    .find(|stem| stem.chars().count() >= 2);
+                piece.push_str(stem.unwrap_or(&text));
+                end(&mut piece, &mut segments);
+            }
+            Kana::Hiragana => {
+                let mut stem = text.as_str();
+                let mut cut = false;
+                while !stem.is_empty() {
+                    let shorter = if JA_PARTICLES.contains(&stem) {
+                        Some("")
+                    } else if piece.is_empty() {
+                        None
+                    } else {
+                        JA_ENDINGS
+                            .iter()
+                            .find_map(|ending| stem.strip_suffix(ending))
+                    };
+                    let Some(shorter) = shorter else { break };
+                    stem = shorter;
+                    cut = true;
+                }
+                piece.push_str(stem);
+                if cut {
+                    end(&mut piece, &mut segments);
+                }
+            }
+            Kana::Other => piece.push_str(&text),
+        }
+    }
+    end(&mut piece, &mut segments);
+    segments
+}
+
+fn push_cjk_terms(segment: &str, counter: bool, terms: &mut Vec<String>) {
+    let mut chars: Vec<char> = segment.chars().collect();
+    // "サーバー" and "サーバ" are one word, and the shorter spelling matches both.
+    let katakana = chars
+        .iter()
+        .rev()
+        .take_while(|c| matches!(c, '\u{30a1}'..='\u{30fa}' | 'ー'))
+        .count();
+    if katakana >= 4 && chars.last() == Some(&'ー') {
+        chars.pop();
+    }
+    if let [only] = chars[..] {
+        // A lone kana or a counter such as "年" in "2026年" carries no topic.
+        if !counter && matches!(only, '\u{3400}'..='\u{9fff}' | '\u{20000}'..='\u{323af}') {
+            terms.push(only.into());
+        }
+        return;
+    }
+    terms.extend(chars.windows(2).map(|pair| pair.iter().collect::<String>()));
+    if chars.len() >= 3 {
+        terms.push(chars.iter().collect());
+    }
+}
+
+/// Splits a term into its root and the regular endings one word may have.
+fn inflections(term: &str) -> (&str, &'static [&'static str]) {
+    if term.len() < 3 || !term.bytes().all(|b| b.is_ascii_lowercase()) {
+        return (term, &[""]);
+    }
+    if let Some(one) = singular(term) {
+        return match term.strip_suffix("ies") {
+            Some(root) if one.ends_with('y') => (root, &["ies", "y"]),
+            _ => (&term[..one.len()], &["", "s", "es"]),
+        };
+    }
+    let mut last = term.bytes().rev();
+    match (last.next(), last.next()) {
+        (Some(b'y'), Some(before)) if !b"aeiou".contains(&before) => {
+            (&term[..term.len() - 1], &["y", "ies"])
+        }
+        (Some(b's' | b'x'), _) | (Some(b'h'), Some(b'c' | b's')) => (term, &["", "es"]),
+        _ => (term, &["", "s"]),
+    }
+}
+
+/// Finds up to `limit` byte ranges where `root` plus an ending is a word.
+///
+/// A change between letters and digits is a boundary too, so "python" is in
+/// "python3" and "9110" in "rfc9110", but "3.12" is not in "13.12".
+fn word_ranges(text: &str, root: &str, endings: &[&str], limit: usize) -> Vec<(usize, usize)> {
+    let digit = |c: Option<char>| c.is_some_and(|c| c.is_ascii_digit());
+    let first = root.chars().next();
+    let last = root.chars().next_back();
+    let short = root.len() < 3 && root.chars().all(is_latin);
+    let mut ranges = Vec::new();
+    for (start, _) in text.match_indices(root) {
+        let mut before = text[..start].chars().rev();
+        let previous = before.next();
+        let starts_word = match previous {
+            Some(c) if is_latin(c) && first.is_some_and(is_latin) => {
+                digit(previous) != digit(first) && (!short || digit(first))
+            }
+            Some('.') => !(digit(first) && digit(before.next())),
+            Some('&' | '\'') => root.len() > 1,
+            _ => true,
+        };
+        if !starts_word {
+            continue;
+        }
+        let end = endings.iter().find_map(|ending| {
+            let tail = text[start + root.len()..].strip_prefix(ending)?;
+            let next = tail.chars().next();
+            let ends_word = match next {
+                Some(c) if is_latin(c) => !short && ending.is_empty() && digit(next) != digit(last),
+                Some('+' | '#' | '&' | '\'') => root.len() > 1,
+                _ => true,
+            };
+            ends_word.then_some(start + root.len() + ending.len())
+        });
+        if let Some(end) = end {
+            ranges.push((start, end));
+            if ranges.len() == limit {
+                break;
+            }
+        }
+    }
+    ranges
+}
+
+/// Finds up to `limit` byte ranges of a query term in lowercase text.
+fn term_ranges(text: &str, term: &str, limit: usize) -> Vec<(usize, usize)> {
+    if term.chars().any(is_cjk) {
+        return text
+            .match_indices(term)
+            .take(limit)
+            .map(|(start, _)| (start, start + term.len()))
+            .collect();
+    }
+    let (root, endings) = inflections(term);
+    let mut ranges = if term == ".net" {
+        // The dot starts the word here, so "example.net" has to be told apart.
+        let mut ranges = word_ranges(text, root, endings, usize::MAX);
+        ranges.retain(|&(start, _)| {
+            let before = &text[..start];
+            before.ends_with("asp") || !before.chars().next_back().is_some_and(is_latin)
+        });
+        ranges.truncate(limit);
+        ranges
+    } else {
+        word_ranges(text, root, endings, limit)
+    };
+    let spelled_out = match term {
+        ".net" => "dotnet",
+        "c++" => "cpp",
+        "c#" => "csharp",
+        "f#" => "fsharp",
+        _ => return ranges,
+    };
+    if ranges.is_empty() {
+        ranges = word_ranges(text, spelled_out, &[""], limit);
+    }
+    ranges
+}
+
+fn matches_term(text: &str, term: &str) -> bool {
+    !term_ranges(text, term, 1).is_empty()
+}
+
+/// How tightly the matched terms stand together, in 0.0 ..= 1.0.
+///
+/// The shortest span holding every matched term is compared with the length
+/// of the terms side by side, then scaled by the weight of the matched terms.
+fn proximity(text: &str, terms: &[String], signals: &RankingSignals) -> f64 {
+    const MAX_OCCURRENCES: usize = 16;
+    let mut hits: Vec<(usize, usize, usize)> = Vec::new();
+    let (mut matched, mut side_by_side) = (0, 0);
+    let (mut found, mut total) = (0.0, 0.0);
+    for (index, term) in terms.iter().enumerate() {
+        let weight = signals.weight(index);
+        total += weight;
+        let ranges = term_ranges(text, term, MAX_OCCURRENCES);
+        if !ranges.is_empty() {
+            matched += 1;
+            side_by_side += term.len() + 1;
+            found += weight;
+            hits.extend(ranges.into_iter().map(|(start, end)| (start, end, index)));
+        }
+    }
+    if matched < 2 {
+        return 0.0;
+    }
+    hits.sort_unstable();
+    let mut counts = vec![0_usize; terms.len()];
+    let (mut covered, mut left) = (0, 0);
+    let mut span = usize::MAX;
+    for right in 0..hits.len() {
+        counts[hits[right].2] += 1;
+        covered += usize::from(counts[hits[right].2] == 1);
+        while covered == matched {
+            let end = hits[left..=right].iter().map(|hit| hit.1).max();
+            span = span.min(end.unwrap_or_default() - hits[left].0);
+            counts[hits[left].2] -= 1;
+            covered -= usize::from(counts[hits[left].2] == 0);
+            left += 1;
+        }
+    }
+    let tightness = ((side_by_side - 1) as f64 / span.max(1) as f64).min(1.0);
+    tightness * found / total
+}
+
 fn is_pricing_query(lower: &str) -> bool {
-    const PRICING_JA: &[&str] = &["料金", "価格", "値段", "費用", "プラン"];
+    const PRICING_JA: &[&str] = &["料金", "価格", "値段", "費用"];
     const PRICING_EN: &[&str] = &["pricing", "price", "prices", "cost", "costs", "billing"];
     PRICING_JA.iter().any(|word| lower.contains(word))
+        || mentions_plan_ja(lower)
         || lower
             .split(|c: char| !c.is_alphanumeric())
             .any(|word| PRICING_EN.contains(&word))
@@ -189,13 +469,13 @@ struct PreparedText {
 
 impl PreparedText {
     fn new(url: &str, title: &str, content: &str) -> Self {
-        let mut heading = percent_encoding::percent_decode_str(url)
-            .decode_utf8_lossy()
-            .to_lowercase();
+        let mut heading =
+            fold_width(&percent_encoding::percent_decode_str(url).decode_utf8_lossy())
+                .to_lowercase();
         let url_len = heading.len();
         heading.reserve(1 + title.len());
         heading.push(' ');
-        heading.push_str(&title.to_lowercase());
+        heading.push_str(&fold_width(title).to_lowercase());
         // Truncate before case conversion, which can expand a Unicode scalar.
         let snippet = if content.len() <= 600 {
             content
@@ -209,7 +489,7 @@ impl PreparedText {
         Self {
             heading,
             url_len,
-            body: snippet.to_lowercase(),
+            body: fold_width(snippet).to_lowercase(),
         }
     }
 
@@ -222,7 +502,8 @@ fn relevance(url: &str, title: &str, content: &str, terms: &[String]) -> f64 {
     if terms.is_empty() {
         return 0.0;
     }
-    prepared_relevance(url, &PreparedText::new(url, title, content), terms, false)
+    let text = PreparedText::new(url, title, content);
+    prepared_relevance(url, &text, terms, false, &RankingSignals::default())
 }
 
 fn prepared_relevance(
@@ -230,6 +511,7 @@ fn prepared_relevance(
     text: &PreparedText,
     terms: &[String],
     official_site: bool,
+    signals: &RankingSignals,
 ) -> f64 {
     if terms.is_empty() {
         return 0.0;
@@ -249,25 +531,19 @@ fn prepared_relevance(
             .filter(|segment| !segment.is_empty())
             .count()
     };
-    let heading_hits = terms
-        .iter()
-        .filter(|term| matches_term(heading, term.as_str()))
-        .count();
-    // An official site is normally a homepage, so depth must not count against it.
-    let depth_bonus = if path_depth == 0 && !(official_site && heading_hits > 0) {
-        0.0
-    } else {
-        0.35
+    let total_weight: f64 = (0..terms.len()).map(|index| signals.weight(index)).sum();
+    let coverage = |text: &str| {
+        let matched = terms
+            .iter()
+            .enumerate()
+            .filter(|(_, term)| matches_term(text, term));
+        matched.map(|(index, _)| signals.weight(index)).sum::<f64>() / total_weight
     };
-    let heading_coverage = heading_hits as f64 / terms.len() as f64;
+    let heading_coverage = coverage(heading);
     // The snippet is what the agent actually reads. A page whose text talks
     // about the query is a better answer than a page that only mentions it in
     // the URL, so blend the body coverage in at a lower weight.
-    let body_hits = terms
-        .iter()
-        .filter(|term| matches_term(body, term.as_str()))
-        .count();
-    let body_coverage = body_hits as f64 / terms.len() as f64;
+    let body_coverage = coverage(body);
     // Bridge Japanese pricing queries ("料金"/"価格") to English URLs/titles (/pricing, /plans).
     let pricing_bonus = if terms
         .iter()
@@ -282,11 +558,12 @@ fn prepared_relevance(
     } else {
         0.0
     };
-    // Do not award depth credit to pages matching zero query terms.
-    let depth_bonus = if heading_hits == 0 && body_hits == 0 {
-        0.0
+    // An official site is normally a homepage, so depth must not count against
+    // it. A page matching no query term earns no depth credit.
+    let deep = if path_depth == 0 {
+        official_site && heading_coverage > 0.0
     } else {
-        depth_bonus
+        heading_coverage > 0.0 || body_coverage > 0.0
     };
     // An identifier in the query (rfc 9110, oauth 6749, python 3.12) is the most
     // discriminating token there is: when the URL carries it, the page really is
@@ -294,24 +571,76 @@ fn prepared_relevance(
     let id_bonus = if terms
         .iter()
         .filter(|term| term.chars().any(|c| c.is_ascii_digit()) && term.chars().count() >= 3)
-        .any(|term| decoded_url.contains(term.as_str()))
+        .any(|term| matches_term(decoded_url, term))
     {
         0.25
     } else {
         0.0
     };
-    let raw =
-        (0.62 * heading_coverage + 0.30 * body_coverage + depth_bonus + id_bonus + pricing_bonus)
-            .min(1.0);
+    // Several terms can match in part, so leave room below the cap to tell good
+    // matches apart. Unanalyzed ranking keeps the weights of its replay.
+    let (body_weight, depth_weight, focus_bonus) = if signals.analyzed && terms.len() > 1 {
+        let title = text.title();
+        let tightness = proximity(title, terms, signals).max(proximity(body, terms, signals));
+        let precision = title_precision(title, terms);
+        (0.25, 0.2, 0.1 * tightness + 0.1 * precision)
+    } else {
+        (0.30, 0.35, 0.0)
+    };
+    let raw = (0.62 * heading_coverage
+        + body_weight * body_coverage
+        + if deep { depth_weight } else { 0.0 }
+        + id_bonus
+        + pricing_bonus
+        + focus_bonus)
+        .min(1.0);
     // In mixed-script queries (e.g. CJK boilerplate + Latin product name), a page
     // matching zero Latin terms is almost always a generic stop-word hit.
     let mixed_script_miss = terms.iter().any(|t| !t.is_ascii())
-        && terms.iter().any(|t| t.is_ascii())
+        && terms.iter().any(|t| is_latin_name(t))
         && terms
             .iter()
-            .filter(|t| t.is_ascii())
+            .filter(|t| is_latin_name(t))
             .all(|t| !matches_term(heading, t) && !matches_term(body, t));
     if mixed_script_miss { raw * 0.15 } else { raw }
+}
+
+/// Share of a title the query terms make up, in 0.0 ..= 1.0.
+///
+/// This is the length normalization of BM25F: "Alan Turing" answers its own
+/// name better than "Alan Turing Memorial" does.
+fn title_precision(title: &str, terms: &[String]) -> f64 {
+    let mut ranges: Vec<(usize, usize)> = terms
+        .iter()
+        .flat_map(|term| term_ranges(title, term, usize::MAX))
+        .collect();
+    ranges.sort_unstable();
+    let mut covered = 0;
+    let mut reached = 0;
+    for (start, end) in ranges {
+        let start = start.max(reached);
+        if end > start {
+            covered += letters(&title[start..end]);
+            reached = end;
+        }
+    }
+    covered as f64 / letters(title).max(1) as f64
+}
+
+fn letters(text: &str) -> usize {
+    text.chars().filter(|c| c.is_alphanumeric()).count()
+}
+
+/// Whether a term is a Latin word, unlike the number in "2026年 予算".
+fn is_latin_name(term: &str) -> bool {
+    term.is_ascii() && term.bytes().any(|b| b.is_ascii_alphabetic())
+}
+
+/// Share of the query terms a snippet contains.
+pub(super) fn snippet_coverage(snippet: &str, terms: &[String]) -> f64 {
+    let body = PreparedText::new("", "", snippet).body;
+    let hits = terms.iter().filter(|term| matches_term(&body, term));
+    hits.count() as f64 / terms.len().max(1) as f64
 }
 
 /// Relevance of one result to the query terms, for callers outside this
@@ -327,9 +656,9 @@ fn is_unmatched_mdn_result(result: &SearchResult, text: &PreparedText, terms: &[
         return false;
     }
     let content_terms = terms.iter().filter(|t| t.as_str() != "mdn");
-    let require_ascii = content_terms.clone().any(|t| t.is_ascii());
+    let require_ascii = content_terms.clone().any(|t| is_latin_name(t));
     let mut required = content_terms
-        .filter(|t| !require_ascii || t.is_ascii())
+        .filter(|t| !require_ascii || is_latin_name(t))
         .peekable();
     required.peek().is_some()
         && !required.any(|term| text.heading.contains(term) || text.body.contains(term))
@@ -344,6 +673,10 @@ pub(super) struct RankingSignals<'a> {
     focus: Vec<&'a str>,
     hints: RankingHints,
     page_intent: Option<PageIntent>,
+    /// Term rarity and proximity only apply to analyzed queries.
+    analyzed: bool,
+    /// Rarity per query term; empty means every term counts the same.
+    weights: Vec<f64>,
 }
 
 impl<'a> RankingSignals<'a> {
@@ -366,12 +699,56 @@ impl<'a> RankingSignals<'a> {
             focus,
             hints: query.ranking_hints(),
             page_intent: Some(PageIntent::new(lower)),
+            analyzed: true,
+            weights: Vec::new(),
         }
+    }
+
+    fn weight(&self, index: usize) -> f64 {
+        self.weights.get(index).copied().unwrap_or(1.0)
+    }
+
+    /// Weights each term by its BM25 inverse document frequency in the pool.
+    pub(super) fn weigh_terms<'r>(
+        &mut self,
+        terms: &[String],
+        pool: impl Iterator<Item = &'r SearchResult>,
+    ) {
+        // Fewer pages than this say nothing about how rare a term is.
+        const MIN_POOL: usize = 5;
+        // Common terms keep this share so that no page scores on one rare word.
+        const FLOOR: f64 = 0.5;
+        if !self.analyzed || terms.len() < 2 {
+            return;
+        }
+        let mut frequency = vec![0_usize; terms.len()];
+        let mut pages = 0;
+        for result in pool {
+            pages += 1;
+            let text = PreparedText::new(&result.url, &result.title, &result.content);
+            for (count, term) in frequency.iter_mut().zip(terms) {
+                *count += usize::from(
+                    matches_term(&text.heading, term) || matches_term(&text.body, term),
+                );
+            }
+        }
+        if pages < MIN_POOL {
+            return;
+        }
+        let idf = |count: usize| {
+            let count = count.clamp(1, pages) as f64;
+            (1.0 + (pages as f64 - count + 0.5) / (count + 0.5)).ln()
+        };
+        let rarest = idf(1);
+        self.weights = frequency
+            .into_iter()
+            .map(|count| FLOOR + (1.0 - FLOOR) * (idf(count) / rarest).clamp(0.0, 1.0))
+            .collect();
     }
 }
 
-/// Title and snippet coverage plus at most 0.2 for focus terms and 0.15
-/// each for equivalent concepts and balanced coverage of subquestions.
+/// Title and snippet coverage plus at most 0.2 for focus terms and 0.15 each
+/// for equivalent concepts, balanced coverage of subquestions and proximity.
 fn text_match(title: &str, snippet: &str, terms: &[String], signals: &RankingSignals) -> f64 {
     let coverage = |term: &str| {
         let heading = if matches_term(title, term) { 0.7 } else { 0.0 };
@@ -382,7 +759,13 @@ fn text_match(title: &str, snippet: &str, terms: &[String], signals: &RankingSig
         };
         heading + body
     };
-    let base = terms.iter().map(|term| coverage(term)).sum::<f64>() / terms.len().max(1) as f64;
+    let total: f64 = (0..terms.len()).map(|index| signals.weight(index)).sum();
+    let base = terms
+        .iter()
+        .enumerate()
+        .map(|(index, term)| signals.weight(index) * coverage(term))
+        .sum::<f64>()
+        / if terms.is_empty() { 1.0 } else { total };
     // Match each concept once, including the original spelling (especially
     // two-letter abbreviations omitted by query_terms). Credit the least
     // covered question so repeated evidence for one cannot cover another.
@@ -416,7 +799,12 @@ fn text_match(title: &str, snippet: &str, terms: &[String], signals: &RankingSig
         .map(|terms| terms.iter().map(|term| evidence(term)).sum::<f64>() / terms.len() as f64)
         .reduce(f64::min)
         .unwrap_or_default();
-    base + 0.2 * bonus + 0.15 * expansion + 0.15 * balance
+    let phrase = if signals.analyzed {
+        0.7 * proximity(title, terms, signals) + 0.3 * proximity(snippet, terms, signals)
+    } else {
+        0.0
+    };
+    base + 0.2 * bonus + 0.15 * expansion + 0.15 * balance + 0.15 * phrase
 }
 
 /// Agreement of independent sources, in 0.0 ..= 1.0.
@@ -429,6 +817,16 @@ pub(crate) fn consensus(source_count: usize) -> f64 {
         return 0.0;
     }
     (source_count as f64 - 1.0) / source_count as f64
+}
+
+/// Fuses each engine's weighted reciprocal position into one score.
+///
+/// A second engine doubles the sum and further ones add at most as much again,
+/// so agreement helps without growing with the square of the engine count.
+pub(super) fn fused_position(votes: &[f64]) -> f64 {
+    // A misconfigured weight must not cancel the votes of the other engines.
+    let valid = votes.iter().filter(|vote| vote.is_finite() && **vote > 0.0);
+    valid.clone().sum::<f64>() * (1.0 + 2.0 * consensus(valid.count()))
 }
 
 /// RRF with k=60, normalized by the maximum sum for this many sources.
@@ -562,7 +960,7 @@ pub(super) fn score_candidate(
         .then(|| PreparedText::new(&result.url, &result.title, &result.content));
     let rel = text.as_ref().map_or(0.0, |text| {
         let official = result.engines.iter().any(|e| e == "official site");
-        prepared_relevance(&result.url, text, terms, official)
+        prepared_relevance(&result.url, text, terms, official, signals)
     });
     // Scale existing coverage so a guide with no matches earns nothing.
     let guide_factor = if signals.introductory && text.as_ref().is_some_and(guide_page) {
@@ -936,6 +1334,147 @@ const AUTHORITIES: &[Authority] = &[
     },
 ];
 
+/// Names that are also everyday words, with words that show the site is meant.
+const NAMES_NEEDING_CONTEXT: &[(&str, &[&str])] = &[
+    (
+        "claude",
+        &[
+            "agent",
+            "agents",
+            "ai",
+            "anthropic",
+            "api",
+            "app",
+            "artifacts",
+            "chat",
+            "chatbot",
+            "chatgpt",
+            "cli",
+            "code",
+            "context",
+            "desktop",
+            "docs",
+            "documentation",
+            "download",
+            "extension",
+            "gemini",
+            "gpt",
+            "haiku",
+            "limit",
+            "limits",
+            "llm",
+            "login",
+            "max",
+            "mcp",
+            "model",
+            "models",
+            "openai",
+            "opus",
+            "plan",
+            "plans",
+            "price",
+            "pricing",
+            "pro",
+            "prompt",
+            "prompts",
+            "sdk",
+            "skills",
+            "sonnet",
+            "subscription",
+            "token",
+            "tokens",
+            "usage",
+            "vs",
+            "vscode",
+            "ログイン",
+            "使い方",
+            "公式",
+            "料金",
+            "価格",
+            "プラン",
+            "モデル",
+            "プロンプト",
+            "始め方",
+            "요금",
+            "가격",
+            "사용법",
+        ],
+    ),
+    (
+        "法令",
+        &[
+            "e-gov",
+            "データ",
+            "全文",
+            "政令",
+            "改正",
+            "施行",
+            "条文",
+            "検索",
+            "法律",
+            "省令",
+        ],
+    ),
+];
+
+/// Words that show a site name is used in another sense.
+const OTHER_SENSES: &[(&str, &[&str])] = &[
+    ("azure", &["color", "colour", "sky", "dragon", "lane"]),
+    ("crates", &["beer", "dog", "shipping", "wooden"]),
+    ("django", &["film", "reinhardt", "unchained"]),
+    (
+        "flask",
+        &[
+            "conical",
+            "erlenmeyer",
+            "hip",
+            "thermos",
+            "vacuum",
+            "volumetric",
+        ],
+    ),
+    (
+        "kernel",
+        &[
+            "corn",
+            "density",
+            "matrix",
+            "popcorn",
+            "smoothing",
+            "svm",
+            "wheat",
+        ],
+    ),
+    (
+        "prometheus",
+        &["film", "greek", "movie", "myth", "mythology", "titan"],
+    ),
+    (
+        "python",
+        &["burmese", "monty", "regius", "reticulated", "snake"],
+    ),
+    ("react", &["chemical", "chemicals", "emotionally"]),
+    (
+        "rust",
+        &[
+            "belt",
+            "corrosion",
+            "removal",
+            "remover",
+            "stain",
+            "stains",
+            "steel",
+        ],
+    ),
+    ("sentry", &["gun", "turret"]),
+    (
+        "stripe",
+        &["fabric", "pattern", "shirt", "wallpaper", "zebra"],
+    ),
+    ("tailwind", &["aviation", "flight", "wind"]),
+    ("tokio", &["hotel", "marine"]),
+];
+
 /// Hosts that host a stale copy of another site's documentation. They are
 /// mirrors of the original and must never outrank it.
 const MIRRORS: &[&str] = &[
@@ -1074,12 +1613,6 @@ fn ascii_words(lower: &str) -> impl Iterator<Item = &str> {
         .filter(|word| !word.is_empty())
 }
 
-fn is_cjk_or_hangul(c: char) -> bool {
-    matches!(c,
-        '\u{3040}'..='\u{30ff}' | '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}'
-        | '\u{ac00}'..='\u{d7af}' | '\u{1100}'..='\u{11ff}')
-}
-
 const WEB_DEV_WORDS: &[&str] = &[
     "mdn",
     "html",
@@ -1184,6 +1717,29 @@ const NON_TECH_WORDS: &[&str] = &[
     "桜",
     "紅葉",
     "天気",
+    "台風",
+    "気象庁",
+    "地震",
+    "申請",
+    "必要書類",
+    "パスポート",
+    "運転免許",
+    "年金",
+    "保険",
+    "市役所",
+    "区役所",
+    "県庁",
+    "病院",
+    "レシピ",
+    "映画",
+    "歌詞",
+    "神社",
+    "新幹線",
+    "路面電車",
+    "날씨",
+    "여행",
+    "여권",
+    "병원",
     "맛집",
     "관광",
     "도서관",
@@ -1192,7 +1748,8 @@ const NON_TECH_WORDS: &[&str] = &[
 ];
 
 /// MDN matches on incidental words (公式, library, time) of regional or
-/// pricing queries; demote it unless the query shows any web-dev signal.
+/// pricing queries; demote it when the query names such a topic and shows no
+/// web-dev signal. An unknown word such as "querySelector" is not evidence.
 fn mdn_off_topic_penalty(query: &str, url: &str) -> f64 {
     if host_of(url).as_deref() != Some("developer.mozilla.org") {
         return 0.0;
@@ -1203,10 +1760,8 @@ fn mdn_off_topic_penalty(query: &str, url: &str) -> f64 {
     if tech {
         return 0.0;
     }
-    // CJK queries are allow-listed: any web-dev signal is required to keep MDN.
-    let cjk = lower.chars().any(is_cjk_or_hangul);
     let non_tech = NON_TECH_WORDS.iter().any(|word| lower.contains(word));
-    if cjk || non_tech { -0.8 } else { 0.0 }
+    if non_tech { -0.8 } else { 0.0 }
 }
 
 /// Demotes `/tag/`, `/tags/` and `/category/` archive pages unless asked for.
@@ -1233,26 +1788,23 @@ fn tag_archive_penalty(query: &str, url: &str) -> f64 {
     -0.25
 }
 
-const OFFICIAL_INTENT: &[&str] = &[
-    "公式",
-    "official",
-    "料金",
-    "価格",
-    "手数料",
-    "プラン",
-    "pricing",
-    "price",
-    "fees",
-    "確定申告",
-    "営業時間",
-    "時刻表",
-    "入園料",
-    "運賃",
-];
-
 fn official_intent(lower: &str) -> bool {
-    OFFICIAL_INTENT.iter().any(|word| lower.contains(word))
-        && !ascii_words(lower).any(|word| matches!(word, "github" | "arxiv" | "wikipedia"))
+    const TOPICS: &[&str] = &[
+        "料金",
+        "価格",
+        "手数料",
+        "確定申告",
+        "営業時間",
+        "時刻表",
+        "入園料",
+        "運賃",
+    ];
+    let has_word = |list: &[&str]| ascii_words(lower).any(|word| list.contains(&word));
+    (TOPICS.iter().any(|word| lower.contains(word))
+        || mentions_official_ja(lower)
+        || mentions_plan_ja(lower)
+        || has_word(&["official", "pricing", "price", "prices", "fees"]))
+        && !has_word(&["github", "arxiv", "wikipedia"])
 }
 
 /// Raw authority floor for official-site and public-agency hits on
@@ -1322,18 +1874,12 @@ fn generic_wikipedia_penalty(query: &str, url: &str, title: &str) -> f64 {
     if lower.contains("wikipedia") || ascii_words(&lower).any(|word| word == "wiki") {
         return 0.0;
     }
-    let intent = [
-        "料金",
-        "価格",
-        "手数料",
-        "プラン",
-        "pricing",
-        "price",
-        "公式",
-        "official",
-    ]
-    .iter()
-    .any(|word| lower.contains(word));
+    let intent = ["料金", "価格", "手数料"]
+        .iter()
+        .any(|word| lower.contains(word))
+        || ascii_words(&lower).any(|word| matches!(word, "pricing" | "price" | "official"))
+        || mentions_official_ja(&lower)
+        || mentions_plan_ja(&lower);
     // Mixed-language queries without pricing intent often want the localized article.
     if !intent && !lower.is_ascii() {
         return 0.0;
@@ -1383,26 +1929,52 @@ const PAGE_LANGUAGES: &[&str] = &[
     "sk", "sl", "sr", "sv", "ta", "th", "tr", "uk", "ur", "vi", "zh",
 ];
 
+/// Codes that are as often a word or a country: `/it/`, `/id/`, `/cs/`, `/uk/`.
+const AMBIGUOUS_LANGUAGES: &[&str] = &[
+    "ar", "bg", "bn", "ca", "cs", "da", "el", "et", "fa", "fi", "he", "hi", "hr", "id", "it", "lt",
+    "lv", "ms", "nb", "no", "pl", "ro", "sk", "sl", "sr", "ta", "th", "tr", "uk", "ur", "vi",
+];
+
+/// Sites that publish every page under a language code.
+const MULTI_LOCALE_HOSTS: &[&str] = &[
+    "developer.mozilla.org",
+    "docs.github.com",
+    "docs.python.org",
+    "fastapi.tiangolo.com",
+    "kubernetes.io",
+    "react.dev",
+    "vuejs.org",
+    "wordpress.org",
+];
+
 /// The language a URL marks its page as being in, if any: a leading path
 /// segment (`/ja/`, `/ja-jp/`, `/zh_CN/`), a `translations/<lang>` segment, or
 /// a language subdomain (`ja.react.dev`). Wikipedia is handled on its own.
+///
+/// A bare ambiguous code only counts on a host known to use such codes.
 pub fn page_language(url: &str) -> Option<&'static str> {
     let parsed = url::Url::parse(url).ok()?;
     let host = parsed.host_str()?.to_ascii_lowercase();
     if host.ends_with(".wikipedia.org") {
         return None;
     }
+    let multi_locale = MULTI_LOCALE_HOSTS
+        .iter()
+        .any(|known| domain_matches(&host, known));
     let code = |segment: &str| -> Option<&'static str> {
         let lower = segment.to_ascii_lowercase();
         let (language, region) = match lower.split_once(['-', '_']) {
             Some((language, region)) => (language.to_string(), Some(region.to_string())),
             None => (lower, None),
         };
-        // A region or script is short ("jp", "hans"); anything longer is a word.
-        if region
-            .as_ref()
-            .is_some_and(|region| !(2..=4).contains(&region.len()))
-        {
+        // "ja-jp", "zh-hans" and "es-419" are locales; "no-js" and "id-card" are not.
+        let regional = region.as_ref().is_some_and(|region| match region.len() {
+            2 => region.bytes().all(|b| b.is_ascii_alphabetic()) && region != "js",
+            3 => region.bytes().all(|b| b.is_ascii_digit()),
+            4 => matches!(region.as_str(), "hans" | "hant" | "latn" | "cyrl" | "arab"),
+            _ => false,
+        });
+        if region.is_some() && !regional {
             return None;
         }
         // GitHub and similar doc sites use /cn/ for Simplified Chinese.
@@ -1413,6 +1985,7 @@ pub fn page_language(url: &str) -> Option<&'static str> {
             .iter()
             .find(|known| **known == language)
             .copied()
+            .filter(|known| regional || multi_locale || !AMBIGUOUS_LANGUAGES.contains(known))
     };
     let segments: Vec<&str> = parsed.path_segments()?.filter(|s| !s.is_empty()).collect();
     if let Some(found) = segments.first().and_then(|segment| code(segment)) {
@@ -1428,12 +2001,7 @@ pub fn page_language(url: &str) -> Option<&'static str> {
     }
     let labels: Vec<&str> = host.split('.').collect();
     if labels.len() >= 3 {
-        // Skip short ambiguous subdomains that commonly identify services rather than locales.
-        if let Some(found) =
-            code(labels[0]).filter(|code| !matches!(*code, "hi" | "id" | "it" | "no"))
-        {
-            return Some(found);
-        }
+        return code(labels[0]);
     }
     None
 }
@@ -1522,17 +2090,52 @@ fn split_authority_words(lower: &str) -> Vec<&str> {
 
 /// Length of the longest name of `authority` the query mentions.
 fn name_match_length(lower: &str, words: &[&str], authority: &Authority) -> Option<usize> {
-    // Short ASCII names require a whole word; CJK names (>=2 chars) and longer names match substrings.
     authority
         .names
         .iter()
-        .filter(|name| {
-            words.contains(name)
-                || (name.chars().count() >= 6 && lower.contains(*name))
-                || (!name.is_ascii() && name.chars().count() >= 2 && lower.contains(*name))
-        })
+        .filter(|name| names_site(lower, words, name))
         .map(|name| name.chars().count())
         .max()
+}
+
+/// Whether the query uses `name` as a separate word and in the site's sense.
+fn names_site(lower: &str, words: &[&str], name: &str) -> bool {
+    let mentioned = if name.is_ascii() {
+        words.contains(&name) || (name.len() >= 6 && !word_ranges(lower, name, &[""], 1).is_empty())
+    } else {
+        // A kanji before the name makes another word, as in "方法令和".
+        let latin_start = name.starts_with(|c: char| c.is_ascii());
+        lower.match_indices(name).any(|(start, _)| {
+            !lower[..start].chars().next_back().is_some_and(|c| {
+                if latin_start {
+                    c.is_ascii_alphanumeric()
+                } else {
+                    matches!(c, '\u{3400}'..='\u{9fff}')
+                }
+            })
+        })
+    };
+    if !mentioned {
+        return false;
+    }
+    let shows_any = |context: &[&str]| {
+        context.iter().any(|word| {
+            if word.is_ascii() {
+                words.contains(word)
+            } else {
+                lower.contains(word)
+            }
+        })
+    };
+    let listed = |table: &'static [(&str, &[&str])]| {
+        table
+            .iter()
+            .find(|(known, _)| *known == name)
+            .map(|(_, context)| *context)
+    };
+    let in_context = listed(NAMES_NEEDING_CONTEXT)
+        .is_none_or(|context| lower.trim() == name || shows_any(context));
+    in_context && !listed(OTHER_SENSES).is_some_and(shows_any)
 }
 
 const PARENT_LANGUAGES: &[&str] = &[
@@ -1728,73 +2331,19 @@ pub(crate) fn diversify_for_query(
     diversify_by_host(results, max_per_host, canonical_host_for_query(query))
 }
 
-/// Sorts by score and groups same-category results the way the UI shows
-/// them, in place: `results` is reordered, never reallocated or cloned.
-pub(crate) fn order_results(results: &mut Vec<SearchResult>) {
-    results.sort_by(|a, b| {
-        b.score
-            .partial_cmp(&a.score)
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
-
-    const MAX_COUNT: i32 = 8;
-    const MAX_DISTANCE: usize = 20;
-
-    // 並べ替えはまず添字だけで行う。同一カテゴリの挿入は `Vec::insert` の
-    // memmove を伴い、SearchResult を直接動かすとエンジンが返す件数の2乗に
-    // 比例するメモリ帯域を使う。usize の並べ替えなら同じ回数でも定数分の
-    // 1/30 ほどで済み、最後に一度だけ実体を並べ替えられる。
-    let mut grouped: Vec<usize> = Vec::with_capacity(results.len());
-    let mut positions: HashMap<(&str, &'static str, bool), GroupState> = HashMap::new();
-
-    for (sequence, result) in results.iter().enumerate() {
-        let category = (
-            result.category.as_str(),
-            result.template.as_str(),
-            result.thumbnail.is_some() || result.img_src.is_some(),
-        );
-        let group = positions.get(&category).copied();
-        match group {
-            Some(state)
-                if state.count > 0 && grouped.len().saturating_sub(state.index) < MAX_DISTANCE =>
-            {
-                let index = state.index;
-                grouped.insert(index, sequence);
-                for state in positions.values_mut() {
-                    if state.index >= index {
-                        state.index += 1;
-                    }
-                }
-                if let Some(state) = positions.get_mut(&category) {
-                    state.count -= 1;
-                }
-            }
-            _ => {
-                grouped.push(sequence);
-                positions.insert(
-                    category,
-                    GroupState {
-                        index: grouped.len(),
-                        count: MAX_COUNT,
-                    },
-                );
-            }
+/// Sorts by descending score; equal scores keep their collection order.
+///
+/// Categories and thumbnails never move a result, because a weak hit that
+/// shares either with the top result would pass stronger ones.
+pub(crate) fn order_results(results: &mut [SearchResult]) {
+    let key = |result: &SearchResult| {
+        if result.score.is_nan() {
+            f64::NEG_INFINITY
+        } else {
+            result.score
         }
-    }
-
-    // `grouped` is a permutation of `0..results.len()`, so each entry moves once.
-    let mut slots: Vec<Option<SearchResult>> =
-        std::mem::take(results).into_iter().map(Some).collect();
-    *results = grouped
-        .into_iter()
-        .map(|index| slots[index].take().expect("each result is placed once"))
-        .collect();
-}
-
-#[derive(Debug, Clone, Copy)]
-struct GroupState {
-    index: usize,
-    count: i32,
+    };
+    results.sort_by(|a, b| key(b).total_cmp(&key(a)));
 }
 
 #[cfg(test)]
@@ -1830,7 +2379,7 @@ mod tests {
     }
 
     #[test]
-    fn mdn_allow_list_demotes_cjk_queries_without_web_signal() {
+    fn mdn_is_demoted_on_named_off_topic_queries() {
         let html = "https://developer.mozilla.org/ja/docs/Web/HTML/Element/html";
         let net = "https://developer.mozilla.org/en-US/docs/Web/API/Network_Information_API";
         assert_eq!(
@@ -2388,9 +2937,7 @@ mod tests {
     }
 
     #[test]
-    fn order_results_keeps_one_category_together() {
-        // Upstream get_ordered_results: results of one category are spread with
-        // at most eight neighbours between them, and nothing is dropped.
+    fn order_results_lets_scores_separate_categories() {
         let mut results = Vec::new();
         for index in 0..4 {
             let mut image = SearchResult::new(format!("https://img.example.com/{index}"), "img");
@@ -2418,7 +2965,7 @@ mod tests {
                 "https://web.example.com/3",
             ]
         );
-        // ... and the lower scored image group follows as one block.
+        // ... and the lower scored images follow.
         assert!(
             ordered[4..]
                 .iter()
@@ -3353,5 +3900,326 @@ mod tests {
             ),
             0.45
         );
+    }
+
+    #[test]
+    fn regression_mdn_needs_an_off_topic_signal_to_be_demoted() {
+        let mdn = "https://developer.mozilla.org/ja/docs/Web/API/Document/querySelector";
+        for query in [
+            "querySelector 使い方",
+            "IntersectionObserver 無限スクロール",
+            "addEventListener とは",
+            "requestAnimationFrame 사용법",
+        ] {
+            assert_eq!(mdn_off_topic_penalty(query, mdn), 0.0, "{query}");
+            let other = "https://example.jp/ja/docs/querySelector";
+            assert!(
+                authority_total(query, mdn, "querySelector", &["mdn"])
+                    >= authority_total(query, other, "querySelector", &["bing"]),
+                "{query}"
+            );
+        }
+        for query in ["東京 観光", "パスポート 申請", "서울 여행"] {
+            assert_eq!(mdn_off_topic_penalty(query, mdn), -0.8, "{query}");
+        }
+    }
+
+    #[test]
+    fn regression_weak_results_never_pass_stronger_ones_by_category() {
+        let hit = |url: &str, score: f64, category: &str, thumbnail: bool| {
+            let mut hit = SearchResult::new(url, "page");
+            hit.score = score;
+            hit.category = category.into();
+            hit.thumbnail = thumbnail.then(|| "https://a.test/t.png".into());
+            hit
+        };
+        let mut results = vec![
+            hit("https://a.test/top", 9.0, "general", true),
+            hit("https://a.test/strong", 4.6, "general", false),
+            hit("https://a.test/news", 3.0, "news", false),
+            hit("https://a.test/weak", 0.33, "general", true),
+        ];
+        results.rotate_left(1);
+        order_results(&mut results);
+        let scores: Vec<f64> = results.iter().map(|hit| hit.score).collect();
+        assert_eq!(scores, [9.0, 4.6, 3.0, 0.33]);
+    }
+
+    #[test]
+    fn regression_latin_terms_match_whole_words() {
+        let terms = query_terms("log rotation rust");
+        assert_eq!(
+            relevance(
+                "https://a.test/entry",
+                "Trust the blog",
+                "a protation of catalogs in robust thrust",
+                &terms
+            ),
+            0.0
+        );
+        for (text, term) in [
+            ("vectors in rust", "vector"),
+            ("the vector type", "vectors"),
+            ("window query", "queries"),
+            ("many queries", "query"),
+            ("rustの所有権", "rust"),
+            ("python3 と sqlite3", "python"),
+            ("https://a.test/rfc9110", "9110"),
+            ("parse_json()", "json"),
+        ] {
+            assert!(matches_term(text, term), "{term} in {text}");
+        }
+        for (text, term) in [
+            ("javascript", "java"),
+            ("version 13.12", "3.12"),
+            ("in 2015", "15"),
+            ("scatter", "cat"),
+        ] {
+            assert!(!matches_term(text, term), "{term} in {text}");
+        }
+    }
+
+    #[test]
+    fn regression_language_symbols_and_versions_stay_in_the_terms() {
+        for (query, expected) in [
+            ("C++ move semantics", &["c++", "move", "semantics"][..]),
+            ("C# records", &["c#", "records"]),
+            ("F# units", &["f#", "units"]),
+            ("R dataframe", &["dataframe", "r"]),
+            ("python 3.12", &["3.12", "python"]),
+            ("python3.12", &["3.12", "python"]),
+            ("postgresql 15", &["15", "postgresql"]),
+            (".NET generics", &[".net", "generics"]),
+            ("ASP.NET routing", &[".net", "asp", "routing"]),
+            ("example.net", &["example", "net"]),
+            ("C++ official", &["c++"]),
+        ] {
+            assert_eq!(query_terms(query), expected, "{query}");
+        }
+        let terms = query_terms("C++ move semantics");
+        let score = |title: &str| relevance("https://a.test/p", title, "", &terms);
+        assert!(score("C++ move semantics") > score("C move semantics"));
+        for (text, term) in [
+            ("https://a.test/cpp/move", "c++"),
+            ("c++20 modules", "c++"),
+            ("asp.net core", ".net"),
+            ("dotnet cli", ".net"),
+        ] {
+            assert!(matches_term(text, term), "{term} in {text}");
+        }
+        for (text, term) in [
+            ("https://example.net/", ".net"),
+            ("c++ and c#", "c"),
+            ("r&b music", "r"),
+        ] {
+            assert!(!matches_term(text, term), "{term} in {text}");
+        }
+    }
+
+    #[test]
+    fn regression_particles_and_fillers_are_not_ranking_terms() {
+        for (query, expected) in [
+            ("所有権とは", &["所有", "所有権", "有権"][..]),
+            ("所有権とは何ですか", &["所有", "所有権", "有権"]),
+            ("所有権について教えてください", &["所有", "所有権", "有権"]),
+            ("Rustの借用", &["rust", "借用"]),
+            ("소유권은 무엇인가", &["소유", "소유권", "유권"]),
+            ("러스트에 대해", &["러스", "러스트", "스트"]),
+            ("2026年 予算", &["2026", "予算"]),
+        ] {
+            assert_eq!(query_terms(query), expected, "{query}");
+        }
+        // Width and the optional final long mark do not change the word.
+        for spelling in ["サーバー", "サーバ", "ｻｰﾊﾞｰ"] {
+            assert_eq!(query_terms(spelling), query_terms("サーバ"), "{spelling}");
+        }
+        assert_eq!(query_terms("ＲＵＳＴ"), ["rust"]);
+        // A year is no product name, so a page without it is not off topic.
+        let terms = query_terms("2026年 予算");
+        assert!(relevance("https://a.test/p", "予算", "予算", &terms) > 0.4);
+    }
+
+    #[test]
+    fn regression_everyday_words_do_not_name_sites() {
+        for query in [
+            "claude monet paintings",
+            "claude debussy clair de lune",
+            "pinstripes suit",
+            "方法令和",
+            "法令遵守 研修",
+            "monty python sketches",
+            "rust remover for metal",
+            "tokio hotel songs",
+        ] {
+            assert_eq!(canonical_host_for_query(query), None, "{query}");
+        }
+        for (query, host) in [
+            ("claude api docs", "docs.claude.com"),
+            ("Claude 料金", "claude.com"),
+            ("stripe webhooks", "docs.stripe.com"),
+            ("法令検索", "elaws.e-gov.go.jp"),
+            ("python snakecase naming", "docs.python.org"),
+            ("django movie app tutorial", "docs.djangoproject.com"),
+            ("rust metal shader", "doc.rust-lang.org"),
+            ("気象庁の天気予報", "jma.go.jp"),
+            ("kubernetes入門", "kubernetes.io"),
+        ] {
+            assert_eq!(canonical_host_for_query(query), Some(host), "{query}");
+        }
+    }
+
+    #[test]
+    fn regression_formulas_and_maps_are_not_official_site_queries() {
+        for query in ["解の公式", "三角関数 公式", "非公式 wiki", "世界地図"] {
+            assert!(!official_intent(&query.to_lowercase()), "{query}");
+        }
+        for query in ["ソニー 公式", "気象庁の公式サイト", "acme official"] {
+            assert!(official_intent(query), "{query}");
+        }
+        assert!(query_terms("三角関数 公式").contains(&"公式".to_string()));
+        assert!(query_terms("世界地図").contains(&"世界地図".to_string()));
+        assert!(query_terms("不正アクセス").contains(&"不正アクセス".to_string()));
+    }
+
+    #[test]
+    fn regression_planck_is_not_a_pricing_plan() {
+        for query in ["プランク定数", "プランクトン 種類", "プラント 設計"] {
+            assert!(!is_pricing_query(query), "{query}");
+            assert!(!official_intent(query), "{query}");
+        }
+        for query in ["supabase プラン", "料金プラン", "プランの比較"] {
+            assert!(is_pricing_query(query), "{query}");
+            assert!(official_intent(query), "{query}");
+        }
+    }
+
+    #[test]
+    fn regression_short_path_segments_need_a_locale_context() {
+        for url in [
+            "https://company.test/it/guide",
+            "https://api.test/id/123",
+            "https://shop.test/no/returns",
+            "https://school.test/cs/courses",
+            "https://cs.stanford.edu/people",
+            "https://a.test/no-js/page",
+            "https://a.test/id-card/apply",
+        ] {
+            assert_eq!(page_language(url), None, "{url}");
+            assert_eq!(page_language_adjustment("setup guide", url), 0.0, "{url}");
+        }
+        for (url, language) in [
+            ("https://a.test/ja-jp/guide", "ja"),
+            ("https://a.test/en-us/guide", "en"),
+            ("https://a.test/it-it/guida", "it"),
+            ("https://a.test/zh-hans/x", "zh"),
+            ("https://a.test/es-419/x", "es"),
+            ("https://a.test/ja/guide", "ja"),
+            ("https://kubernetes.io/it/docs/", "it"),
+            ("https://kubernetes.io/id/docs/", "id"),
+        ] {
+            assert_eq!(page_language(url), Some(language), "{url}");
+        }
+    }
+
+    #[test]
+    fn regression_kanji_queries_keep_japanese_wikipedia() {
+        let ja = "https://ja.wikipedia.org/wiki/%E6%B2%88%E6%B2%A1%E8%88%B9";
+        assert_eq!(wikipedia_language_penalty("沈没船 引揚", ja), 0.0);
+    }
+
+    fn analyzed<'a>(query: &str, analysis: &'a QueryUnderstanding) -> RankingSignals<'a> {
+        RankingSignals::new(query, Some(analysis))
+    }
+
+    #[test]
+    fn rare_terms_weigh_more_than_terms_every_page_has() {
+        let query = "rust tokio";
+        let analysis = QueryUnderstanding::analyze(query);
+        let terms = query_terms(query);
+        let mut pool: Vec<SearchResult> = (0..9)
+            .map(|n| SearchResult::new(format!("https://a.test/{n}"), "rust page"))
+            .collect();
+        pool.push(SearchResult::new("https://a.test/t", "tokio"));
+
+        let mut signals = analyzed(query, &analysis);
+        signals.weigh_terms(&terms, pool.iter());
+        assert!(signals.weight(1) > signals.weight(0));
+        assert!(
+            signals
+                .weights
+                .iter()
+                .all(|weight| (0.5..=1.0).contains(weight))
+        );
+        let score = |title: &str| {
+            let text = PreparedText::new("https://b.test/p", title, "");
+            prepared_relevance("https://b.test/p", &text, &terms, false, &signals)
+        };
+        assert!(score("tokio guide") > score("rust guide"));
+
+        // Too few pages, no terms and unanalyzed queries keep equal weights.
+        let mut small = analyzed(query, &analysis);
+        small.weigh_terms(&terms, pool[..3].iter());
+        assert!(small.weights.is_empty());
+        small.weigh_terms(&[], pool.iter());
+        assert!(small.weights.is_empty());
+        let mut plain = RankingSignals::default();
+        plain.weigh_terms(&terms, pool.iter());
+        assert!(plain.weights.is_empty());
+        // A term on every page or on none stays finite.
+        let mut extreme = analyzed(query, &analysis);
+        extreme.weigh_terms(&["page".into(), "absent".into()], pool[..9].iter());
+        assert!(extreme.weights.iter().all(|weight| weight.is_finite()));
+    }
+
+    #[test]
+    fn proximity_prefers_phrases_and_is_bounded() {
+        let signals = RankingSignals::default();
+        let terms = query_terms("borrow checker");
+        let near = |text: &str| proximity(text, &terms, &signals);
+        let phrase = near("the borrow checker explained");
+        let apart = near("borrow a book and ask the checker at the desk");
+        assert_eq!(phrase, 1.0);
+        assert!(apart > 0.0 && apart < 0.5, "{apart}");
+        // The closest pair counts, wherever the first mention is.
+        assert_eq!(near("borrow. a long digression. borrow checker"), 1.0);
+        assert_eq!(near("only borrow"), 0.0);
+        assert_eq!(near(""), 0.0);
+        assert_eq!(proximity("anything", &[], &signals), 0.0);
+        let repeated = "borrow checker ".repeat(500);
+        assert_eq!(near(&repeated), 1.0);
+    }
+
+    #[test]
+    fn an_exact_title_beats_a_longer_one_with_the_same_words() {
+        let query = "alan turing biography";
+        let analysis = QueryUnderstanding::analyze(query);
+        let terms = query_terms(query);
+        let signals = analyzed(query, &analysis);
+        let score = |title: &str| {
+            let text = PreparedText::new("https://a.test/p", title, "");
+            prepared_relevance("https://a.test/p", &text, &terms, false, &signals)
+        };
+        assert!(score("Alan Turing") > score("Alan Turing Memorial Garden"));
+        assert_eq!(title_precision("alan turing", &terms), 1.0);
+        assert_eq!(title_precision("", &terms), 0.0);
+        assert!(score("Alan Turing biography") <= 1.0);
+    }
+
+    #[test]
+    fn engine_agreement_does_not_grow_quadratically() {
+        assert_eq!(fused_position(&[]), 0.0);
+        assert_eq!(fused_position(&[1.5]), 1.5);
+        assert_eq!(fused_position(&[1.0, 1.0]), 4.0);
+        assert_eq!(fused_position(&[1.0, 0.5]), 3.0);
+        let mut previous = 0.0;
+        for engines in 1..=12 {
+            let score = fused_position(&vec![1.0; engines]);
+            assert!(score > previous, "another engine never lowers the score");
+            assert!(score <= 3.0 * engines as f64);
+            previous = score;
+        }
+        for broken in [f64::NAN, f64::INFINITY, -1.0, 0.0] {
+            assert_eq!(fused_position(&[1.0, broken]), 1.0, "{broken}");
+        }
     }
 }

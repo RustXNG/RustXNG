@@ -218,28 +218,49 @@ const SITE_NOISE: &[&str] = &[
     "公式HP",
     "公式hp",
     "公式",
+    "料金プラン",
     "料金",
     "価格",
-    "費用",
-    "値段",
-    "プラン",
     "手数料",
-    "見積もり",
-    "見積",
-    "無料",
-    "有料",
     "確定申告",
     "営業時間",
     "時刻表",
     "入園料",
     "利用料",
     "運賃",
-    "アクセス",
-    "予約",
-    "地図",
-    "住所",
-    "電話番号",
-    "おすすめ",
+];
+
+/// Qualifiers that also end ordinary compounds such as "世界地図".
+const COMPOUND_NOISE: &[&str] = &["アクセス", "予約", "地図", "住所", "電話番号", "おすすめ"];
+
+/// Like [`COMPOUND_NOISE`], but also a qualifier after a Latin product name.
+const PRODUCT_NOISE: &[&str] = &["プラン", "費用", "値段", "見積もり", "見積", "無料", "有料"];
+
+/// Endings that mark the stem of a compound as a place or an institution.
+const FACILITY_ENDINGS: &[&str] = &[
+    "駅",
+    "空港",
+    "港",
+    "園",
+    "館",
+    "城",
+    "寺",
+    "院",
+    "神社",
+    "神宮",
+    "大学",
+    "学校",
+    "庁",
+    "省",
+    "市",
+    "区",
+    "銀行",
+    "ホテル",
+    "タワー",
+    "センター",
+    "ランド",
+    "ホール",
+    "ドーム",
 ];
 
 const SITE_WORDS: &[&str] = &[
@@ -264,17 +285,52 @@ const SITE_WORDS: &[&str] = &[
     "phone",
 ];
 
-fn strip_site_noise(mut word: &str) -> &str {
-    while let Some(subject) = SITE_NOISE
+fn without_particle(stem: &str) -> &str {
+    stem.strip_suffix(['の', 'が', 'は']).unwrap_or(stem)
+}
+
+/// Removes one trailing qualifier, or returns `None` when the word is a name.
+fn strip_one_noise(word: &str) -> Option<&str> {
+    for suffix in SITE_NOISE {
+        let Some(stem) = word.strip_suffix(suffix) else {
+            continue;
+        };
+        // "解の公式" is a formula and "非公式" the opposite of official.
+        let other_sense = (*suffix == "公式" && stem.ends_with('の'))
+            || (suffix.starts_with("公式") && stem.ends_with('非'));
+        return (!other_sense).then(|| without_particle(stem));
+    }
+    let product = PRODUCT_NOISE
         .iter()
-        .find_map(|suffix| word.strip_suffix(suffix))
+        .find_map(|suffix| word.strip_suffix(suffix));
+    let stem = product.or_else(|| {
+        COMPOUND_NOISE
+            .iter()
+            .find_map(|suffix| word.strip_suffix(suffix))
+    })?;
+    let name = without_particle(stem);
+    let qualifies = name.is_empty()
+        || FACILITY_ENDINGS.iter().any(|ending| name.ends_with(ending))
+        || (product.is_some() && name.is_ascii());
+    qualifies.then_some(name)
+}
+
+fn strip_site_noise(mut word: &str) -> &str {
+    while !word.is_empty()
+        && let Some(subject) = strip_one_noise(word)
     {
-        word = subject.strip_suffix(['の', 'が', 'は']).unwrap_or(subject);
+        word = subject;
     }
     word
 }
 
 fn official_subject(query: &str) -> (String, bool) {
+    if crate::query::asks_for_formula(&query.to_lowercase()) {
+        return (
+            query.split_whitespace().collect::<Vec<_>>().join(" "),
+            false,
+        );
+    }
     let mut kept = Vec::new();
     let mut intent = false;
     let mut after_official = false;
@@ -866,6 +922,36 @@ mod tests {
         ] {
             assert_eq!(official_search_term(query), query);
             assert!(!wants_official_lookup(query));
+        }
+    }
+
+    #[test]
+    fn ordinary_compounds_keep_their_qualifier_like_endings() {
+        for query in [
+            "世界地図",
+            "不正アクセス",
+            "ランダムアクセス 仕組み",
+            "解の公式",
+            "二次方程式の解の公式",
+            "三角関数 公式",
+            "ゼルダ非公式",
+            "ゼルダ非公式サイト",
+            "プランク定数",
+            "テストプラン",
+        ] {
+            assert_eq!(official_search_term(query), query);
+            assert!(!wants_official_lookup(query), "{query}");
+        }
+        for (query, subject) in [
+            ("国土地理院 地図", "国土地理院"),
+            ("東京駅アクセス", "東京駅"),
+            ("兼六園の地図", "兼六園"),
+            ("ChatGPTプラン", "ChatGPT"),
+            ("ソニー公式", "ソニー"),
+            ("OpenAI 料金プラン", "OpenAI"),
+        ] {
+            assert_eq!(official_search_term(query), subject);
+            assert!(wants_official_lookup(query), "{query}");
         }
     }
 

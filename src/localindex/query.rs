@@ -2,121 +2,11 @@
 
 use std::collections::HashSet;
 
-use super::STOP_WORDS;
+use super::tokenizer::{Runs, Script};
+use super::{STOP_WORDS, required_matches};
+use crate::query::{CJK_STOP_TERMS, JA_ENDINGS, JA_PARTICLES, KO_PARTICLES, singular};
 
 pub(super) const MAX_QUERY_TERMS: usize = 128;
-use super::tokenizer::{Runs, Script};
-
-/// Hiragana runs that only connect or end the words around them.
-const JA_PARTICLES: &[&str] = &[
-    "の",
-    "を",
-    "は",
-    "が",
-    "に",
-    "で",
-    "と",
-    "も",
-    "へ",
-    "や",
-    "な",
-    "から",
-    "まで",
-    "より",
-    "とは",
-    "では",
-    "には",
-    "でも",
-    "との",
-    "への",
-    "での",
-    "からの",
-    "として",
-    "という",
-    "について",
-    "における",
-    "に関する",
-    "による",
-    "によって",
-    "です",
-    "ですか",
-    "ます",
-    "ください",
-    "する",
-    "した",
-    "して",
-    "される",
-    "できる",
-    "ある",
-    "いる",
-    "こと",
-];
-
-/// Endings cut from a hiragana run that completes a word, longest first.
-const JA_ENDINGS: &[&str] = &[
-    "ください",
-    "について",
-    "における",
-    "ですか",
-    "とは",
-    "には",
-    "では",
-    "から",
-    "まで",
-    "より",
-    "です",
-    "ます",
-    "は",
-    "が",
-    "を",
-    "に",
-];
-
-/// Particles attached to the end of a Korean word, longest first.
-const KO_PARTICLES: &[&str] = &[
-    "에서는",
-    "으로는",
-    "에서",
-    "에게",
-    "으로",
-    "까지",
-    "부터",
-    "처럼",
-    "보다",
-    "이란",
-    "은",
-    "는",
-    "이",
-    "가",
-    "을",
-    "를",
-    "의",
-    "에",
-    "로",
-    "와",
-    "과",
-    "도",
-    "만",
-];
-
-/// Question and filler words that say nothing about the topic.
-const CJK_STOP_TERMS: &[&str] = &[
-    "何",
-    "誰",
-    "なぜ",
-    "どう",
-    "どこ",
-    "いつ",
-    "教えて",
-    "무엇",
-    "무엇인가",
-    "무엇인가요",
-    "어떻게",
-    "왜",
-    "및",
-    "또는",
-    "그리고",
-];
 
 const RECENT_WORDS: &[&str] = &["latest", "newest", "recent", "recently"];
 const RECENT_CJK: &[&str] = &["最新", "新着", "最近", "최신", "최근"];
@@ -125,7 +15,7 @@ const RECENT_CJK: &[&str] = &["最新", "新着", "最近", "최신", "최근"];
 ///
 /// Particles only leave the query, never the index, so cutting one by mistake
 /// loosens a match but cannot lose it. A query of nothing but stop words keeps
-/// all of them.
+/// all of them. Singular forms follow the words the query itself contains.
 pub(super) fn query_terms(query: &str) -> Result<Vec<String>, String> {
     let mut terms = Terms::default();
     let mut runs = Runs::new(query);
@@ -151,8 +41,32 @@ pub(super) fn query_terms(query: &str) -> Result<Vec<String>, String> {
     if terms.content.words.is_empty() {
         terms.every.finish()
     } else {
-        terms.content.finish()
+        terms.content.finish().map(with_singulars)
     }
+}
+
+/// Appends singular forms while they leave the number of required matches as
+/// it is, since a page may contain only the forms the query was written in.
+fn with_singulars(mut words: Vec<String>) -> Vec<String> {
+    let count = words.len();
+    // With one or two words every one is required, so both forms could
+    // satisfy the match without the other word.
+    if count < 3 {
+        return words;
+    }
+    for index in 0..count {
+        if words.len() == MAX_QUERY_TERMS
+            || required_matches(words.len() + 1) > required_matches(count)
+        {
+            break;
+        }
+        if let Some(form) = singular(&words[index])
+            && !words.contains(&form)
+        {
+            words.push(form);
+        }
+    }
+    words
 }
 
 /// Whether the query itself asks for recent pages.
@@ -311,6 +225,28 @@ mod tests {
             ["러스트", "소유권"]
         );
         assert_eq!(query_terms("Rust의 속도").unwrap(), ["rust", "속도"]);
+    }
+
+    #[test]
+    fn singular_forms_never_raise_the_number_of_required_matches() {
+        assert_eq!(
+            query_terms("rust async traits explained").unwrap(),
+            ["rust", "async", "traits", "explained", "trait"]
+        );
+        for query in [
+            "generics",
+            "python generics",
+            "rust vectors slices",
+            "kubernetes pods pandas status",
+            "one two three four five queries",
+            "caches queries classes boxes indexes branches tables",
+        ] {
+            let words = query.split_whitespace().count();
+            let terms = query_terms(query).unwrap();
+            assert_eq!(terms[..words].join(" "), query);
+            assert_eq!(required_matches(terms.len()), required_matches(words));
+        }
+        assert_eq!(query_terms("python generics").unwrap().len(), 2);
     }
 
     #[test]

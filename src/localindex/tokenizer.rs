@@ -1,6 +1,7 @@
 //! Width-normalizing, script-aware tokenizers for Japanese, Korean and
 //! space-separated text.
 
+use std::borrow::Cow;
 use std::iter::Peekable;
 use std::str::CharIndices;
 
@@ -150,6 +151,20 @@ impl Iterator for NormalizedChars<'_> {
         }
         Some(item)
     }
+}
+
+/// Folds full-width ASCII, half-width kana and detached sound marks.
+pub(crate) fn fold_width(text: &str) -> Cow<'_, str> {
+    let folds = |ch| {
+        matches!(
+            ch,
+            '\u{3000}' | '\u{3099}' | '\u{309a}' | '\u{ff01}'..='\u{ff9f}'
+        )
+    };
+    if text.is_ascii() || !text.contains(folds) {
+        return Cow::Borrowed(text);
+    }
+    Cow::Owned(NormalizedChars::new(text).map(|item| item.ch).collect())
 }
 
 /// Where a run lies in the source text.
@@ -387,6 +402,14 @@ mod tests {
         assert_eq!(words("ｳﾞｧ"), ["ヴァ"]);
         assert_eq!(words("か\u{3099}く"), ["がく"]);
         assert_eq!(words("ｱﾞ"), ["ア"], "a mark that cannot compose is dropped");
+    }
+
+    #[test]
+    fn width_folding_borrows_text_that_needs_none() {
+        assert_eq!(fold_width("ＡＢＣ　ﾊﾟｰｻｰ"), "ABC パーサー");
+        for text in ["plain", "サーバー ü"] {
+            assert!(matches!(fold_width(text), Cow::Borrowed(_)), "{text}");
+        }
     }
 
     #[test]
