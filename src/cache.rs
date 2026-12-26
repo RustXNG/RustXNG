@@ -4,7 +4,8 @@
 //! `cache.max_bytes` (default 8 MB); the cache is a bounded LRU with a TTL.
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::hash::{BuildHasher, RandomState};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
@@ -55,6 +56,7 @@ type CacheKey = Arc<str>;
 
 struct Entry {
     stored: Instant,
+    touched: Instant,
     response: CachedResponse,
     size: usize,
     older: Option<CacheKey>,
@@ -94,19 +96,20 @@ impl Inner {
     }
 
     fn lookup(&mut self, key: &str, ttl: Option<Duration>) -> Option<CachedResponse> {
-        let (key, entry) = self.entries.get_key_value(key)?;
+        let (stored_key, entry) = self.entries.get_key_value(key)?;
         if ttl.is_some_and(|ttl| entry.stored.elapsed() > ttl) {
             return None;
         }
         let response = entry.response.clone();
         if entry.newer.is_some() {
-            let key = Arc::clone(key);
+            let key = Arc::clone(stored_key);
             self.unlink(entry.older.clone(), entry.newer.clone());
             let older = self.link_newest(&key);
             let entry = self.entries.get_mut(&key).unwrap();
             entry.older = older;
             entry.newer = None;
         }
+        self.entries.get_mut(key).unwrap().touched = Instant::now();
         Some(response)
     }
 
@@ -118,9 +121,19 @@ impl Inner {
     }
 }
 
+const SHARDS: usize = 16;
+const STALE_GRACE: Duration = Duration::from_secs(30);
+
+pub(crate) enum Lookup {
+    Fresh(CachedResponse),
+    Stale(CachedResponse, Option<Instant>),
+}
+
 /// A TTL + LRU cache for engine responses.
 pub struct ResponseCache {
-    inner: Mutex<Inner>,
+    shards: Box<[Mutex<Inner>; SHARDS]>,
+    hash: RandomState,
+    used: AtomicUsize,
     ttl: Duration,
     max_bytes: usize,
     hit: AtomicU64,
@@ -137,7 +150,9 @@ impl Default for ResponseCache {
 impl ResponseCache {
     pub fn new(ttl: Duration, max_bytes: usize) -> Self {
         Self {
-            inner: Mutex::new(Inner::default()),
+            shards: Box::new(std::array::from_fn(|_| Mutex::default())),
+            hash: RandomState::new(),
+            used: AtomicUsize::new(0),
             ttl,
             max_bytes,
             hit: AtomicU64::new(0),
@@ -151,8 +166,8 @@ impl ResponseCache {
         format!("{method} {url} {body}")
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
-        self.inner
+    fn lock(&self, key: &str) -> std::sync::MutexGuard<'_, Inner> {
+        self.shards[self.hash.hash_one(key) as usize % SHARDS]
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
@@ -160,7 +175,7 @@ impl ResponseCache {
     /// Return a fresh entry. An expired entry counts as a miss but stays
     /// stored so `get_with_stale` can revalidate it with the origin.
     pub fn get(&self, key: &str) -> Option<CachedResponse> {
-        let response = self.lock().lookup(key, Some(self.ttl));
+        let response = self.lock(key).lookup(key, Some(self.ttl));
         let counter = if response.is_some() {
             &self.hit
         } else {
@@ -174,13 +189,13 @@ impl ResponseCache {
     /// revalidation. Counters stay untouched; callers decide how a stale
     /// lookup is counted.
     pub fn get_with_stale(&self, key: &str) -> Option<CachedResponse> {
-        self.lock().lookup(key, None)
+        self.lock(key).lookup(key, None)
     }
 
     /// Extend the TTL of an existing entry after a 304 revalidation.
     /// Returns whether the entry was still stored.
     pub fn refresh(&self, key: &str) -> bool {
-        let mut inner = self.lock();
+        let mut inner = self.lock(key);
         match inner.entries.get_mut(key) {
             Some(entry) => {
                 entry.stored = Instant::now();
@@ -200,18 +215,71 @@ impl ResponseCache {
             return;
         }
         let key: CacheKey = Arc::from(key);
-        let mut inner = self.lock();
+        let mut inner = self.lock(&key);
+        let previous = inner.bytes;
         inner.remove(&key);
-        while inner.bytes > self.max_bytes - size {
-            let oldest = inner.oldest.clone().unwrap();
-            inner.remove(&oldest);
+        self.used
+            .fetch_sub(previous - inner.bytes, Ordering::Relaxed);
+        // Under pressure, prefer local eviction when this shard exceeds its share.
+        loop {
+            let used = self.used.load(Ordering::Relaxed);
+            if used <= self.max_bytes - size {
+                if self
+                    .used
+                    .compare_exchange_weak(used, used + size, Ordering::Relaxed, Ordering::Relaxed)
+                    .is_ok()
+                {
+                    break;
+                }
+                continue;
+            }
+            if inner.bytes >= self.max_bytes.div_ceil(SHARDS).max(size)
+                && self.max_bytes / SHARDS >= size
+            {
+                let oldest = inner.oldest.clone().unwrap();
+                let before = inner.bytes;
+                inner.remove(&oldest);
+                self.used.fetch_sub(before - inner.bytes, Ordering::Relaxed);
+            } else {
+                drop(inner);
+                self.insert_with_eviction(key, response, size);
+                return;
+            }
         }
+        Self::insert(&mut inner, key, response, size);
+    }
+
+    fn insert_with_eviction(&self, key: CacheKey, response: CachedResponse, size: usize) {
+        // Large entries may borrow space across shards. Always lock in index order.
+        let mut shards = self
+            .shards
+            .each_ref()
+            .map(|s| s.lock().unwrap_or_else(|p| p.into_inner()));
+        let index = self.hash.hash_one(&key) as usize % SHARDS;
+        shards[index].remove(&key);
+        let mut used: usize = shards.iter().map(|s| s.bytes).sum();
+        while used > self.max_bytes - size {
+            let shard = shards
+                .iter_mut()
+                .filter(|s| s.oldest.is_some())
+                .min_by_key(|s| s.entries[s.oldest.as_ref().unwrap()].touched)
+                .unwrap();
+            let oldest = shard.oldest.clone().unwrap();
+            used -= shard.entries[&oldest].size;
+            shard.remove(&oldest);
+        }
+        Self::insert(&mut shards[index], key, response, size);
+        self.used.store(used + size, Ordering::Relaxed);
+    }
+
+    fn insert(inner: &mut Inner, key: CacheKey, response: CachedResponse, size: usize) {
         let older = inner.link_newest(&key);
         inner.bytes += size;
         inner.entries.insert(
             key,
             Entry {
                 stored: Instant::now(),
+                touched: Instant::now(),
                 response,
                 size,
                 older,
@@ -222,20 +290,39 @@ impl ResponseCache {
 
     /// Drop every entry (used by tests and `/stats`).
     pub fn clear(&self) {
-        let mut inner = self.lock();
-        inner.entries.clear();
-        inner.oldest = None;
-        inner.newest = None;
-        inner.bytes = 0;
+        for shard in self.shards.iter() {
+            let mut inner = shard.lock().unwrap_or_else(|p| p.into_inner());
+            self.used.fetch_sub(inner.bytes, Ordering::Relaxed);
+            *inner = Inner::default();
+        }
+    }
+
+    fn lookup(&self, key: &str) -> Option<Lookup> {
+        let mut inner = self.lock(key);
+        let stored = inner.entries.get(key)?.stored;
+        let response = inner.lookup(key, None)?;
+        if stored.elapsed() <= self.ttl {
+            self.hit.fetch_add(1, Ordering::Relaxed);
+            Some(Lookup::Fresh(response))
+        } else {
+            Some(Lookup::Stale(
+                response,
+                stored.checked_add(self.ttl.saturating_add(STALE_GRACE)),
+            ))
+        }
     }
 
     pub fn stats(&self) -> CacheStats {
-        let inner = self.lock();
+        let entries = self
+            .shards
+            .iter()
+            .map(|s| s.lock().unwrap_or_else(|p| p.into_inner()).entries.len())
+            .sum();
         CacheStats {
             hit: self.hit.load(Ordering::Relaxed),
             miss: self.miss.load(Ordering::Relaxed),
-            entries: inner.entries.len(),
-            bytes: inner.bytes,
+            entries,
+            bytes: self.used.load(Ordering::Relaxed),
             error: self.error.load(Ordering::Relaxed),
         }
     }
@@ -263,6 +350,49 @@ mod tests {
     }
 
     #[test]
+    fn concurrent_inserts_and_eviction_share_one_byte_budget() {
+        let cache = ResponseCache::new(Duration::from_secs(60), 64 * 1024);
+        std::thread::scope(|scope| {
+            for worker in 0..8 {
+                let cache = &cache;
+                scope.spawn(move || {
+                    for i in 0..500 {
+                        let key = format!("{worker}-{i}");
+                        cache.set(&key, response("concurrent"));
+                        cache.get(&key);
+                    }
+                });
+            }
+        });
+        let used: usize = cache.shards.iter().map(|s| s.lock().unwrap().bytes).sum();
+        assert_eq!(used, cache.stats().bytes);
+        assert!(used <= cache.max_bytes);
+        assert!(
+            cache
+                .shards
+                .iter()
+                .all(|s| !s.lock().unwrap().entries.is_empty())
+        );
+    }
+
+    #[test]
+    fn stale_fallback_expires_before_validators_are_discarded() {
+        let cache = ResponseCache::default();
+        cache.set("k", response("ok"));
+        assert!(matches!(cache.lookup("k"), Some(Lookup::Fresh(_))));
+        cache.lock("k").entries.get_mut("k").unwrap().stored -= cache.ttl + Duration::from_secs(1);
+        let Some(Lookup::Stale(_, Some(until))) = cache.lookup("k") else {
+            panic!()
+        };
+        assert!(until > Instant::now());
+        cache.lock("k").entries.get_mut("k").unwrap().stored -= STALE_GRACE;
+        let Some(Lookup::Stale(_, Some(until))) = cache.lookup("k") else {
+            panic!()
+        };
+        assert!(until < Instant::now());
+    }
+
+    #[test]
     fn stored_responses_are_returned() {
         let cache = ResponseCache::default();
         cache.set("GET https://example.com/ ", response("hello"));
@@ -284,7 +414,7 @@ mod tests {
         let cache = ResponseCache::new(ttl, 2 * single_entry_bytes());
         for key in ["a", "b"] {
             cache.set(key, response("x"));
-            cache.lock().entries.get_mut(key).unwrap().stored -= ttl + Duration::from_secs(1);
+            cache.lock(key).entries.get_mut(key).unwrap().stored -= ttl + Duration::from_secs(1);
         }
         assert!(cache.get("a").is_none());
         cache.set("c", response("x"));
@@ -531,6 +661,24 @@ impl Cache {
         match &self.backend {
             CacheBackend::Memory(cache) => cache.get(key),
             CacheBackend::Valkey(cache) => cache.get(key).await,
+        }
+    }
+
+    pub(crate) fn while_refreshing(&self, key: &str) -> Option<CachedResponse> {
+        let CacheBackend::Memory(cache) = &self.backend else {
+            return None;
+        };
+        match cache.lookup(key)? {
+            Lookup::Fresh(response) => Some(response),
+            Lookup::Stale(response, Some(until)) if Instant::now() < until => Some(response),
+            _ => None,
+        }
+    }
+
+    pub(crate) async fn lookup(&self, key: &str) -> Option<Lookup> {
+        match &self.backend {
+            CacheBackend::Memory(cache) => cache.lookup(key),
+            CacheBackend::Valkey(cache) => cache.get(key).await.map(Lookup::Fresh),
         }
     }
 

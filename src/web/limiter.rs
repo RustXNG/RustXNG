@@ -60,9 +60,6 @@ const TOKEN_LIVE_TIME: Duration = Duration::from_secs(600);
 /// Name of the HMAC link token cookie.
 const TOKEN_COOKIE: &str = "limiter_token";
 
-/// The upper bound of entries kept per sliding window.  Upstream relies on
-/// Valkey expiry; in memory we additionally bound a single flood.
-const MAX_COUNTER_ENTRIES: usize = 4096;
 const MAX_COUNTERS: usize = 16_384;
 const COUNTER_CLEANUP_INTERVAL: Duration = Duration::from_secs(30);
 
@@ -143,6 +140,17 @@ enum CounterKind {
 }
 
 impl CounterKind {
+    fn limit(self, rules: &Rules) -> u32 {
+        match self {
+            Self::Api => rules.api_max,
+            Self::Burst => rules.burst_max,
+            Self::Long => rules.long_max,
+            Self::Suspicious => rules.suspicious_max,
+            Self::SuspiciousBurst => rules.burst_max_suspicious,
+            Self::SuspiciousLong => rules.long_max_suspicious,
+        }
+    }
+
     fn window(self, rules: &Rules) -> Duration {
         match self {
             Self::Api => rules.api_window,
@@ -456,13 +464,8 @@ impl Limiter {
 
         // ip_limit.API_WINDOW (only non-html formats).
         if format != "html" {
-            let (count, retry_after) = bump(
-                &mut state,
-                &network,
-                CounterKind::Api,
-                self.rules.api_window,
-                now,
-            );
+            let (count, retry_after) =
+                bump(&mut state, &network, CounterKind::Api, &self.rules, now);
             if count > self.rules.api_max {
                 state.stats.blocked += 1;
                 tracing::debug!(%network, count, "too many requests in API_WINDOW");
@@ -499,7 +502,7 @@ impl Limiter {
             &mut state,
             &network,
             CounterKind::Suspicious,
-            self.rules.suspicious_window,
+            &self.rules,
             now,
         );
         if suspicious > self.rules.suspicious_max {
@@ -516,7 +519,7 @@ impl Limiter {
             &mut state,
             &network,
             CounterKind::SuspiciousBurst,
-            self.rules.burst_window,
+            &self.rules,
             now,
         );
         if burst > self.rules.burst_max_suspicious {
@@ -529,7 +532,7 @@ impl Limiter {
             &mut state,
             &network,
             CounterKind::SuspiciousLong,
-            self.rules.long_window,
+            &self.rules,
             now,
         );
         if long > self.rules.long_max_suspicious {
@@ -544,13 +547,7 @@ impl Limiter {
 
     /// The vanilla ip_limit path (no link token).
     fn limited(&self, state: &mut LimiterState, network: &str, now: Instant) -> LimiterVerdict {
-        let (burst, retry_after) = bump(
-            state,
-            network,
-            CounterKind::Burst,
-            self.rules.burst_window,
-            now,
-        );
+        let (burst, retry_after) = bump(state, network, CounterKind::Burst, &self.rules, now);
         if burst > self.rules.burst_max {
             state.stats.blocked += 1;
             tracing::debug!(%network, count = burst, "too many requests in BURST_WINDOW");
@@ -563,13 +560,7 @@ impl Limiter {
             };
         }
 
-        let (long, retry_after) = bump(
-            state,
-            network,
-            CounterKind::Long,
-            self.rules.long_window,
-            now,
-        );
+        let (long, retry_after) = bump(state, network, CounterKind::Long, &self.rules, now);
         if long > self.rules.long_max {
             state.stats.blocked += 1;
             tracing::debug!(%network, count = long, "too many requests in LONG_WINDOW");
@@ -709,9 +700,10 @@ fn bump(
     state: &mut LimiterState,
     network: &str,
     kind: CounterKind,
-    window: Duration,
+    rules: &Rules,
     now: Instant,
 ) -> (u32, u64) {
+    let window = kind.window(rules);
     let key = CounterKey::new(network, kind);
     if !state.counters.contains_key(&key) {
         if state.counters.len() == MAX_COUNTERS
@@ -730,10 +722,10 @@ fn bump(
         }
     }
     queue.push_back(now);
-    if queue.len() > MAX_COUNTER_ENTRIES {
+    if queue.len() > (kind.limit(rules) as usize).saturating_add(1) {
         queue.pop_front();
     }
-    let count = queue.len() as u32;
+    let count = u32::try_from(queue.len()).unwrap_or(u32::MAX);
     let retry_after = queue
         .front()
         .map(|oldest| {
@@ -1018,6 +1010,31 @@ mod tests {
     }
 
     #[test]
+    fn high_limits_still_reject_the_first_excess_request() {
+        let mut state = LimiterState::default();
+        let mut rules = Rules::legacy(Duration::from_secs(1), 1);
+        rules.api_max = 5000;
+        let now = Instant::now();
+        for count in 1..=5002 {
+            assert_eq!(
+                bump(&mut state, "net", CounterKind::Api, &rules, now).0,
+                count.min(5001)
+            );
+        }
+        assert_eq!(
+            bump(
+                &mut state,
+                "net",
+                CounterKind::Api,
+                &rules,
+                now + rules.api_window + Duration::from_secs(1)
+            )
+            .0,
+            1
+        );
+    }
+
+    #[test]
     fn tracked_windows_are_capped_and_expire() {
         let mut state = LimiterState::default();
         let window = Duration::from_secs(1);
@@ -1029,7 +1046,7 @@ mod tests {
                 &mut state,
                 &index.to_string(),
                 CounterKind::Api,
-                rules.api_window,
+                &rules,
                 now,
             );
         }

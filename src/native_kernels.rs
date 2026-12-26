@@ -36,8 +36,17 @@ mod ffi {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static FORCE_SCALAR: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// True when the CPU supports the linked AVX2+FMA kernels.
 pub fn avx2_fma_available() -> bool {
+    #[cfg(test)]
+    if FORCE_SCALAR.get() {
+        return false;
+    }
     is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma")
 }
 
@@ -46,26 +55,10 @@ fn scalar_dot(left: &[f32], right: &[f32]) -> f32 {
     left.iter().zip(right).map(|(a, b)| a * b).sum()
 }
 
-/// Panics when the slices cannot hold the `dim * count` batch geometry.
-fn check_batch(store: &[f32], query: &[f32], dim: usize, count: usize, out: &[f32]) {
-    let needed = dim
-        .checked_mul(count)
-        .expect("dim * count overflows the address space");
-    assert!(
-        store.len() >= needed,
-        "store holds {} floats, batch needs dim * count = {needed}",
-        store.len()
-    );
-    assert!(
-        query.len() >= dim,
-        "query holds {} floats, dim is {dim}",
-        query.len()
-    );
-    assert!(
-        out.len() >= count,
-        "out holds {} floats, count is {count}",
-        out.len()
-    );
+fn valid_batch(store: &[f32], query: &[f32], dim: usize, count: usize, out: &[f32]) -> bool {
+    dim <= query.len()
+        && count <= out.len()
+        && dim.checked_mul(count).is_some_and(|n| n <= store.len())
 }
 
 /// Dot product over the shorter slice via the C11 kernel.
@@ -106,11 +99,11 @@ pub fn asm_norm2_f32(values: &[f32]) -> f32 {
     unsafe { ffi::asm_norm2_f32(values.as_ptr(), values.len()) }
 }
 
-/// Batched dots of `count` rows of `dim` floats against `query`, via C11.
-///
-/// Panics when `store`, `query` or `out` cannot hold the batch geometry.
+/// Leaves output untouched if the requested batch exceeds any slice.
 pub fn c_dot_batch_f32(store: &[f32], query: &[f32], dim: usize, count: usize, out: &mut [f32]) {
-    check_batch(store, query, dim, count, out);
+    if !valid_batch(store, query, dim, count, out) {
+        return;
+    }
     if dim == 0 {
         out[..count].fill(0.0);
         return;
@@ -121,15 +114,15 @@ pub fn c_dot_batch_f32(store: &[f32], query: &[f32], dim: usize, count: usize, o
         }
         return;
     }
-    // SAFETY: check_batch validated every length for exactly this geometry.
+    // SAFETY: valid_batch validated every length for exactly this geometry.
     unsafe { ffi::c_dot_batch_f32(store.as_ptr(), query.as_ptr(), dim, count, out.as_mut_ptr()) }
 }
 
-/// Batched dots of `count` rows of `dim` floats against `query`, via ASM.
-///
-/// Panics when `store`, `query` or `out` cannot hold the batch geometry.
+/// Leaves output untouched if the requested batch exceeds any slice.
 pub fn asm_dot_batch_f32(store: &[f32], query: &[f32], dim: usize, count: usize, out: &mut [f32]) {
-    check_batch(store, query, dim, count, out);
+    if !valid_batch(store, query, dim, count, out) {
+        return;
+    }
     if dim == 0 {
         out[..count].fill(0.0);
         return;
@@ -140,7 +133,7 @@ pub fn asm_dot_batch_f32(store: &[f32], query: &[f32], dim: usize, count: usize,
         }
         return;
     }
-    // SAFETY: check_batch validated every length for exactly this geometry.
+    // SAFETY: valid_batch validated every length for exactly this geometry.
     unsafe { ffi::asm_dot_batch_f32(store.as_ptr(), query.as_ptr(), dim, count, out.as_mut_ptr()) }
 }
 
@@ -171,6 +164,79 @@ pub fn c_score_accum_f32(ids: &[u32], weights: &[f32], scores: &mut [f32]) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn invalid_batches_leave_output_untouched() {
+        for kernel in [c_dot_batch_f32, asm_dot_batch_f32] {
+            for (len, dim, rows) in [
+                (7, 4, 2),
+                (12, 6, 2),
+                (12, 4, 3),
+                (1, usize::MAX, 2),
+                (1, 2, usize::MAX),
+            ] {
+                let mut out = [9.0; 2];
+                kernel(&[1.0; 12][..len], &[1.0; 4], dim, rows, &mut out);
+                assert_eq!(out, [9.0; 2]);
+            }
+        }
+    }
+
+    #[test]
+    fn forced_scalar_and_native_paths_agree_on_tails_and_top_k() {
+        for scalar in [false, true] {
+            FORCE_SCALAR.set(scalar);
+            if scalar {
+                assert!(!avx2_fma_available());
+            }
+            for dim in 1..=65 {
+                let query = vec![0.25; dim];
+                let rows = 37;
+                let store: Vec<f32> = (0..rows)
+                    .flat_map(|i| std::iter::repeat_n(((i * 17) % rows) as f32, dim))
+                    .collect();
+                let reference: Vec<_> = store
+                    .chunks_exact(dim)
+                    .map(|r| scalar_dot(r, &query))
+                    .collect();
+                let top = |scores: &[f32]| {
+                    let mut indices: Vec<_> = (0..scores.len()).collect();
+                    indices.sort_by(|&a, &b| scores[b].total_cmp(&scores[a]));
+                    indices.truncate(10);
+                    indices
+                };
+                for kernel in [c_dot_batch_f32, asm_dot_batch_f32] {
+                    let mut scores = vec![f32::NAN; rows];
+                    kernel(&store, &query, dim, rows, &mut scores);
+                    assert_eq!(scores, reference);
+                    assert_eq!(top(&scores), top(&reference));
+                }
+            }
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                for index in [0, 8, 32, 34] {
+                    let mut row = [1.0; 35];
+                    row[index] = bad;
+                    let ones = [1.0; 35];
+                    for dot in [c_dot_f32, asm_dot_f32] {
+                        let actual = dot(&row, &ones);
+                        assert!(actual == bad || (bad.is_nan() && actual.is_nan()));
+                    }
+                    for norm in [c_norm2_f32, asm_norm2_f32] {
+                        assert!(!norm(&row).is_finite());
+                    }
+                    for batch in [c_dot_batch_f32, asm_dot_batch_f32] {
+                        let mut scores = [0.0; 1];
+                        batch(&row, &ones, 35, 1, &mut scores);
+                        assert!(scores[0] == bad || (bad.is_nan() && scores[0].is_nan()));
+                    }
+                }
+            }
+            let mut scores = [0.0; 2];
+            c_score_accum_f32(&[0, 1, 3], &[1., 2.], &mut scores);
+            assert_eq!(scores, [1., 2.]);
+            FORCE_SCALAR.set(false);
+        }
+    }
+
     /// Same xorshift sampler as the vector tests.
     fn sample(seed: &mut u32) -> f32 {
         *seed ^= *seed << 13;
@@ -188,9 +254,6 @@ mod tests {
 
     #[test]
     fn kernels_agree_across_short_lengths() {
-        if !avx2_fma_available() {
-            return;
-        }
         let mut seed = 0x1234_5678_u32;
         for len in 0..=100 {
             let a: Vec<_> = (0..len).map(|_| sample(&mut seed)).collect();
@@ -206,9 +269,6 @@ mod tests {
 
     #[test]
     fn kernels_agree_on_768_dim_vectors() {
-        if !avx2_fma_available() {
-            return;
-        }
         let mut seed = 0xDEAD_BEEF_u32;
         for _ in 0..16 {
             let a: Vec<_> = (0..768).map(|_| sample(&mut seed)).collect();
@@ -224,9 +284,6 @@ mod tests {
 
     #[test]
     fn batch_kernels_match_per_row_dots() {
-        if !avx2_fma_available() {
-            return;
-        }
         let mut seed = 0x0BAD_C0DE_u32;
         for (rows, dim) in [(0, 768), (1, 1), (3, 8), (5, 31), (17, 768)] {
             let store: Vec<_> = (0..rows * dim).map(|_| sample(&mut seed)).collect();
@@ -245,9 +302,6 @@ mod tests {
 
     #[test]
     fn batch_writes_only_the_requested_rows() {
-        if !avx2_fma_available() {
-            return;
-        }
         let store = [1.0_f32; 24];
         let query = [0.5_f32; 8];
         let mut out = [f32::NAN; 5];
@@ -262,9 +316,6 @@ mod tests {
 
     #[test]
     fn score_accum_skips_out_of_range_ids() {
-        if !avx2_fma_available() {
-            return;
-        }
         let mut seed = 0xC0FF_EE00_u32;
         let ids = [0_u32, 3, 4, u32::MAX, 2, 0, 3, 5, 1];
         let weights: Vec<_> = (0..ids.len()).map(|_| sample(&mut seed)).collect();
@@ -291,9 +342,6 @@ mod tests {
 
     #[test]
     fn score_accum_matches_dense_random_ids() {
-        if !avx2_fma_available() {
-            return;
-        }
         let mut seed = 0x5EED_1234_u32;
         let scores_len = 64_usize;
         let ids: Vec<u32> = (0..768)
@@ -313,9 +361,6 @@ mod tests {
 
     #[test]
     fn zero_lengths_are_safe() {
-        if !avx2_fma_available() {
-            return;
-        }
         let empty: [f32; 0] = [];
         assert_eq!(c_dot_f32(&empty, &empty).to_bits(), 0.0_f32.to_bits());
         assert_eq!(asm_dot_f32(&empty, &empty).to_bits(), 0.0_f32.to_bits());
@@ -336,9 +381,6 @@ mod tests {
 
     #[test]
     fn dot_uses_the_shorter_length() {
-        if !avx2_fma_available() {
-            return;
-        }
         let a = vec![1.0_f32; 10];
         let b = vec![0.5_f32; 4];
         assert_eq!(c_dot_f32(&a, &b), 2.0);

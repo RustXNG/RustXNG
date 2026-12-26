@@ -252,7 +252,57 @@ struct EngineOutcome {
     reason: Option<&'static str>,
 }
 
-/// Result label for an engine the circuit breaker left out of the rotation.
+#[derive(Default)]
+struct Eligibility {
+    urls: std::collections::HashSet<String>,
+    non_wiki: bool,
+}
+
+impl Eligibility {
+    fn observe(&mut self, outcome: &EngineOutcome, request: &SearchRequest, target: usize) -> bool {
+        use crate::results::{Template, dedup_key, domain_matches, host_of, unwrap_redirect};
+        let wiki = matches!(
+            outcome.engine.as_str(),
+            "wikipedia" | "wikipedia entities" | "wikipedia any words" | "wikidata"
+        );
+        for item in outcome.items.iter().flatten() {
+            let EngineItem::Result(result) = item else {
+                continue;
+            };
+            let Some(url) = unwrap_redirect(&result.url) else {
+                continue;
+            };
+            let valid = match url::Url::parse(&url) {
+                Ok(url) => {
+                    matches!(url.scheme(), "http" | "https")
+                        || (result.template == Template::KeyValue && url.scheme() == "keyvalue")
+                }
+                Err(url::ParseError::RelativeUrlWithoutBase) => !url.trim().is_empty(),
+                Err(_) => false,
+            };
+            if !valid {
+                continue;
+            }
+            if !request.include_domains.is_empty() || !request.exclude_domains.is_empty() {
+                let host = host_of(&url).unwrap_or_default();
+                let matches = |domain: &String| domain_matches(&host, domain);
+                if (!request.include_domains.is_empty()
+                    && !request.include_domains.iter().any(matches))
+                    || request.exclude_domains.iter().any(matches)
+                {
+                    continue;
+                }
+            }
+            self.non_wiki |= !wiki;
+            self.urls.insert(dedup_key(&url));
+            if self.urls.len() >= target.max(1) && (self.non_wiki || !request.is_general_search()) {
+                return true;
+            }
+        }
+        false
+    }
+}
+
 fn circuit_reason(state: CircuitState) -> &'static str {
     match state {
         CircuitState::HalfOpen => "circuit half-open",
@@ -1197,62 +1247,67 @@ impl Searcher {
             && request.exclude_domains.is_empty()
             && (local_index.as_ref().is_some_and(|i| i.has_vectors())
                 || wiki_index.as_ref().is_some_and(|i| i.has_vectors()));
-        let hybrid_query = if use_sidecar {
-            let alpha = (self.settings.search.embedding_weight
-                / (1.0 + self.settings.search.embedding_weight))
-                .clamp(0.0, 1.0) as f32;
-            match self
-                .embed(&[request.query.query_text()], index_deadline)
-                .await
-            {
-                Ok(mut vectors) if vectors.len() == 1 => Some((vectors.swap_remove(0), alpha)),
-                Ok(_) => {
-                    tracing::debug!("hybrid query embedding skipped: unexpected vector count");
-                    None
+        let mut local = Box::pin(async {
+            let hybrid_query = if use_sidecar {
+                let alpha = (self.settings.search.embedding_weight
+                    / (1.0 + self.settings.search.embedding_weight))
+                    .clamp(0.0, 1.0) as f32;
+                match self
+                    .embed(&[request.query.query_text()], index_deadline)
+                    .await
+                {
+                    Ok(mut vectors) if vectors.len() == 1 => Some((vectors.swap_remove(0), alpha)),
+                    Ok(_) => {
+                        tracing::debug!("hybrid query embedding skipped: unexpected vector count");
+                        None
+                    }
+                    Err(error) => {
+                        tracing::debug!("hybrid query embedding skipped: {error}");
+                        None
+                    }
                 }
-                Err(error) => {
-                    tracing::debug!("hybrid query embedding skipped: {error}");
-                    None
+            } else {
+                None
+            };
+            let mut index_tasks = IndexTasks::new();
+            for (source, index, loose) in [
+                ("local_index", local_index, false),
+                ("wikipedia_index", wiki_index, true),
+            ] {
+                if let Some(index) = index {
+                    let text = if loose {
+                        crate::engine::util::search_keywords(
+                            &crate::engines::wikipedia::without_site_name(
+                                &request.query.query_text(),
+                            ),
+                        )
+                    } else {
+                        request.query.query_text()
+                    };
+                    let include_domains = request.include_domains.clone();
+                    let exclude_domains = request.exclude_domains.clone();
+                    let hybrid_query = hybrid_query.clone();
+                    index_tasks.spawn(async move {
+                        let started = Instant::now();
+                        let (hybrid_rrf, hits) = bounded_index_search(
+                            &index,
+                            IndexQuery {
+                                text,
+                                loose,
+                                include_domains,
+                                exclude_domains,
+                                window: local_start..local_end,
+                                hybrid_query,
+                            },
+                            index_deadline,
+                        )
+                        .await;
+                        (source, started.elapsed(), hybrid_rrf, hits)
+                    });
                 }
             }
-        } else {
-            None
-        };
-        let mut index_tasks = IndexTasks::new();
-        for (source, index, loose) in [
-            ("local_index", local_index, false),
-            ("wikipedia_index", wiki_index, true),
-        ] {
-            if let Some(index) = index {
-                let text = if loose {
-                    crate::engine::util::search_keywords(
-                        &crate::engines::wikipedia::without_site_name(&request.query.query_text()),
-                    )
-                } else {
-                    request.query.query_text()
-                };
-                let include_domains = request.include_domains.clone();
-                let exclude_domains = request.exclude_domains.clone();
-                let hybrid_query = hybrid_query.clone();
-                index_tasks.spawn(async move {
-                    let started = Instant::now();
-                    let (hybrid_rrf, hits) = bounded_index_search(
-                        &index,
-                        IndexQuery {
-                            text,
-                            loose,
-                            include_domains,
-                            exclude_domains,
-                            window: local_start..local_end,
-                            hybrid_query,
-                        },
-                        index_deadline,
-                    )
-                    .await;
-                    (source, started.elapsed(), hybrid_rrf, hits)
-                });
-            }
-        }
+            collect_index_answers(index_tasks, single_source, local_page_size).await
+        });
         // Relevance re-ranking only applies when the response merges several
         // engines (the general search). A single pinned engine keeps the
         // engine's own order, which preserves exact SearXNG overlap@10.
@@ -1299,12 +1354,7 @@ impl Searcher {
         let mut index_answers = None;
         let mut external_allowed = mode != SearchMode::LocalOnly;
         if mode == SearchMode::LocalFirst {
-            let answers = collect_index_answers(
-                std::mem::take(&mut index_tasks),
-                single_source,
-                local_page_size,
-            )
-            .await;
+            let answers = local.as_mut().await;
             if self.local_answers_suffice(&answers, &request, close) {
                 external_allowed = false;
                 engines.clear();
@@ -1335,7 +1385,7 @@ impl Searcher {
                 crate::settings::SearchStrategy::Parallel
                     if self.settings.search.early_stop_grace > 0.0 =>
                 {
-                    self.run_parallel_bounded(&engines, &request, deadline, &start_official, &close)
+                    self.run_parallel_bounded(&engines, &request, deadline, &start_official)
                         .await
                 }
                 crate::settings::SearchStrategy::Parallel => {
@@ -1347,7 +1397,7 @@ impl Searcher {
                     .await
                 }
                 crate::settings::SearchStrategy::Staged => {
-                    self.run_staged(&engines, &request, deadline, &close).await
+                    self.run_staged(&engines, &request, deadline).await
                 }
             }
         };
@@ -1363,7 +1413,13 @@ impl Searcher {
                     None => Vec::new(),
                 }
             };
-        let (mut outcomes, extra_outcomes) = futures::join!(main, extra);
+        let indexes = async {
+            match index_answers {
+                Some(answers) => answers,
+                None => local.await,
+            }
+        };
+        let (mut outcomes, extra_outcomes, index_answers) = futures::join!(main, extra, indexes);
         // Named routes search different terms. Compare only providers that
         // answered the same main query, once per search, before fusion.
         if !single_source && !request.site_retry_done {
@@ -1442,10 +1498,6 @@ impl Searcher {
             }
         }
 
-        let index_answers = match index_answers {
-            Some(answers) => answers,
-            None => collect_index_answers(index_tasks, single_source, local_page_size).await,
-        };
         let mut index_errors = Vec::new();
         for (source, answer) in index_answers {
             response.engines.push(source.to_string());
@@ -1543,7 +1595,7 @@ impl Searcher {
                 result.raw_content_error = Some("local_only searches do not fetch pages".into());
             }
         } else if request.include_raw_content {
-            self.attach_raw_content(&mut results, &request.accept_language)
+            self.attach_raw_content(&mut results, &request.accept_language, deadline)
                 .await;
         }
 
@@ -1811,19 +1863,6 @@ impl Searcher {
         let name = engine.name().to_string();
         let weight = engine.weight();
 
-        if let Some((remaining, reason)) = self.states.suspension(&name) {
-            let kind = failure_kind_from_error_type(reason.as_deref().unwrap_or("suspended"));
-            tracing::debug!(engine = %name, remaining = ?remaining, "engine suspended, skipping");
-            return EngineOutcome {
-                engine: name,
-                weight,
-                items: Err(kind),
-                elapsed: Duration::ZERO,
-                suspended: true,
-                reason: None,
-            };
-        }
-
         // engine ごとの timeout は観測レイテンシから動的に決め、残り時間で上限を切る。
         // 締め切りを過ぎていれば走らせない。
         let now = Instant::now();
@@ -1849,7 +1888,22 @@ impl Searcher {
         // search that will not start the engine. The permit stays alive for
         // the whole run: dropping it early would hand the trial to the next
         // request while this one is still in flight.
-        let permit = match self.states.circuit_admission(&name, &self.settings.search) {
+        let (generation, admission) = match self.states.admit(&name, &self.settings.search) {
+            Ok(admission) => admission,
+            Err((_, reason)) => {
+                return EngineOutcome {
+                    engine: name,
+                    weight,
+                    items: Err(failure_kind_from_error_type(
+                        reason.as_deref().unwrap_or("suspended"),
+                    )),
+                    elapsed: Duration::ZERO,
+                    suspended: true,
+                    reason: None,
+                };
+            }
+        };
+        let permit = match admission {
             CircuitAdmission::Allow => None,
             CircuitAdmission::Trial(permit) => Some(permit),
             CircuitAdmission::Skip { state, remaining } => {
@@ -1874,7 +1928,15 @@ impl Searcher {
 
         Metrics::incr(&self.metrics.engine_requests, 1);
         use futures::FutureExt;
-        let invocation = self.run_engine_inner(engine, request, timeout, deadline);
+        let mut cached = false;
+        let invocation = self.run_engine_inner(
+            engine,
+            request,
+            timeout,
+            deadline,
+            permit.is_some(),
+            &mut cached,
+        );
         let (items, reason) = match std::panic::AssertUnwindSafe(invocation)
             .catch_unwind()
             .await
@@ -1887,36 +1949,27 @@ impl Searcher {
         };
         let elapsed = started.elapsed();
 
-        match (permit, &items) {
-            (Some(permit), Ok(items)) => self.states.record_trial_success(
+        if let Err(kind) = &items {
+            Metrics::incr(&self.metrics.engine_errors, 1);
+            if *kind == FailureKind::Timeout {
+                Metrics::incr(&self.metrics.engine_timeouts, 1);
+            }
+        }
+        let report = items
+            .as_ref()
+            .map(|items| items.len().max(usize::from(engine.is_offline())))
+            .map_err(|kind| *kind);
+        if cached && let Ok(count) = report {
+            self.states.cache_hit(&name, count);
+        } else {
+            self.states.finish(
                 &name,
-                items.len(),
+                generation,
+                permit,
+                report,
                 elapsed,
                 &self.settings.search,
-                permit,
-            ),
-            (Some(permit), Err(kind)) => {
-                Metrics::incr(&self.metrics.engine_errors, 1);
-                if *kind == FailureKind::Timeout {
-                    Metrics::incr(&self.metrics.engine_timeouts, 1);
-                }
-                self.states
-                    .record_trial_failure(&name, *kind, &self.settings.search, permit);
-            }
-            (None, Ok(items)) => {
-                // Resting protects remote services; a local miss costs nothing.
-                let count = items.len().max(usize::from(engine.is_offline()));
-                self.states
-                    .record_success(&name, count, elapsed, &self.settings.search)
-            }
-            (None, Err(kind)) => {
-                Metrics::incr(&self.metrics.engine_errors, 1);
-                if *kind == FailureKind::Timeout {
-                    Metrics::incr(&self.metrics.engine_timeouts, 1);
-                }
-                self.states
-                    .record_failure(&name, *kind, &self.settings.search);
-            }
+            );
         }
 
         EngineOutcome {
@@ -1935,6 +1988,8 @@ impl Searcher {
         request: &SearchRequest,
         timeout: Duration,
         deadline: Instant,
+        probe: bool,
+        cached: &mut bool,
     ) -> Result<Vec<EngineItem>, FailureKind> {
         let mut query = std::borrow::Cow::Borrowed(&request.query);
         if engine.time_range_support() && request.time_range != query.time_range {
@@ -1958,7 +2013,7 @@ impl Searcher {
                         &offline_query,
                         pageno,
                         &network,
-                        Some(cache.as_ref()),
+                        (!probe).then_some(cache.as_ref()),
                     )
                 })
             });
@@ -1973,52 +2028,48 @@ impl Searcher {
         let engine_request = engine
             .build_request(query, request.pageno)
             .map_err(|error| FailureKind::from(&error))?;
-        let response = match self
+        let validate = |response: &crate::engine::EngineResponse| {
+            let items = engine.parse(response, query).map_err(|error| {
+                tracing::debug!(engine = %engine.name(), %error, "engine response rejected");
+                FailureKind::from(&error)
+            })?;
+            check_quality(engine.name(), query, items)
+        };
+        match self
             .network
-            .fetch_before(
+            .fetch_validated(
                 engine_request,
                 timeout,
                 deadline,
-                Some(&self.cache),
-                engine.proxy(),
+                (!probe).then_some(self.cache.as_ref()),
+                engine,
+                validate,
             )
             .await
         {
-            Ok(response) => response,
+            Ok((result, hit)) => {
+                *cached = hit;
+                result
+            }
             Err(crate::network::NetworkError::Status { response, .. })
                 if engine.accepts_status(response.status) =>
             {
-                *response
+                validate(&response)
             }
             Err(error) => {
                 tracing::debug!(engine = %engine.name(), %error, "engine request failed");
-                return Err(error.failure_kind());
+                Err(error.failure_kind())
             }
-        };
-        let items = engine.parse(&response, query).map_err(|error| {
-            tracing::debug!(engine = %engine.name(), %error, "engine response rejected");
-            FailureKind::from(&error)
-        })?;
-        check_quality(engine.name(), query, items)
+        }
     }
 
-    /// Run every engine at once, but stop waiting once the slow ones run past
-    /// the grace window.
-    ///
-    /// A provider that never answers used to hold the whole search open to
-    /// `timeout_limit`; measured on the science category that pinned 40% of
-    /// requests at 3.0 s. Here the fast engines still answer together, and a
-    /// straggler only keeps the request open for `early_stop_grace` seconds
-    /// after the last engine that did answer. Reported outcomes keep their
-    /// registry order and every started engine is accounted for: a cancelled
-    /// one is reported as a timeout, so a smaller result set stays explicable.
+    /// Gives stragglers one grace window after reaching the result target.
     async fn run_parallel_bounded<F>(
         &self,
         engines: &[EngineHandle],
         request: &SearchRequest,
         deadline: Instant,
         start_official: &F,
-        close: &impl Fn(&mut ResultContainer),
     ) -> Vec<EngineOutcome>
     where
         F: Fn(&EngineOutcome),
@@ -2033,49 +2084,21 @@ impl Searcher {
             });
         }
         let mut done: Vec<Option<EngineOutcome>> = (0..engines.len()).map(|_| None).collect();
-        let mut last_answer: Option<Instant> = None;
-        // Give up on the stragglers only once the search already has enough
-        // results. A category with few engines (science has five) would
-        // otherwise return nothing: the fast engines answer, the grace window
-        // expires, and the slower ones that would have produced the results
-        // are cancelled.
-        let mut enough = false;
-        loop {
-            // Waiting on the future itself matters: a hung engine never
-            // completes, so checking the window after a completion would block
-            // until the search deadline, which is the tail this avoids.
-            let next = match last_answer.filter(|_| enough) {
-                Some(answer) => {
-                    let left = grace.saturating_sub(answer.elapsed());
-                    if left.is_zero() {
-                        break;
-                    }
-                    match tokio::time::timeout(left, futures.next()).await {
-                        Ok(next) => next,
-                        Err(_) => break,
-                    }
-                }
-                None => futures.next().await,
-            };
-            let Some((index, outcome)) = next else {
+        let mut eligibility = Eligibility::default();
+        let mut cutoff = deadline;
+        while Instant::now() < cutoff {
+            let Ok(Some((index, outcome))) =
+                tokio::time::timeout_at(cutoff.into(), futures.next()).await
+            else {
                 break;
             };
-            let has_results = outcome.items.as_ref().is_ok_and(|items| {
-                items
-                    .iter()
-                    .any(|item| matches!(item, EngineItem::Result(_)))
-            });
-            // Only non-empty answers advance the grace window; errors and empty
-            // responses must not keep resetting the timer.
-            if has_results && outcome.elapsed > Duration::ZERO {
-                last_answer = Some(Instant::now());
+            if cutoff == deadline
+                && eligibility.observe(&outcome, request, self.settings.search.staged_min_results)
+            {
+                cutoff = cutoff.min(Instant::now() + grace);
             }
-            let answered = has_results;
             start_official(&outcome);
             done[index] = Some(outcome);
-            if answered {
-                enough = self.has_enough_results(request, done.iter().flatten(), close);
-            }
         }
         done.into_iter()
             .enumerate()
@@ -2102,11 +2125,11 @@ impl Searcher {
         engines: &[EngineHandle],
         request: &SearchRequest,
         deadline: Instant,
-        close: &impl Fn(&mut ResultContainer),
     ) -> Vec<EngineOutcome> {
         let tier = self.settings.search.staged_tier.max(1);
         // `engines` arrives already ranked best first by `search_inner`.
         let mut outcomes = Vec::new();
+        let mut eligibility = Eligibility::default();
         for chunk in engines.chunks(tier) {
             if Instant::now() >= deadline {
                 break;
@@ -2117,67 +2140,17 @@ impl Searcher {
                     .map(|engine| self.run_engine_catching(engine, request, deadline)),
             )
             .await;
+            let enough = tier_outcomes.iter().any(|outcome| {
+                eligibility.observe(outcome, request, self.settings.search.staged_min_results)
+            });
             outcomes.extend(tier_outcomes);
-            if self.has_enough_results(request, outcomes.iter(), close) {
+            if enough {
                 break;
             }
         }
         outcomes
     }
 
-    fn has_enough_results<'a>(
-        &self,
-        request: &SearchRequest,
-        outcomes: impl Iterator<Item = &'a EngineOutcome> + Clone,
-        close: &impl Fn(&mut ResultContainer),
-    ) -> bool {
-        let target = self.settings.search.staged_min_results.max(1);
-        let result_items = |outcome: &'a EngineOutcome| {
-            outcome
-                .items
-                .iter()
-                .flatten()
-                .filter(|item| matches!(item, EngineItem::Result(_)))
-        };
-        if outcomes.clone().flat_map(result_items).take(target).count() < target {
-            return false;
-        }
-
-        // Single-host Wikimedia sources alone should not cut off slower web engines.
-        let mut saw_non_wiki = false;
-        let mut saw_wiki = false;
-        for outcome in outcomes.clone() {
-            if result_items(outcome).next().is_some() {
-                if matches!(
-                    outcome.engine.as_str(),
-                    "wikipedia" | "wikipedia entities" | "wikipedia any words" | "wikidata"
-                ) {
-                    saw_wiki = true;
-                } else {
-                    saw_non_wiki = true;
-                }
-            }
-        }
-        if request.is_general_search() && saw_wiki && !saw_non_wiki {
-            return false;
-        }
-
-        let mut container = self.result_container(request);
-        for outcome in outcomes {
-            container.extend(
-                &outcome.engine,
-                outcome.weight,
-                result_items(outcome).cloned().collect(),
-            );
-        }
-        if container.main_results().len() < target {
-            return false;
-        }
-        close(&mut container);
-        container.main_results().len() >= target
-    }
-
-    /// Fetch readable page text for the first few results (raw content).
     /// Run a site-scoped search when the site named in the query is missing
     /// from the first pass, and splice its best pages into the results.
     ///
@@ -2532,6 +2505,7 @@ impl Searcher {
         &self,
         results: &mut [SearchResult],
         language: &crate::fetch::AcceptLanguage,
+        deadline: Instant,
     ) {
         // Every fetched body is buffered, so the fan-out stays small even
         // when a settings file asks for an unbounded page count.
@@ -2545,7 +2519,7 @@ impl Searcher {
             results
                 .iter()
                 .take(count)
-                .map(|result| self.page_text(&result.url, language)),
+                .map(|result| self.page_text(&result.url, language, deadline)),
         )
         .await;
         for (result, (page, error)) in results.iter_mut().zip(texts) {
@@ -2580,10 +2554,16 @@ impl Searcher {
         &self,
         url: &str,
         language: &crate::fetch::AcceptLanguage,
+        deadline: Instant,
     ) -> (Option<crate::fetch::PageContent>, Option<String>) {
         match self
             .page_reader
-            .read_with_language(url, self.settings.search.raw_content_chars.max(1), language)
+            .read_before(
+                url,
+                self.settings.search.raw_content_chars.max(1),
+                language,
+                deadline,
+            )
             .await
         {
             Ok(page) => (Some(page), None),
@@ -2638,7 +2618,7 @@ fn check_quality(
 }
 
 /// `[{"answer": "..."}]`, the shape upstream uses for answers.
-fn serialize_answers<S>(answers: &[String], serializer: S) -> Result<S::Ok, S::Error>
+pub(crate) fn serialize_answers<S>(answers: &[String], serializer: S) -> Result<S::Ok, S::Error>
 where
     S: serde::Serializer,
 {
@@ -2647,11 +2627,7 @@ where
     struct Answer<'a> {
         answer: &'a str,
     }
-    answers
-        .iter()
-        .map(|answer| Answer { answer })
-        .collect::<Vec<_>>()
-        .serialize(serializer)
+    serializer.collect_seq(answers.iter().map(|answer| Answer { answer }))
 }
 
 /// `[[engine, "Translated error"]]`, the shape upstream uses.
@@ -2680,7 +2656,7 @@ pub fn unresponsive_text(error_type: &str, suspended: bool) -> String {
     text
 }
 
-fn serialize_unresponsive<S>(
+pub(crate) fn serialize_unresponsive<S>(
     engines: &[UnresponsiveEngine],
     serializer: S,
 ) -> Result<S::Ok, S::Error>
@@ -2688,11 +2664,11 @@ where
     S: serde::Serializer,
 {
     use serde::Serialize;
-    let mut pairs: Vec<(String, String)> = engines
+    let mut pairs: Vec<(&str, String)> = engines
         .iter()
         .map(|engine| {
             let text = unresponsive_text(&engine.error_type, engine.suspended);
-            (engine.engine.clone(), text)
+            (engine.engine.as_str(), text)
         })
         .collect();
     pairs.sort();
@@ -2995,6 +2971,9 @@ mod orchestration_tests {
             if self.build_error {
                 return Err(EngineError::Message("boom".into()));
             }
+            if let Some(url) = &self.meta.base_url {
+                return Ok(EngineRequest::get(url));
+            }
             Ok(EngineRequest::get(format!(
                 "https://fake.invalid/?q={}",
                 crate::engine::util::encode(&query.query_text())
@@ -3002,9 +2981,15 @@ mod orchestration_tests {
         }
         fn parse(
             &self,
-            _response: &EngineResponse,
+            response: &EngineResponse,
             _query: &Query,
         ) -> Result<Vec<EngineItem>, EngineError> {
+            match response.body.as_slice() {
+                b"broken" => return Err(EngineError::Parse("invalid body".into())),
+                b"captcha" => return Err(EngineError::Captcha),
+                b"blocked" => return Err(EngineError::AccessDenied),
+                _ => {}
+            }
             if !self.result_urls.is_empty() {
                 return Ok(self
                     .result_urls
@@ -3723,6 +3708,34 @@ mod orchestration_tests {
     }
 
     #[tokio::test]
+    async fn remote_engines_start_while_hybrid_embeddings_are_pending() {
+        let remote = FakeEngine::build("remote", &["general"], 1, false);
+        let (directory, mut searcher) = with_local_index(vec![remote.clone()]);
+        crate::localindex::VectorStore::save_atomic(
+            directory.path(),
+            &[("https://docs.example/needle".into(), vec![1., 0.])],
+        )
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let settings = &mut Arc::make_mut(&mut searcher.settings).search;
+        settings.embedding_weight = 1.;
+        settings.embedding_url = format!("http://{}", listener.local_addr().unwrap());
+        let mut request = SearchRequest::new(query("needle", &searcher.registry));
+        request.mode = Some(SearchMode::Hybrid);
+        let search = searcher.search(request);
+        let observe = async {
+            let (_pending, _) = listener.accept().await.unwrap();
+            while remote.queries.lock().unwrap().is_empty() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        tokio::select! {
+            _ = search => panic!("search completed before the pending embedding request"),
+            observed = tokio::time::timeout(Duration::from_secs(1),observe) => observed.unwrap(),
+        }
+    }
+
+    #[tokio::test]
     async fn embedding_requests_respect_the_search_deadline() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
@@ -4306,6 +4319,7 @@ mod orchestration_tests {
             .attach_raw_content(
                 &mut english,
                 &crate::fetch::AcceptLanguage::parse("en-US").unwrap(),
+                Instant::now() + Duration::from_secs(5),
             )
             .await;
         assert!(english[0].raw_content.is_some());
@@ -4314,6 +4328,7 @@ mod orchestration_tests {
             .attach_raw_content(
                 &mut japanese,
                 &crate::fetch::AcceptLanguage::parse("ja-JP").unwrap(),
+                Instant::now() + Duration::from_secs(5),
             )
             .await;
         assert!(japanese[0].raw_content.is_some());
@@ -4335,6 +4350,28 @@ mod orchestration_tests {
     }
 
     #[tokio::test]
+    async fn expired_raw_deadline_retains_completed_results() {
+        let searcher = searcher(vec![]);
+        let mut results = vec![SearchResult::new("https://example.org/", "kept")];
+        searcher
+            .attach_raw_content(
+                &mut results,
+                &crate::fetch::AcceptLanguage::default(),
+                Instant::now(),
+            )
+            .await;
+        assert_eq!(results[0].title, "kept");
+        assert!(results[0].raw_content.is_none());
+        assert!(
+            results[0]
+                .raw_content_error
+                .as_ref()
+                .unwrap()
+                .contains("too long")
+        );
+    }
+
+    #[tokio::test]
     async fn raw_content_refuses_private_result_urls() {
         let searcher = searcher(vec![]);
         let mut results = vec![SearchResult::new(
@@ -4342,7 +4379,11 @@ mod orchestration_tests {
             "poisoned result",
         )];
         searcher
-            .attach_raw_content(&mut results, &crate::fetch::AcceptLanguage::default())
+            .attach_raw_content(
+                &mut results,
+                &crate::fetch::AcceptLanguage::default(),
+                Instant::now() + Duration::from_secs(5),
+            )
             .await;
         assert!(results[0].raw_content.is_none());
         assert!(results[0].raw_content_truncated.is_none());
@@ -4403,7 +4444,11 @@ mod orchestration_tests {
             .search
             .raw_content_limit = 1;
         searcher
-            .attach_raw_content(&mut results, &crate::fetch::AcceptLanguage::default())
+            .attach_raw_content(
+                &mut results,
+                &crate::fetch::AcceptLanguage::default(),
+                Instant::now() + Duration::from_secs(5),
+            )
             .await;
         assert_eq!(results[0].raw_content_status.as_deref(), Some("ok"));
         assert!(results[0].raw_content.is_some());
@@ -4804,6 +4849,31 @@ mod orchestration_tests {
         );
     }
     #[tokio::test]
+    async fn more_answers_do_not_extend_parallel_grace() {
+        let engines = [("first", 0), ("second", 100), ("late", 250)]
+            .into_iter()
+            .map(|(name, ms)| {
+                let mut engine = FakeEngine::build(name, &["general"], 1, false);
+                Arc::get_mut(&mut engine).unwrap().delay = Some(Duration::from_millis(ms));
+                engine as EngineHandle
+            })
+            .collect();
+        let mut searcher = searcher(engines);
+        let settings = &mut Arc::make_mut(&mut searcher.settings).search;
+        settings.early_stop_grace = 0.2;
+        settings.staged_min_results = 1;
+        let request = SearchRequest::new(query("needle", &searcher.registry));
+        let response = searcher.search(request).await;
+        assert_eq!(response.results.len(), 2);
+        assert!(
+            response
+                .unresponsive_engines
+                .iter()
+                .any(|e| e.engine == "late")
+        );
+    }
+
+    #[tokio::test]
     async fn both_early_stop_strategies_wait_for_distinct_eligible_results() {
         use crate::settings::SearchStrategy;
 
@@ -5158,6 +5228,158 @@ mod orchestration_tests {
         request.strict_engines = true;
         let response = searcher.search(request).await;
         assert_eq!(response.error.as_deref(), Some("unknown engines: nope"),);
+    }
+
+    #[tokio::test]
+    async fn rejected_bodies_are_never_published_and_probes_bypass_fresh_hits() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = calls.clone();
+        let app = axum::Router::new().fallback(move || {
+            let index = counter.fetch_add(1, Ordering::Relaxed);
+            async move { ["broken", "captcha", "blocked", "valid", "broken"][index] }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let mut engine = FakeEngine::build("web", &["general"], 1, false);
+        let fake = Arc::get_mut(&mut engine).unwrap();
+        fake.offline = false;
+        fake.meta.base_url = Some(url.clone());
+        let engine: EngineHandle = engine;
+        let mut searcher = searcher(vec![engine.clone()]);
+        let settings = Arc::make_mut(&mut searcher.settings);
+        let mut config = crate::settings::EngineConfig::new("web", "mwmbl", "", &["general"]);
+        config.base_url = Some(url);
+        settings.engines = vec![config];
+        searcher.network = Arc::new(Network::from_settings(settings).unwrap());
+        settings.search.circuit = crate::settings::CircuitSettings {
+            window: 1,
+            minimum_samples: 1,
+            open_seconds: 1,
+            ..Default::default()
+        };
+        let request = SearchRequest::new(query("needle", &searcher.registry));
+        let run = || {
+            searcher.run_engine_catching(&engine, &request, Instant::now() + Duration::from_secs(3))
+        };
+        for kind in [
+            FailureKind::Parse,
+            FailureKind::Captcha,
+            FailureKind::AccessDenied,
+        ] {
+            assert_eq!(run().await.items.unwrap_err(), kind);
+            assert_eq!(searcher.cache.stats().entries, 0);
+            searcher.states.reset();
+        }
+        assert!(run().await.items.is_ok());
+        let latency = searcher.states.latency_ewma("web");
+        assert!(run().await.items.is_ok());
+        assert_eq!(searcher.states.latency_ewma("web"), latency);
+        assert_eq!(calls.load(Ordering::Relaxed), 4);
+        searcher
+            .states
+            .record_failure("web", FailureKind::Timeout, &searcher.settings.search);
+        tokio::time::sleep(Duration::from_millis(1020)).await;
+        assert_eq!(run().await.items.unwrap_err(), FailureKind::Parse);
+        assert_eq!(calls.load(Ordering::Relaxed), 5);
+        assert_eq!(searcher.states.snapshot()[0].circuit, CircuitState::Open);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn search_counts_origin_requests_after_rejected_200_and_during_half_open_trials() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = calls.clone();
+        let app = axum::Router::new().fallback(move || {
+            let index = counter.fetch_add(1, Ordering::Relaxed);
+            async move { ["broken", "broken", "valid", "broken", "valid"][index] }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let mut engine = FakeEngine::build("web", &["general"], 1, false);
+        let fake = Arc::get_mut(&mut engine).unwrap();
+        fake.offline = false;
+        fake.meta.base_url = Some(url.clone());
+
+        let mut searcher = searcher(vec![engine]);
+        let settings = Arc::make_mut(&mut searcher.settings);
+        let mut config = crate::settings::EngineConfig::new("web", "mwmbl", "", &["general"]);
+        config.base_url = Some(url);
+        settings.engines = vec![config];
+        searcher.network = Arc::new(Network::from_settings(settings).unwrap());
+        settings.search.ban_time_on_fail = 0;
+        settings.search.circuit = crate::settings::CircuitSettings {
+            window: 3,
+            minimum_samples: 3,
+            failure_ratio: 1.0,
+            open_seconds: 1,
+            ..Default::default()
+        };
+
+        let run_search =
+            || searcher.search(SearchRequest::new(query("needle", &searcher.registry)));
+
+        // Rejected HTTP 200 responses must not populate the cache, so the next search hits origin.
+        let first = run_search().await;
+        assert!(first.results.is_empty());
+        assert_eq!(first.unresponsive_engines[0].error_type, "parsing error");
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        assert_eq!(searcher.cache.stats().entries, 0);
+
+        let second = run_search().await;
+        assert!(second.results.is_empty());
+        assert_eq!(calls.load(Ordering::Relaxed), 2);
+        assert_eq!(searcher.cache.stats().entries, 0);
+
+        // An accepted HTTP 200 populates the cache and serves the following closed-circuit search.
+        let third = run_search().await;
+        assert_eq!(third.results.len(), 1);
+        assert_eq!(calls.load(Ordering::Relaxed), 3);
+        assert_eq!(searcher.cache.stats().entries, 1);
+
+        let cached = run_search().await;
+        assert_eq!(cached.results.len(), 1);
+        assert_eq!(calls.load(Ordering::Relaxed), 3);
+
+        for _ in 0..3 {
+            searcher
+                .states
+                .record_failure("web", FailureKind::Timeout, &searcher.settings.search);
+        }
+        assert_eq!(searcher.states.snapshot()[0].circuit, CircuitState::Open);
+
+        // During a half-open trial, a fresh cache hit must not close the probe without origin I/O.
+        tokio::time::sleep(Duration::from_millis(1020)).await;
+        let failed_probe = run_search().await;
+        assert!(failed_probe.results.is_empty());
+        assert_eq!(
+            failed_probe.unresponsive_engines[0].error_type,
+            "parsing error"
+        );
+        assert_eq!(calls.load(Ordering::Relaxed), 4);
+        assert_eq!(searcher.states.snapshot()[0].circuit, CircuitState::Open);
+
+        let skipped = run_search().await;
+        assert!(skipped.results.is_empty());
+        assert_eq!(skipped.unresponsive_engines[0].error_type, "circuit open");
+        assert_eq!(calls.load(Ordering::Relaxed), 4);
+
+        // Failed trials double the open backoff from 1s to 2s.
+        tokio::time::sleep(Duration::from_millis(2020)).await;
+        let recovered_probe = run_search().await;
+        assert_eq!(recovered_probe.results.len(), 1);
+        assert_eq!(calls.load(Ordering::Relaxed), 5);
+        assert_eq!(searcher.states.snapshot()[0].circuit, CircuitState::Closed);
+
+        let after_recovery = run_search().await;
+        assert_eq!(after_recovery.results.len(), 1);
+        assert_eq!(calls.load(Ordering::Relaxed), 5);
+        server.abort();
     }
 
     #[tokio::test]
@@ -5522,6 +5744,8 @@ mod tests {
                 &request,
                 Duration::from_secs(2),
                 Instant::now() + Duration::from_secs(2),
+                false,
+                &mut false,
             )
             .await;
         assert_eq!(outcome.unwrap().len(), 0);

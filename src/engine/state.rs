@@ -355,9 +355,9 @@ struct EngineState {
     quiet_until: Option<Instant>,
     suspended_until: Option<Instant>,
     suspension_reason: Option<String>,
-    /// Number of consecutive hard-block suspensions, the backoff ladder
-    /// position. Reset by a successful request.
-    suspension_streak: u64,
+    failures_by_kind: HashMap<&'static str, u64>,
+    last_report: u64,
+    last_admitted: u64,
     /// True after a timeout until a success arrives, so routing keeps a
     /// latency penalty while the adaptive cutoff relearns from the full budget.
     timed_out_recently: bool,
@@ -445,6 +445,7 @@ impl EngineSnapshot {
 /// Thread safe map of engine states.
 #[derive(Debug, Default)]
 pub struct EngineStates {
+    sequence: std::sync::atomic::AtomicU64,
     /// Shared so a [`TrialPermit`] can release its trial on drop without
     /// borrowing the map it lives in.
     shared: Arc<Mutex<HashMap<String, EngineState>>>,
@@ -468,26 +469,83 @@ impl EngineStates {
 
     /// Remaining suspension time, if the engine is suspended.
     pub fn suspension(&self, engine: &str) -> Option<(Duration, Option<String>)> {
-        self.with_state(engine, |state| {
-            // An engine that keeps answering nothing is rested, not failed.
-            if let Some(until) = state.quiet_until {
-                let now = Instant::now();
-                if until > now {
-                    return Some((until - now, Some("resting".to_string())));
-                }
-                state.quiet_until = None;
+        self.with_state(engine, Self::suspended)
+    }
+
+    fn suspended(state: &mut EngineState) -> Option<(Duration, Option<String>)> {
+        // An engine that keeps answering nothing is rested, not failed.
+        if let Some(until) = state.quiet_until {
+            let now = Instant::now();
+            if until > now {
+                return Some((until - now, Some("resting".to_string())));
             }
-            state.suspended_until.and_then(|until| {
-                let now = Instant::now();
-                if until > now {
-                    Some((until - now, state.suspension_reason.clone()))
-                } else {
-                    state.suspended_until = None;
-                    state.suspension_reason = None;
-                    None
-                }
-            })
+            state.quiet_until = None;
+        }
+        state.suspended_until.and_then(|until| {
+            let now = Instant::now();
+            if until > now {
+                Some((until - now, state.suspension_reason.clone()))
+            } else {
+                state.suspended_until = None;
+                state.suspension_reason = None;
+                None
+            }
         })
+    }
+
+    pub(crate) fn admit(
+        &self,
+        engine: &str,
+        settings: &Search,
+    ) -> Result<(u64, CircuitAdmission), (Duration, Option<String>)> {
+        self.with_state(engine, |state| {
+            if let Some(reason) = Self::suspended(state) {
+                return Err(reason);
+            }
+            let admission = self.decide(engine, state, settings);
+            let generation = self
+                .sequence
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                + 1;
+            if !matches!(admission, CircuitAdmission::Skip { .. }) {
+                if state.last_admitted == 0 || matches!(admission, CircuitAdmission::Trial(_)) {
+                    state.last_report = generation - 1;
+                }
+                state.last_admitted = generation;
+            }
+            Ok((generation, admission))
+        })
+    }
+
+    pub(crate) fn finish(
+        &self,
+        engine: &str,
+        generation: u64,
+        trial: Option<TrialPermit>,
+        outcome: Result<usize, FailureKind>,
+        elapsed: Duration,
+        settings: &Search,
+    ) {
+        let trial = trial.map(Self::consume);
+        self.with_state(engine, |state| {
+            if generation <= state.last_report || generation > state.last_admitted {
+                return;
+            }
+            state.last_report = generation;
+            match outcome {
+                Ok(count) => Self::apply_success(state, count, elapsed, settings, trial),
+                Err(kind) => {
+                    Self::apply_failure(state, kind, settings, trial);
+                }
+            }
+        });
+    }
+
+    pub(crate) fn cache_hit(&self, engine: &str, results: usize) {
+        self.with_state(engine, |state| {
+            state.stats.requests += 1;
+            state.stats.results += results as u64;
+        });
     }
 
     /// Consult the circuit breaker before starting an engine.
@@ -498,12 +556,14 @@ impl EngineStates {
     /// [`EngineStates::record_trial_failure`]; dropping the permit without
     /// an outcome releases the trial for the next request.
     pub fn circuit_admission(&self, engine: &str, settings: &Search) -> CircuitAdmission {
+        self.with_state(engine, |state| self.decide(engine, state, settings))
+    }
+
+    fn decide(&self, engine: &str, state: &mut EngineState, settings: &Search) -> CircuitAdmission {
         if !settings.circuit.enabled {
             return CircuitAdmission::Allow;
         }
-        let decision = self.with_state(engine, |state| {
-            state.circuit.admission(&settings.circuit, Instant::now())
-        });
+        let decision = state.circuit.admission(&settings.circuit, Instant::now());
         match decision {
             Admission::Allow => CircuitAdmission::Allow,
             Admission::Trial { generation } => CircuitAdmission::Trial(TrialPermit {
@@ -634,7 +694,7 @@ impl EngineStates {
         }
         observe_circuit(state, false, true, settings, generation);
         state.consecutive_failures = 0;
-        state.suspension_streak = 0;
+        state.failures_by_kind.clear();
         state.timed_out_recently = false;
         if results == 0 {
             state.empty_streak += 1;
@@ -714,43 +774,27 @@ impl EngineStates {
         }
         state.consecutive_failures += 1;
 
+        let count = state.failures_by_kind.entry(kind.error_type()).or_default();
+        *count = count.saturating_add(1);
         let suspension = match kind.suspension_key() {
-            Some(_) if !kind.starts_suspension(state.consecutive_failures) => 0,
+            Some(_) if !kind.starts_suspension(*count) => 0,
             Some(key) => {
                 let configured = settings.suspended_times.get(key).copied().unwrap_or(3_600);
-                // The configured window overrides the first step and stays
-                // the floor afterwards, so a previously long window never
-                // shrinks on the second repeat.
-                let seconds = if state.suspension_streak == 0 {
+                let streak = *count - if kind == FailureKind::Timeout { 2 } else { 1 };
+                if configured == 0 || streak == 0 {
                     configured
                 } else if kind == FailureKind::TooManyRequests {
                     configured
-                        .saturating_mul(
-                            5_u64.saturating_pow(state.suspension_streak.min(16) as u32),
-                        )
+                        .saturating_mul(5_u64.saturating_pow(streak.min(16) as u32))
                         .min(RATE_LIMIT_CEILING_SECONDS.max(configured))
                 } else {
-                    SUSPENSION_BACKOFF_SECONDS[(state.suspension_streak as usize)
-                        .min(SUSPENSION_BACKOFF_SECONDS.len() - 1)]
-                    .max(configured)
-                };
-                if seconds > 0 {
-                    state.suspension_streak = state.suspension_streak.saturating_add(1);
-                }
-                seconds
-            }
-            None => {
-                // Repeated soft failures degrade into a short suspension,
-                // exactly like upstream's ban_time_on_fail.
-                if state.consecutive_failures >= 2 {
-                    state
-                        .consecutive_failures
-                        .saturating_mul(settings.ban_time_on_fail)
-                        .min(settings.max_ban_time_on_fail)
-                } else {
-                    0
+                    SUSPENSION_BACKOFF_SECONDS[streak.min(3) as usize].max(configured)
                 }
             }
+            None if *count >= 2 => count
+                .saturating_mul(settings.ban_time_on_fail)
+                .min(settings.max_ban_time_on_fail),
+            None => 0,
         };
         if suspension > 0 {
             state.suspended_until = Some(Instant::now() + Duration::from_secs(suspension));
@@ -796,6 +840,14 @@ impl EngineStates {
 
     /// Snapshot of every engine that has been used.
     pub fn snapshot(&self) -> Vec<EngineSnapshot> {
+        self.snapshots(false)
+    }
+
+    pub fn suspended_snapshot(&self) -> Vec<EngineSnapshot> {
+        self.snapshots(true)
+    }
+
+    fn snapshots(&self, suspended_only: bool) -> Vec<EngineSnapshot> {
         let now = Instant::now();
         let states = self
             .shared
@@ -803,6 +855,9 @@ impl EngineStates {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let mut snapshots: Vec<EngineSnapshot> = states
             .iter()
+            .filter(|(_, state)| {
+                !suspended_only || state.suspended_until.is_some_and(|until| until > now)
+            })
             .map(|(engine, state)| {
                 let (suspended, suspended_for, suspension_reason) = match state.suspended_until {
                     Some(until) if until > now => (
@@ -840,6 +895,78 @@ impl EngineStates {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn suspension_ladders_are_independent_and_zero_disables_backoff() {
+        let states = EngineStates::new();
+        let mut settings = Search::default();
+        settings
+            .suspended_times
+            .insert("SearxEngineAccessDenied".into(), 0);
+        let fail = |kind| states.record_failure("eng", kind, &settings);
+        assert_eq!(fail(FailureKind::TooManyRequests), 300);
+        assert_eq!(fail(FailureKind::Captcha), 3600);
+        assert_eq!(fail(FailureKind::Other), 0);
+        for _ in 0..3 {
+            assert_eq!(fail(FailureKind::Timeout), 0);
+            assert_eq!(fail(FailureKind::AccessDenied), 0);
+        }
+        assert_eq!(fail(FailureKind::TooManyRequests), 1500);
+        assert_eq!(fail(FailureKind::Captcha), 21600);
+        states.record_success("healthy", 1, Duration::ZERO, &settings);
+        assert_eq!(states.suspended_snapshot().len(), 1);
+    }
+
+    #[test]
+    fn late_reports_cannot_clear_or_create_a_newer_suspension() {
+        let states = EngineStates::new();
+        let settings = Search::default();
+        for (first, second) in [
+            (Ok(1), Err(FailureKind::Captcha)),
+            (Err(FailureKind::Captcha), Ok(1)),
+        ] {
+            states.reset();
+            let (old, _) = states.admit("eng", &settings).unwrap();
+            let (new, _) = states.admit("eng", &settings).unwrap();
+            assert!(old < new);
+            states.finish("eng", new, None, second, Duration::ZERO, &settings);
+            states.finish("eng", old, None, first, Duration::ZERO, &settings);
+            assert_eq!(states.suspension("eng").is_some(), second.is_err());
+        }
+    }
+
+    #[test]
+    fn cache_hits_and_late_successes_cannot_heal_an_open_circuit() {
+        let states = EngineStates::new();
+        let settings = circuit_search(circuit(2, 2, 1.0));
+        states.record_success("eng", 1, Duration::from_secs(2), &settings);
+        states.cache_hit("eng", 1);
+        assert_eq!(states.latency_ewma("eng"), 2.0);
+        let (old, _) = states.admit("eng", &settings).unwrap();
+        for _ in 0..2 {
+            let (id, _) = states.admit("eng", &settings).unwrap();
+            states.finish(
+                "eng",
+                id,
+                None,
+                Err(FailureKind::Timeout),
+                Duration::ZERO,
+                &settings,
+            );
+        }
+        states.finish("eng", old, None, Ok(1), Duration::ZERO, &settings);
+        assert_eq!(circuit_of(&states, "eng").consecutive_failures, 2);
+        assert_eq!(circuit_of(&states, "eng").circuit, CircuitState::Open);
+        expire_open_period(&states, "eng");
+        let (_, trial) = states.admit("eng", &settings).unwrap();
+        assert!(matches!(trial, CircuitAdmission::Trial(_)));
+        states.cache_hit("eng", 1);
+        drop(trial);
+        assert!(matches!(
+            states.admit("eng", &settings).unwrap().1,
+            CircuitAdmission::Trial(_)
+        ));
+    }
 
     #[test]
     fn access_denied_suspends_for_an_hour() {
@@ -1416,7 +1543,10 @@ mod tests {
         states.record_trial_success("eng", 1, Duration::from_secs(3), &settings, old_success);
         assert!(states.suspension("eng").is_some());
         states.with_state("eng", |state| {
-            assert_eq!(state.suspension_streak, 1);
+            assert_eq!(
+                state.failures_by_kind[FailureKind::TooManyRequests.error_type()],
+                1
+            );
             assert_eq!(state.consecutive_failures, 1);
             assert_eq!(state.stats.latency_ewma, 0.03);
         });

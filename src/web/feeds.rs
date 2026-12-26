@@ -3,6 +3,7 @@
 
 use axum::http::header;
 use axum::response::{IntoResponse, Response};
+use serde::{Serialize, Serializer, ser::SerializeMap};
 use serde_json::Value;
 
 use super::scrape_api::largest_fit;
@@ -20,157 +21,167 @@ const QUOTES_FLOOR: usize = 3;
 /// Snippet characters kept beside evidence, which can only quote returned text.
 const GROUNDED_SNIPPET_FLOOR: usize = 200;
 
-/// `format=csv`: one row per result, like upstream's `write_csv_response`.
-/// The exact JSON document of upstream's `get_json_response`.
-///
-/// Only upstream's fields are emitted, which is what a SearXNG client expects.
-/// `suspended_engines` is a rustxng extra (reason and remaining time of a
-/// suspended engine) and is left out while the list is empty, so an instance
-/// without suspensions keeps the upstream shape.
-/// The richer response (timings, counters, engine data) is served with
-/// `format=json&full=1` through [`json_response_full`].
-pub fn upstream_json(
-    response: &SearchResponse,
-    suspended: &[SuspendedEngineView],
-) -> serde_json::Value {
-    let results: Vec<serde_json::Value> = response
-        .results
-        .iter()
-        .map(|result| {
-            let mut object = serde_json::json!({
-                "url": result.url,
-                "template": format!("{}.html", result.template.as_str()),
-                "engine": result.engine,
-                "engines": result.engines,
-                "positions": result.positions,
-                "score": result.score,
-                "category": result.category,
-                "title": result.title,
-                "content": result.content,
-                "img_src": result.img_src.clone().unwrap_or_default(),
-                "thumbnail": result.thumbnail.clone().unwrap_or_default(),
-                "author": result.author.clone().unwrap_or_default(),
-                "publishedDate": result.published_date,
-                "priority": match result.priority {
-                    crate::results::Priority::Medium => "",
-                    other => other.as_str(),
-                },
-                "metadata": result
-                    .metadata
-                    .iter()
-                    .map(|(key, value)| format!("{key}: {value}"))
-                    .collect::<Vec<_>>()
-                    .join(" | "),
-            });
-            if let Some(raw) = &result.raw_content {
-                object["raw_content"] = serde_json::json!(raw);
-                if let Some(truncated) = result.raw_content_truncated {
-                    object["raw_content_truncated"] = serde_json::json!(truncated);
-                }
-            }
-            // 蒸留（上流超え）: 転載統合と関連性スコア。
-            // SearXNG の JSON には無い項目。値があるときだけ出す。
-            if let Some(rel) = result.relevance_score {
-                object["relevance_score"] = serde_json::json!(rel);
-            }
-            if let Some(breakdown) = &result.score_breakdown {
-                object["score_breakdown"] = serde_json::json!(breakdown);
-            }
-            if !result.merged_sources.is_empty() {
-                object["merged_sources"] = serde_json::json!(result.merged_sources);
-            }
-            if let Some(family) = response.reported_family(result) {
-                object["source_family"] = serde_json::json!(family);
-            }
-            // The status explains a missing or degraded body, so it is
-            // reported even when `raw_content` is absent.
-            if let Some(status) = &result.raw_content_status {
-                object["raw_content_status"] = serde_json::json!(status);
-            }
-            if let Some(error) = &result.raw_content_error {
-                object["raw_content_error"] = serde_json::json!(error);
-            }
-            object
-        })
-        .collect();
-    let answers: Vec<serde_json::Value> = response
-        .answers
-        .iter()
-        .map(|answer| serde_json::json!({ "answer": answer }))
-        .collect();
-    let mut unresponsive: Vec<(String, String)> = response
-        .unresponsive_engines
-        .iter()
-        .map(|engine| {
-            let text = crate::aggregator::unresponsive_text(&engine.error_type, engine.suspended);
-            (engine.engine.clone(), text)
-        })
-        .collect();
-    unresponsive.sort();
-
-    let mut value = serde_json::json!({
-        "query": response.query,
-        "results": results,
-        "answers": answers,
-        "corrections": response.corrections,
-        "infoboxes": response.infoboxes,
-        "suggestions": response.suggestions,
-        "unresponsive_engines": unresponsive,
-    });
-    if !suspended.is_empty() {
-        value["suspended_engines"] = serde_json::json!(suspended);
-    }
-    if let Some(understanding) = &response.query_understanding {
-        value["query_understanding"] = serde_json::json!(understanding);
-    }
-    if let Some(mode) = response.search_mode {
-        value["search_mode"] = serde_json::json!(mode);
-    }
-    if let Some(fallback_used) = response.fallback_used {
-        value["fallback_used"] = fallback_used.into();
-    }
-    value
+pub struct SearchJson<'a> {
+    response: &'a SearchResponse,
+    suspended: &'a [SuspendedEngineView],
+    full: bool,
 }
 
-/// The rich JSON response (upstream fields plus rustxng extras) for
-/// `format=json&full=1`.
-pub fn json_response_full(
-    response: &SearchResponse,
-    suspended: &[SuspendedEngineView],
-) -> serde_json::Value {
-    let mut value = upstream_json(response, suspended);
-    if let Some(object) = value.as_object_mut() {
-        object.insert("search_query".into(), response.search_query.clone().into());
-        object.insert(
-            "number_of_results".into(),
-            response.number_of_results.into(),
-        );
-        object.insert("pageno".into(), response.pageno.into());
-        object.insert("paging".into(), response.paging.into());
-        object.insert("engines".into(), serde_json::json!(response.engines));
-        object.insert("timings".into(), serde_json::json!(response.timings));
-        object.insert(
-            "engine_data".into(),
-            serde_json::json!(response.engine_data),
-        );
-        object.insert(
-            "redirect_url".into(),
-            response
-                .redirect_url
-                .clone()
-                .map(Into::into)
-                .unwrap_or(serde_json::Value::Null),
-        );
-        object.insert(
-            "error".into(),
-            response
-                .error
-                .clone()
-                .map(Into::into)
-                .unwrap_or(serde_json::Value::Null),
-        );
+struct Results<'a>(&'a SearchResponse);
+
+struct ResultJson<'a> {
+    result: &'a crate::results::SearchResult,
+    family: Option<&'a str>,
+}
+
+impl Serialize for Results<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(self.0.results.iter().map(|result| ResultJson {
+            result,
+            family: self.0.reported_family(result),
+        }))
     }
-    value
+}
+
+impl Serialize for ResultJson<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use std::fmt::Write;
+        let r = self.result;
+        let mut metadata = String::new();
+        for (key, value) in &r.metadata {
+            if !metadata.is_empty() {
+                metadata.push_str(" | ");
+            }
+            let _ = write!(metadata, "{key}: {value}");
+        }
+        let priority = match r.priority {
+            crate::results::Priority::Medium => "",
+            other => other.as_str(),
+        };
+        let mut map = serializer.serialize_map(None)?;
+        map.serialize_entry("author", r.author.as_deref().unwrap_or_default())?;
+        map.serialize_entry("category", &r.category)?;
+        map.serialize_entry("content", &r.content)?;
+        map.serialize_entry("engine", &r.engine)?;
+        map.serialize_entry("engines", &r.engines)?;
+        map.serialize_entry("img_src", r.img_src.as_deref().unwrap_or_default())?;
+        if !r.merged_sources.is_empty() {
+            map.serialize_entry("merged_sources", &r.merged_sources)?;
+        }
+        map.serialize_entry("metadata", &metadata)?;
+        map.serialize_entry("positions", &r.positions)?;
+        map.serialize_entry("priority", priority)?;
+        map.serialize_entry("publishedDate", &r.published_date)?;
+        if let Some(raw) = &r.raw_content {
+            map.serialize_entry("raw_content", raw)?;
+        }
+        if let Some(error) = &r.raw_content_error {
+            map.serialize_entry("raw_content_error", error)?;
+        }
+        if let Some(status) = &r.raw_content_status {
+            map.serialize_entry("raw_content_status", status)?;
+        }
+        if r.raw_content.is_some()
+            && let Some(truncated) = r.raw_content_truncated
+        {
+            map.serialize_entry("raw_content_truncated", &truncated)?;
+        }
+        if let Some(score) = r.relevance_score {
+            map.serialize_entry("relevance_score", &score)?;
+        }
+        map.serialize_entry("score", &r.score)?;
+        if let Some(breakdown) = &r.score_breakdown {
+            map.serialize_entry("score_breakdown", breakdown)?;
+        }
+        if let Some(family) = self.family {
+            map.serialize_entry("source_family", family)?;
+        }
+        map.serialize_entry("template", &format_args!("{}.html", r.template.as_str()))?;
+        map.serialize_entry("thumbnail", r.thumbnail.as_deref().unwrap_or_default())?;
+        map.serialize_entry("title", &r.title)?;
+        map.serialize_entry("url", &r.url)?;
+        map.end()
+    }
+}
+
+impl Serialize for SearchJson<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct Answers<'a>(
+            #[serde(serialize_with = "crate::aggregator::serialize_answers")] &'a [String],
+        );
+        #[derive(Serialize)]
+        struct Unresponsive<'a>(
+            #[serde(serialize_with = "crate::aggregator::serialize_unresponsive")]
+            &'a [crate::results::UnresponsiveEngine],
+        );
+        let r = self.response;
+        let mut map = serializer.serialize_map(None)?;
+        map.serialize_entry("answers", &Answers(&r.answers))?;
+        map.serialize_entry("corrections", &r.corrections)?;
+        if self.full {
+            map.serialize_entry("engine_data", &r.engine_data)?;
+            map.serialize_entry("engines", &r.engines)?;
+            map.serialize_entry("error", &r.error)?;
+        }
+        if let Some(used) = r.fallback_used {
+            map.serialize_entry("fallback_used", &used)?;
+        }
+        map.serialize_entry("infoboxes", &r.infoboxes)?;
+        if self.full {
+            map.serialize_entry("number_of_results", &r.number_of_results)?;
+            map.serialize_entry("pageno", &r.pageno)?;
+            map.serialize_entry("paging", &r.paging)?;
+        }
+        map.serialize_entry("query", &r.query)?;
+        if let Some(understanding) = &r.query_understanding {
+            map.serialize_entry("query_understanding", understanding)?;
+        }
+        if self.full {
+            map.serialize_entry("redirect_url", &r.redirect_url)?;
+        }
+        map.serialize_entry("results", &Results(r))?;
+        if let Some(mode) = r.search_mode {
+            map.serialize_entry("search_mode", &mode)?;
+        }
+        if self.full {
+            map.serialize_entry("search_query", &r.search_query)?;
+        }
+        map.serialize_entry("suggestions", &r.suggestions)?;
+        if !self.suspended.is_empty() {
+            map.serialize_entry("suspended_engines", self.suspended)?;
+        }
+        if self.full {
+            map.serialize_entry("timings", &r.timings)?;
+        }
+        map.serialize_entry(
+            "unresponsive_engines",
+            &Unresponsive(&r.unresponsive_engines),
+        )?;
+        map.end()
+    }
+}
+
+pub fn upstream_json<'a>(
+    response: &'a SearchResponse,
+    suspended: &'a [SuspendedEngineView],
+) -> SearchJson<'a> {
+    SearchJson {
+        response,
+        suspended,
+        full: false,
+    }
+}
+
+pub fn json_response_full<'a>(
+    response: &'a SearchResponse,
+    suspended: &'a [SuspendedEngineView],
+) -> SearchJson<'a> {
+    SearchJson {
+        response,
+        suspended,
+        full: true,
+    }
 }
 
 /// What an agent asked of `format=json` beyond the upstream document.
@@ -191,11 +202,13 @@ pub fn agent_json(
     suspended: &[SuspendedEngineView],
     options: JsonOptions,
 ) -> Result<Value, String> {
-    let mut full = if options.full {
-        json_response_full(response, suspended)
-    } else {
-        upstream_json(response, suspended)
-    };
+    // Evidence and budget trimming need a mutable document.
+    let mut full = serde_json::to_value(SearchJson {
+        response,
+        suspended,
+        full: options.full,
+    })
+    .map_err(|error| error.to_string())?;
     let fetched_at = chrono::Utc::now().to_rfc3339();
     if options.include_evidence {
         full["evidence"] = search_evidence(response, &full, &fetched_at);
@@ -596,6 +609,18 @@ pub fn escape(value: &str) -> String {
 mod tests {
     use super::*;
 
+    fn upstream_value(response: &SearchResponse, suspended: &[SuspendedEngineView]) -> Value {
+        serde_json::from_slice(&serde_json::to_vec(&upstream_json(response, suspended)).unwrap())
+            .unwrap()
+    }
+
+    fn full_value(response: &SearchResponse, suspended: &[SuspendedEngineView]) -> Value {
+        serde_json::from_slice(
+            &serde_json::to_vec(&json_response_full(response, suspended)).unwrap(),
+        )
+        .unwrap()
+    }
+
     #[tokio::test]
     async fn opensearch_links_and_rss_pagination_use_the_configured_base() {
         let settings =
@@ -635,15 +660,12 @@ mod tests {
         result.raw_content = Some("shortened page".into());
         result.raw_content_truncated = Some(true);
         response.results.push(result);
-        for value in [
-            upstream_json(&response, &[]),
-            json_response_full(&response, &[]),
-        ] {
+        for value in [upstream_value(&response, &[]), full_value(&response, &[])] {
             assert_eq!(value["results"][0]["raw_content_truncated"], true);
         }
         response.results[0].raw_content = None;
         assert!(
-            upstream_json(&response, &[])["results"][0]
+            upstream_value(&response, &[])["results"][0]
                 .get("raw_content_truncated")
                 .is_none()
         );
@@ -663,10 +685,7 @@ mod tests {
         read.raw_content = Some("page text".into());
         read.raw_content_status = Some("ok".into());
         response.results.extend([failed, skipped, read]);
-        for value in [
-            upstream_json(&response, &[]),
-            json_response_full(&response, &[]),
-        ] {
+        for value in [upstream_value(&response, &[]), full_value(&response, &[])] {
             let results = &value["results"];
             // A result without a body still says why.
             assert!(results[0].get("raw_content").is_none());
@@ -689,10 +708,7 @@ mod tests {
             "https://example.org/",
             "plain",
         ));
-        for value in [
-            upstream_json(&response, &[]),
-            json_response_full(&response, &[]),
-        ] {
+        for value in [upstream_value(&response, &[]), full_value(&response, &[])] {
             let result = value["results"][0].as_object().unwrap();
             assert!(!result.contains_key("raw_content"));
             assert!(!result.contains_key("raw_content_status"));
@@ -713,7 +729,7 @@ mod tests {
             "https://example.com/a",
             "A",
         ));
-        let value = upstream_json(&response, &[]);
+        let value = upstream_value(&response, &[]);
         let mut keys: Vec<&String> = value.as_object().unwrap().keys().collect();
         keys.sort();
         assert_eq!(
@@ -742,7 +758,7 @@ mod tests {
             result.source_family = Some(family.into());
             response.results.push(result);
         }
-        let plain = upstream_json(&response, &[]);
+        let plain = upstream_value(&response, &[]);
         assert!(plain.get("search_mode").is_none());
         assert!(plain.get("fallback_used").is_none());
         assert!(plain["results"][0].get("source_family").is_none());
@@ -751,7 +767,7 @@ mod tests {
 
         response.search_mode = Some(crate::settings::SearchMode::LocalFirst);
         response.fallback_used = Some(true);
-        let reported = upstream_json(&response, &[]);
+        let reported = upstream_value(&response, &[]);
         assert_eq!(reported["search_mode"], "local_first");
         assert_eq!(reported["fallback_used"], true);
         assert_eq!(reported["results"][0]["source_family"], "external");
@@ -767,7 +783,7 @@ mod tests {
         let query = Query::parse("rust", &registry, &[]);
         let response = SearchResponse::new(&query);
 
-        let plain = upstream_json(&response, &[]);
+        let plain = upstream_value(&response, &[]);
         assert!(
             plain.get("suspended_engines").is_none(),
             "no suspensions keeps the upstream shape"
@@ -779,8 +795,8 @@ mod tests {
             seconds_remaining: 42,
         }];
         for value in [
-            upstream_json(&response, &suspended),
-            json_response_full(&response, &suspended),
+            upstream_value(&response, &suspended),
+            full_value(&response, &suspended),
         ] {
             assert_eq!(value["suspended_engines"][0]["engine"], "duckduckgo");
             assert_eq!(value["suspended_engines"][0]["reason"], "captcha");
@@ -797,7 +813,7 @@ mod tests {
         let registry = EngineRegistry::from_settings(&Settings::defaults()).unwrap();
         let query = Query::parse("rust", &registry, &[]);
         let response = SearchResponse::new(&query);
-        let value = json_response_full(&response, &[]);
+        let value = full_value(&response, &[]);
         assert!(value.get("timings").is_some());
         assert!(value.get("number_of_results").is_some());
     }

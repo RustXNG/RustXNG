@@ -28,7 +28,7 @@ use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 
 use super::AcceptLanguage;
 use super::cache::{CacheMetadata, CachePolicy, PageCache, ServedPage, ServedPageBody};
-use crate::network::{CappedReadError, read_capped_body};
+use crate::network::{CappedReadError, read_capped_body, retry_after_delay};
 
 /// Decoded body bytes read from one page at most.
 pub const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
@@ -110,10 +110,6 @@ const MAX_CONCURRENT: usize = 4;
 /// Time for connecting, redirects and the whole body.
 const FETCH_TIMEOUT: Duration = Duration::from_secs(8);
 const MAX_REDIRECTS: usize = 5;
-/// The longest a `Retry-After` is allowed to hold one fetch, whatever the
-/// server asked for — bounded below `FETCH_TIMEOUT` so the retry still
-/// leaves room for its own answer.
-const MAX_RETRY_AFTER: Duration = Duration::from_secs(6);
 /// How long a site's robots.txt is remembered.
 const ROBOTS_TTL: Duration = Duration::from_secs(3600);
 /// Robots policies are remembered per origin; the cache is capped so a
@@ -141,39 +137,6 @@ fn redirect_location(
 ) -> Result<reqwest::Url, String> {
     base.join(&encode_location_bytes(value.as_bytes()))
         .map_err(|_| "redirect has an invalid Location".to_string())
-}
-
-fn parse_http_date(value: &str) -> Option<chrono::DateTime<chrono::Utc>> {
-    let value = value.trim();
-    if let Ok(date) = chrono::DateTime::parse_from_rfc2822(value) {
-        return Some(date.with_timezone(&chrono::Utc));
-    }
-    [
-        "%a, %d %b %Y %H:%M:%S GMT",
-        "%A, %d-%b-%y %H:%M:%S GMT",
-        "%a %b %e %H:%M:%S %Y",
-    ]
-    .into_iter()
-    .find_map(|format| {
-        chrono::NaiveDateTime::parse_from_str(value, format)
-            .ok()
-            .map(|date| date.and_utc())
-    })
-}
-
-fn retry_after_delay(value: &str, now: chrono::DateTime<chrono::Utc>) -> Option<Duration> {
-    let value = value.trim();
-    if let Ok(seconds) = value.parse::<u64>() {
-        return Some(Duration::from_secs(seconds));
-    }
-    let seconds = parse_http_date(value)?
-        .signed_duration_since(now)
-        .num_seconds();
-    Some(if seconds <= 0 {
-        Duration::ZERO
-    } else {
-        Duration::from_secs(seconds as u64)
-    })
 }
 
 /// Whether an address is globally routable (not loopback, private, link
@@ -665,6 +628,23 @@ fn served_page_from_body(body: &PageBody, fetched_at: String) -> Option<ServedPa
     }
 }
 
+fn check_extraction(
+    active: &tokio::sync::oneshot::Sender<()>,
+    deadline: Instant,
+) -> Result<(), String> {
+    if active.is_closed() || Instant::now() >= deadline {
+        return Err("the page took too long to load".into());
+    }
+    Ok(())
+}
+
+fn matches_cached_url(url: &reqwest::Url, page: &ServedPage) -> bool {
+    page.redirect_hops == 0
+        && reqwest::Url::parse(&page.final_url).is_ok_and(|final_url| {
+            super::cache::canonical_url(url) == super::cache::canonical_url(&final_url)
+        })
+}
+
 fn page_body_from_served(page: &ServedPage, metadata: &CacheMetadata) -> PageBody {
     let html_media_type = match page.media_type.as_str() {
         "text/html" => Some("text/html"),
@@ -736,12 +716,6 @@ struct Fetched {
     generation: Option<Arc<()>>,
     /// The key's epoch before the first request, plus this fetch's own bump.
     epoch: u64,
-}
-
-/// A page read before extraction, or the session's earlier extraction of it.
-enum ReadOutcome {
-    Extracted(PageContent),
-    Fetched(Box<Fetched>),
 }
 
 /// Keys sharing a slot only cost each other a skipped store.
@@ -912,6 +886,37 @@ impl PageReader {
         max_chars: usize,
         language: &AcceptLanguage,
     ) -> Result<PageContent, String> {
+        self.read_before(url, max_chars, language, Instant::now() + FETCH_TIMEOUT)
+            .await
+    }
+
+    pub(crate) async fn read_before(
+        &self,
+        url: &str,
+        max_chars: usize,
+        language: &AcceptLanguage,
+        deadline: Instant,
+    ) -> Result<PageContent, String> {
+        let now = Instant::now();
+        if now >= deadline {
+            return Err("the page took too long to load".into());
+        }
+        let deadline = deadline.min(now + FETCH_TIMEOUT);
+        tokio::time::timeout_at(
+            deadline.into(),
+            self.read_inner(url, max_chars, language, deadline),
+        )
+        .await
+        .map_err(|_| "the page took too long to load".to_string())?
+    }
+
+    async fn read_inner(
+        &self,
+        url: &str,
+        max_chars: usize,
+        language: &AcceptLanguage,
+        deadline: Instant,
+    ) -> Result<PageContent, String> {
         if self.source.is_some() && language.as_str().is_some() {
             return Err("accept_language requires the direct page fetch provider".into());
         }
@@ -935,28 +940,31 @@ impl PageReader {
             self.store_extracted(key, max_chars, &page, Validity::External { expires_at });
             return Ok(page);
         }
-        // Revalidating a cached redirect may fetch robots.txt for every hop, so
-        // it shares one deadline with the fetch it can fall back to.
-        let mut permit = None;
-        let outcome = tokio::time::timeout(FETCH_TIMEOUT, async {
-            if let Some(page) = self.permitted_redirected_page(&key, max_chars).await? {
-                return Ok(ReadOutcome::Extracted(page));
+        if let Some((page, metadata)) = self.page_cache.lookup(&key, true)
+            && matches_cached_url(&parsed, &page)
+            && let Some(content) = self.extracted_page(&key, max_chars, Some(&metadata.generation))
+        {
+            self.check_cached_body(&page, &metadata, false)?;
+            if !self.robots_allow(&parsed).await {
+                return Err(
+                    "the site's robots.txt asks automated tools not to read this page".into(),
+                );
             }
-            // The direct fetch checks robots.txt on the initial URL and every
-            // redirect before sending a page request.
-            self.fetch_cached(
-                parsed,
-                language,
-                false,
-                None,
-                &ConditionalHeaders::NONE,
-                &mut permit,
-            )
-            .await
-            .map(|fetched| ReadOutcome::Fetched(Box::new(fetched)))
-        })
-        .await
-        .map_err(|_| "the page took too long to load".to_string())??;
+            if self
+                .page_cache
+                .lookup(&key, true)
+                .is_some_and(|(_, current)| Arc::ptr_eq(&current.generation, &metadata.generation))
+            {
+                return Ok(PageContent {
+                    fetched_at: Some(crate::evidence::normalize_timestamp(&page.fetched_at)),
+                    ..content
+                });
+            }
+        }
+        if let Some(page) = self.permitted_redirected_page(&key, max_chars).await? {
+            return Ok(page);
+        }
+        let mut permit = None;
         let Fetched {
             body,
             hops,
@@ -965,10 +973,16 @@ impl PageReader {
             fetched_at,
             generation,
             epoch,
-        } = match outcome {
-            ReadOutcome::Extracted(page) => return Ok(page),
-            ReadOutcome::Fetched(fetched) => *fetched,
-        };
+        } = self
+            .fetch_cached(
+                parsed,
+                language,
+                false,
+                None,
+                &ConditionalHeaders::NONE,
+                &mut permit,
+            )
+            .await?;
         let fetched_at = Some(crate::evidence::normalize_timestamp(&fetched_at));
         if let Some(generation) = &generation
             && let Some(page) = self.extracted_page(&key, max_chars, Some(generation))
@@ -1021,9 +1035,13 @@ impl PageReader {
                         Err(error) => return Err(error),
                     }
                 }
-                tokio::task::spawn_blocking(move || {
+                let (active, _reader) = tokio::sync::oneshot::channel::<()>();
+                let mut tasks = tokio::task::JoinSet::new();
+                tasks.spawn_blocking(move || {
+                    check_extraction(&active, deadline)?;
                     if html_media_type.is_some() {
                         let document = crate::content::parse_html(&content)?;
+                        check_extraction(&active, deadline)?;
                         let text = crate::content::main_text_limited(&document, max_chars);
                         let truncated = text.chars().count() > max_chars;
                         Ok::<_, String>((text, truncated))
@@ -1032,9 +1050,12 @@ impl PageReader {
                             crate::content::render_document(&media_type, &content, max_chars);
                         Ok((document.markdown, document.truncated))
                     }
-                })
-                .await
-                .map_err(|error| error.to_string())??
+                });
+                tasks
+                    .join_next()
+                    .await
+                    .ok_or("page extraction cancelled")?
+                    .map_err(|error| error.to_string())??
             }
             PageBody::Pdf { bytes, .. } => {
                 let text = super::pdf::extract(bytes, max_chars).await?;
@@ -1488,9 +1509,8 @@ impl PageReader {
     ) -> Result<Fetched, String> {
         let key = PageCache::key(&url, language.as_str());
         let _guard = self.page_cache.inflight(&key).await;
-        // Wait for the cache key first so retries can reacquire a fetch permit.
-        *permit = Some(self.acquire_fetch_permit().await?);
         if origin.is_some() || !conditional.is_unconditional() {
+            *permit = Some(self.acquire_fetch_permit().await?);
             return self
                 .fetch(
                     url,
@@ -1505,14 +1525,8 @@ impl PageReader {
                 )
                 .await;
         }
-        let matches_request = |page: &ServedPage| {
-            page.redirect_hops == 0
-                && reqwest::Url::parse(&page.final_url).is_ok_and(|final_url| {
-                    super::cache::canonical_url(&url) == super::cache::canonical_url(&final_url)
-                })
-        };
         if let Some((page, metadata)) = self.page_cache.lookup(&key, true)
-            && matches_request(&page)
+            && matches_cached_url(&url, &page)
         {
             if !self.robots_allow(&url).await {
                 return Err(
@@ -1531,11 +1545,13 @@ impl PageReader {
             });
         }
 
+        *permit = Some(self.acquire_fetch_permit().await?);
         let stale = self
             .page_cache
             .lookup(&key, false)
             .filter(|(page, metadata)| {
-                matches_request(page) && self.check_cached_body(page, metadata, markup).is_ok()
+                matches_cached_url(&url, page)
+                    && self.check_cached_body(page, metadata, markup).is_ok()
             });
         let conditional = stale
             .as_ref()
@@ -1784,7 +1800,10 @@ impl PageReader {
                 rate_retried = true;
                 drop(received);
                 drop(permit.take());
-                tokio::time::sleep(delay.min(MAX_RETRY_AFTER)).await;
+                if delay >= FETCH_TIMEOUT {
+                    return Err("the page took too long to load".into());
+                }
+                tokio::time::sleep(delay).await;
                 *permit = Some(self.acquire_fetch_permit().await?);
                 continue;
             }
@@ -2260,6 +2279,94 @@ mod tests {
         }
     }
 
+    #[test]
+    fn abandoned_or_expired_reads_do_not_start_extraction() {
+        let (active, reader) = tokio::sync::oneshot::channel();
+        let later = Instant::now() + Duration::from_secs(5);
+        assert!(check_extraction(&active, later).is_ok());
+        assert!(check_extraction(&active, Instant::now()).is_err());
+        drop(reader);
+        assert!(check_extraction(&active, later).is_err());
+    }
+
+    #[tokio::test]
+    async fn direct_retry_waits_the_full_seven_seconds() {
+        use axum::http::{StatusCode, header};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let calls = Arc::new(AtomicUsize::new(0));
+        let count = calls.clone();
+        let app = axum::Router::new().route(
+            "/page",
+            axum::routing::get(move || {
+                let first = count.fetch_add(1, Ordering::SeqCst) == 0;
+                async move {
+                    let status = if first {
+                        StatusCode::SERVICE_UNAVAILABLE
+                    } else {
+                        StatusCode::OK
+                    };
+                    (status, [(header::RETRY_AFTER, "7")], "page body")
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let reader = PageReader::new(
+            &crate::settings::Outgoing::default(),
+            &[("example.test".into(), address)],
+        )
+        .unwrap();
+        let url = format!("http://example.test:{}/page", address.port());
+        let started = Instant::now();
+        assert_eq!(&*reader.read(&url, 128).await.unwrap().text, "page body");
+        assert!(started.elapsed() >= Duration::from_secs(7));
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn fresh_page_bypasses_saturated_fetch_permits() {
+        let reader = PageReader::new(&crate::settings::Outgoing::default(), &[]).unwrap();
+        let url = reqwest::Url::parse("https://example.org/").unwrap();
+        let key = PageCache::key(&url, None);
+        reader.robots.lock().unwrap().insert(
+            url.origin().ascii_serialization(),
+            (Instant::now(), Arc::new(crate::robots::Robots::allow_all())),
+        );
+        reader.page_cache.insert(
+            &key,
+            ServedPage {
+                body: ServedPageBody::Text("<html><body>cached article</body></html>".into()),
+                final_url: url.to_string(),
+                fetched_at: crate::evidence::now_rfc3339(),
+                media_type: "text/html".into(),
+                etag: None,
+                last_modified: None,
+                x_robots_tag: None,
+                link_header: None,
+                redirect_hops: 0,
+            },
+        );
+        let _permits = reader
+            .permits
+            .acquire_many(MAX_CONCURRENT as u32)
+            .await
+            .unwrap();
+        for _ in 0..2 {
+            let content = reader
+                .read_before(
+                    url.as_str(),
+                    128,
+                    &AcceptLanguage::default(),
+                    Instant::now() + Duration::from_millis(500),
+                )
+                .await
+                .unwrap();
+            assert!(content.text.contains("cached article"));
+        }
+    }
+
     #[tokio::test]
     async fn fetch_queue_times_out_when_all_permits_are_held() {
         let reader = PageReader::new(&crate::settings::Outgoing::default(), &[]).unwrap();
@@ -2268,6 +2375,18 @@ mod tests {
             .acquire_many(MAX_CONCURRENT as u32)
             .await
             .unwrap();
+        let start = Instant::now();
+        let error = reader
+            .read_before(
+                "https://example.org/",
+                128,
+                &AcceptLanguage::default(),
+                start + Duration::from_millis(30),
+            )
+            .await
+            .unwrap_err();
+        assert!(error.contains("too long"));
+        assert!(start.elapsed() < Duration::from_secs(1));
         let error = reader.acquire_fetch_permit().await.unwrap_err();
         assert!(error.contains("fetch capacity is temporarily unavailable"));
         assert_eq!(classify_fetch_error(&error), "fetch_failed");
