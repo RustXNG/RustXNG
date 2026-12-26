@@ -4893,7 +4893,8 @@ mod orchestration_tests {
     }
     #[tokio::test]
     async fn more_answers_do_not_extend_parallel_grace() {
-        let engines = [("first", 0), ("second", 100), ("late", 250)]
+        // Keep second < grace < late < second + grace with wide margins for busy CI runners.
+        let engines = [("first", 0), ("second", 350), ("late", 1_000)]
             .into_iter()
             .map(|(name, ms)| {
                 let mut engine = FakeEngine::build(name, &["general"], 1, false);
@@ -4903,7 +4904,7 @@ mod orchestration_tests {
             .collect();
         let mut searcher = searcher(engines);
         let settings = &mut Arc::make_mut(&mut searcher.settings).search;
-        settings.early_stop_grace = 0.2;
+        settings.early_stop_grace = 0.8;
         settings.staged_min_results = 1;
         let request = SearchRequest::new(query("needle", &searcher.registry));
         let response = searcher.search(request).await;
