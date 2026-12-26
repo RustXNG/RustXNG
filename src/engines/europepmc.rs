@@ -78,7 +78,11 @@ impl Engine for EuropePmc {
         if !self.is_applicable(query) {
             return Ok(Vec::new());
         }
+        super::check_status(response, "Europe PMC")?;
         let json = response.json()?;
+        if let Some(message) = json.get("errMsg").and_then(serde_json::Value::as_str) {
+            return Err(EngineError::Message(format!("europe pmc: {message}")));
+        }
         let items = match json_path(&json, "resultList.result").and_then(|value| value.as_array()) {
             Some(items) => items,
             None => return Ok(Vec::new()),
@@ -112,6 +116,7 @@ impl Engine for EuropePmc {
                     .author(authors(item).join(", "))
                     .published_date(json_str(item, "firstPublicationDate"))
                     .metadata("doi", json_str(item, "doi"))
+                    .metadata("citations", json_str(item, "citedByCount"))
                     .metadata("journal", json_str(item, "journalInfo.journal.title"))
                     .metadata("issn", json_str(item, "journalInfo.journal.issn"))
                     .metadata("type", types)
@@ -169,7 +174,7 @@ mod tests {
         let body = r##"{"resultList":{"result":[
           {"id":"41710352","source":"MED","title":"A <i>Rust</i> paper",
            "authorString":"Messow V, Habeck M.","doi":"10.1/xyz",
-           "firstPublicationDate":"2026-01-02","abstractText":"Plain abstract.",
+           "firstPublicationDate":"2026-01-02","abstractText":"Plain abstract.","citedByCount":7,
            "pubTypeList":{"pubType":["Journal Article","brief-report"]},
            "journalInfo":{"journal":{"title":"Bioinformatics advances","issn":"2635-0041"}},
            "fullTextUrlList":{"fullTextUrl":[
@@ -186,6 +191,7 @@ mod tests {
                 assert_eq!(result.url, "https://europepmc.org/article/MED/41710352");
                 assert_eq!(result.title, "A Rust paper");
                 assert_eq!(result.content, "Plain abstract.");
+                assert_eq!(result.metadata["citations"], "7");
                 assert_eq!(result.author.as_deref(), Some("Messow V, Habeck M"));
                 assert_eq!(result.published_date.as_deref(), Some("2026-01-02"));
                 assert_eq!(
@@ -214,6 +220,11 @@ mod tests {
         let response = EngineResponse::new(200, SEARCH_URL, b"{}".to_vec());
         let query = Query::parse("rust", &crate::engine::EngineRegistry::default(), &[]);
         assert!(engine().parse(&response, &query).unwrap().is_empty());
+        let refused = EngineResponse::new(200, SEARCH_URL, br#"{"errMsg":"bad query"}"#.to_vec());
+        assert!(matches!(
+            engine().parse(&refused, &query),
+            Err(EngineError::Message(_))
+        ));
     }
 
     #[test]

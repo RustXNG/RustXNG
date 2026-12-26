@@ -39,6 +39,22 @@ disabled = false
 name = "deepseek"
 disabled = false
 
+# Tavily Search API. Set TAVILY_API_KEY or api_key in a private overlay.
+# Tavily's terms allow training on inputs and outputs.
+[[engines]]
+name = "tavily"
+disabled = false
+
+# Serper.dev Search API. Set SERPER_API_KEY or api_key in a private overlay.
+[[engines]]
+name = "serper"
+disabled = false
+
+# Firecrawl Search API. Set FIRECRAWL_API_KEY or api_key in a private overlay.
+[[engines]]
+name = "firecrawl"
+disabled = false
+
 # Brave Search API stays disabled here: its general terms restrict storage
 # (transient only, conflicting with response caches), forbid AI evaluation/
 # benchmarking, and require binding end users. Enable only in a private overlay

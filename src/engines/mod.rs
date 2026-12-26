@@ -73,6 +73,7 @@ pub mod europepmc;
 pub mod exaapi;
 pub mod fdroid;
 pub mod findfiles;
+pub mod firecrawl;
 pub mod five_hundred_px;
 pub mod flaticon;
 pub mod flickr;
@@ -117,9 +118,11 @@ pub mod mwmbl;
 #[cfg(feature = "db-engines")]
 pub mod mysql_server;
 pub mod naver;
+pub mod ndl_search;
 pub mod niconico;
 pub mod nine_gag;
 pub mod npm;
+pub mod nuget;
 pub mod nyaa;
 pub mod odysee;
 pub mod ollama;
@@ -129,6 +132,7 @@ pub mod openclipart;
 pub mod opensemantic;
 pub mod openstreetmap;
 pub mod openverse;
+pub mod osv;
 pub mod peertube;
 pub mod perplexity;
 pub mod pexels;
@@ -140,6 +144,7 @@ pub mod pixiv;
 pub mod pkg_go_dev;
 #[cfg(feature = "db-engines")]
 pub mod postgresql;
+pub mod pub_dev;
 pub mod pubmed;
 pub mod pypi;
 pub mod qiita;
@@ -154,6 +159,7 @@ pub mod rottentomatoes;
 pub mod rumble;
 pub mod semantic_scholar;
 pub mod sepiasearch;
+pub mod serper;
 pub mod seznam;
 pub mod shopify_stock;
 pub mod sogou_images;
@@ -169,6 +175,7 @@ pub mod sqlite;
 pub mod stackexchange;
 pub mod steam;
 pub mod swisscows;
+pub mod tavily;
 pub mod tinysearch;
 pub mod tokyotoshokan;
 pub mod tootfinder;
@@ -193,14 +200,12 @@ pub mod yahoo_japan;
 pub mod yandex;
 pub mod yandex_api;
 
-use crate::engine::EngineHandle;
+use crate::engine::{EngineError, EngineHandle, EngineResponse, FailureKind};
 use crate::settings::EngineConfig;
 
-fn search_bearer(
-    config: &EngineConfig,
-    variable: &str,
-) -> Result<reqwest::header::HeaderValue, String> {
-    let key = [config.api_key.as_deref(), config.opt_str("api_key")]
+/// The configured API key, falling back to the `variable` environment variable.
+fn optional_key(config: &EngineConfig, variable: &str) -> Option<String> {
+    [config.api_key.as_deref(), config.opt_str("api_key")]
         .into_iter()
         .flatten()
         .map(str::trim)
@@ -212,11 +217,101 @@ fn search_bearer(
                 .map(|key| key.trim().to_owned())
                 .filter(|key| !key.is_empty())
         })
-        .ok_or_else(|| format!("{} requires api_key or {variable}", config.engine))?;
-    let mut header = reqwest::header::HeaderValue::from_str(&format!("Bearer {key}"))
-        .map_err(|_| format!("invalid {} API key header", config.engine))?;
+}
+
+/// A header value that logs and debug output redact.
+fn secret_header(engine: &str, value: &str) -> Result<reqwest::header::HeaderValue, String> {
+    let mut header = reqwest::header::HeaderValue::from_str(value)
+        .map_err(|_| format!("invalid {engine} API key header"))?;
     header.set_sensitive(true);
     Ok(header)
+}
+
+/// The required key as a bare secret header value.
+fn search_key(
+    config: &EngineConfig,
+    variable: &str,
+) -> Result<reqwest::header::HeaderValue, String> {
+    let key = optional_key(config, variable)
+        .ok_or_else(|| format!("{} requires api_key or {variable}", config.engine))?;
+    secret_header(&config.engine, &key)
+}
+
+fn search_bearer(
+    config: &EngineConfig,
+    variable: &str,
+) -> Result<reqwest::header::HeaderValue, String> {
+    let key = optional_key(config, variable)
+        .ok_or_else(|| format!("{} requires api_key or {variable}", config.engine))?;
+    secret_header(&config.engine, &format!("Bearer {key}"))
+}
+
+/// Reports a non-2xx answer as the failure the transport would classify.
+fn check_status(response: &EngineResponse, provider: &str) -> Result<(), EngineError> {
+    match response.status {
+        200..=299 => Ok(()),
+        429 => Err(EngineError::TooManyRequests),
+        // 402 is an exhausted balance; retrying cannot help until it is paid.
+        401..=403 => Err(EngineError::AccessDenied),
+        status => Err(EngineError::Network {
+            kind: FailureKind::Http,
+            message: format!("{provider} returned HTTP {status}"),
+        }),
+    }
+}
+
+/// Reads an optional list of bare host names.
+fn domain_option(config: &EngineConfig, key: &str, max: usize) -> Result<Vec<String>, String> {
+    let Some(value) = config.extra.get(key) else {
+        return Ok(Vec::new());
+    };
+    let invalid = || format!("{} {key} must list at most {max} host names", config.engine);
+    let values = value.as_array().ok_or_else(invalid)?;
+    if values.len() > max {
+        return Err(invalid());
+    }
+    values
+        .iter()
+        .map(|value| {
+            let host = value.as_str().ok_or_else(invalid)?.trim();
+            // Anything else could smuggle operators into a query string.
+            let valid = host.len() <= 253
+                && host.contains('.')
+                && host
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+                && !host.starts_with(['.', '-']);
+            valid.then(|| host.to_ascii_lowercase()).ok_or_else(invalid)
+        })
+        .collect()
+}
+
+/// Reads an optional integer option limited to `1..=max`.
+fn count_option(config: &EngineConfig, key: &str, max: i64) -> Result<Option<i64>, String> {
+    match config.extra.get(key) {
+        None => Ok(None),
+        Some(value) => value
+            .as_integer()
+            .filter(|count| (1..=max).contains(count))
+            .map(Some)
+            .ok_or_else(|| format!("{} {key} must be between 1 and {max}", config.engine)),
+    }
+}
+
+/// Normalizes the date spellings search APIs use; `None` for anything else.
+fn normalize_date(value: &str) -> Option<String> {
+    let value = value.trim();
+    if let Ok(date) = chrono::DateTime::parse_from_rfc3339(value)
+        .or_else(|_| chrono::DateTime::parse_from_rfc2822(value))
+    {
+        return Some(date.to_rfc3339());
+    }
+    if let Ok(date) = chrono::NaiveDateTime::parse_from_str(value, "%Y-%m-%dT%H:%M:%S%.f") {
+        return Some(date.format("%Y-%m-%dT%H:%M:%S").to_string());
+    }
+    chrono::NaiveDate::parse_from_str(value, "%Y-%m-%d")
+        .map(|date| date.format("%Y-%m-%d").to_string())
+        .ok()
 }
 
 fn required_api_key(config: &EngineConfig) -> Result<&str, String> {
@@ -408,6 +503,13 @@ pub fn build(config: &EngineConfig) -> Result<EngineHandle, String> {
         "deepl" => deepl::Deepl::from_config(config)?,
         "spotify" => spotify::Spotify::from_config(config)?,
         "exaapi" => exaapi::ExaApi::from_config(config)?,
+        "tavily" => tavily::Tavily::from_config(config)?,
+        "serper" => serper::Serper::from_config(config)?,
+        "firecrawl" => firecrawl::Firecrawl::from_config(config)?,
+        "osv" => osv::Osv::from_config(config)?,
+        "nuget" => nuget::NuGet::from_config(config)?,
+        "pub_dev" => pub_dev::PubDev::from_config(config)?,
+        "ndl_search" => ndl_search::NdlSearch::from_config(config)?,
         "perplexity" => perplexity::Perplexity::from_config(config)?,
         "linkup" => linkup::Linkup::from_config(config)?,
         "deepseek" => deepseek::DeepSeek::from_config(config)?,
@@ -507,6 +609,10 @@ mod tests {
             "PERPLEXITY_API_KEY",
             "LINKUP_API_KEY",
             "DEEPSEEK_API_KEY",
+            "TAVILY_API_KEY",
+            "SERPER_API_KEY",
+            "FIRECRAWL_API_KEY",
+            "JINA_API_KEY",
         ];
         if keys.iter().any(|key| std::env::var_os(key).is_some()) {
             let mut test = std::process::Command::new(std::env::current_exe().unwrap());
@@ -529,6 +635,9 @@ mod tests {
             "perplexity",
             "linkup",
             "deepseek",
+            "tavily",
+            "serper",
+            "firecrawl",
             "braveapi",
             "marginalia",
             "astrophysics_data_system",
@@ -569,6 +678,59 @@ mod tests {
                 assert!(build(&config).is_err(), "{module} accepted an invalid key");
             }
         }
+    }
+
+    #[test]
+    fn statuses_map_to_structured_failures() {
+        let check = |status| check_status(&EngineResponse::new(status, "", Vec::new()), "x");
+        assert!(check(200).is_ok());
+        assert!(matches!(check(429), Err(EngineError::TooManyRequests)));
+        for status in [401, 402, 403] {
+            assert!(matches!(check(status), Err(EngineError::AccessDenied)));
+        }
+        assert!(matches!(
+            check(503),
+            Err(EngineError::Network {
+                kind: FailureKind::Http,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn domain_options_accept_only_host_names() {
+        let mut config = EngineConfig::new("tavily", "tavily", "t", &["general"]);
+        assert_eq!(domain_option(&config, "include_domains", 2), Ok(Vec::new()));
+        config
+            .extra
+            .insert("include_domains".into(), vec!["Docs.RS"].into());
+        assert_eq!(
+            domain_option(&config, "include_domains", 2),
+            Ok(vec!["docs.rs".to_string()])
+        );
+        for value in [
+            vec!["a.test OR x"],
+            vec!["https://a.test"],
+            vec!["localhost"],
+            vec!["a.test", "b.test", "c.test"],
+        ] {
+            config.extra.insert("include_domains".into(), value.into());
+            assert!(domain_option(&config, "include_domains", 2).is_err());
+        }
+    }
+
+    #[test]
+    fn dates_are_normalized_or_dropped() {
+        assert_eq!(
+            normalize_date("2026-12-01T10:00:00.000Z").as_deref(),
+            Some("2026-12-01T10:00:00+00:00")
+        );
+        assert_eq!(
+            normalize_date("Tue, 1 Dec 2026 10:00:00 GMT").as_deref(),
+            Some("2026-12-01T10:00:00+00:00")
+        );
+        assert_eq!(normalize_date("2026-12-01").as_deref(), Some("2026-12-01"));
+        assert_eq!(normalize_date("3 days ago"), None);
     }
 
     #[test]

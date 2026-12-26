@@ -62,6 +62,7 @@ impl Engine for Npm {
         response: &EngineResponse,
         _query: &Query,
     ) -> Result<Vec<EngineItem>, EngineError> {
+        super::check_status(response, "npm")?;
         let json = response.json()?;
         let items = match json_path(&json, "objects").and_then(|value| value.as_array()) {
             Some(items) => items,
@@ -86,6 +87,16 @@ impl Engine for Npm {
             if !version.is_empty() {
                 content.push(format!("version {version}"));
             }
+            let link = |key: &str| {
+                let url = json_str(item, key);
+                // Repository links often use the "git+https" spelling.
+                let url = url.strip_prefix("git+").unwrap_or(&url).to_string();
+                if is_http_url(&url) {
+                    url
+                } else {
+                    String::new()
+                }
+            };
             results.push(
                 ResultBuilder::new(url, name.clone())
                     .content(content.join(" | "))
@@ -94,6 +105,10 @@ impl Engine for Npm {
                     .author(json_str(item, "package.publisher.username"))
                     .metadata("package_name", name)
                     .metadata("version", version)
+                    .metadata("repository", link("package.links.repository"))
+                    .metadata("documentation", link("package.links.homepage"))
+                    .metadata("license", json_str(item, "package.license"))
+                    .metadata("recent_downloads", json_str(item, "downloads.weekly"))
                     .build(),
             );
         }
@@ -121,6 +136,24 @@ mod tests {
         assert_eq!(pairs.get("text").unwrap(), "@scope/pkg words");
         assert_eq!(pairs.get("from").unwrap(), "25");
         assert!(!pairs.contains_key("q"));
+    }
+
+    #[test]
+    fn keeps_links_license_and_weekly_downloads() {
+        let body = serde_json::json!({"objects": [{"downloads": {"weekly": 7}, "package": {
+            "name": "x", "license": "MIT",
+            "links": {"repository": "git+https://github.com/a/x.git", "homepage": "ftp://x"}
+        }}]});
+        let response = EngineResponse::new(200, SEARCH_API, body.to_string().into_bytes());
+        let query = Query::parse("x", &EngineRegistry::default(), &[]);
+        let items = engine().parse(&response, &query).unwrap();
+        let [EngineItem::Result(result)] = items.as_slice() else {
+            panic!("expected package");
+        };
+        assert_eq!(result.metadata["repository"], "https://github.com/a/x.git");
+        assert_eq!(result.metadata["license"], "MIT");
+        assert_eq!(result.metadata["recent_downloads"], "7");
+        assert!(!result.metadata.contains_key("documentation"));
     }
 
     #[test]

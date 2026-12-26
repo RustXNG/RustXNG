@@ -1,7 +1,8 @@
 //! Canonical pages of the identifiers a query names, resolved offline.
 //!
 //! "rfc 9110", "pep 8", "arxiv:2301.12345", "10.1038/nature12345",
-//! "tokio-rs/tokio github" or "docs.rs serde" name an identifier whose
+//! "GHSA-jfh8-c2jp-5v3q", "npm:express", "tokio-rs/tokio github" or
+//! "docs.rs serde" name an identifier whose
 //! official page is known without any request. Only strict, unambiguous
 //! matches resolve, so prose never produces a false positive.
 
@@ -47,6 +48,19 @@ const DEFAULTS: EngineDefaults = EngineDefaults {
 /// `rfc 9110`, `RFC-9110`, `rfc9110` (1-5 digits).
 static RFC: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i-u)\brfc[- ]?(\d{1,5})").unwrap());
 static CVE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i-u)\bCVE-\d{4}-\d{4,7}\b").unwrap());
+static GHSA: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i-u)\bGHSA(?:-[23456789cfghjmpqrvwx]{4}){3}").unwrap());
+/// RustSec and PyPA advisory ids.
+static SEC_ADVISORY: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i-u)\b(RUSTSEC-\d{4}-\d{4}|PYSEC-\d{4}-\d{1,6})").unwrap());
+static CWE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i-u)\bCWE-([1-9]\d{0,4})").unwrap());
+/// A registry prefix glued to a package name, e.g. `npm:@scope/pkg`.
+static PACKAGE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i-u)\b(pypi|npm|gem|nuget|pub):((?:@[a-z0-9_.~-]+/)?[a-z0-9_][a-z0-9_.-]{0,213})",
+    )
+    .unwrap()
+});
 static RUST_ERROR: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i-u)\b(?:error\[(E\d{4})\]|(?:rust|rustc)\s+(?:error\s+)?(E\d{4})\b)").unwrap()
 });
@@ -359,6 +373,33 @@ fn valid_go_path(path: &str) -> bool {
         && segments.all(|segment| !segment.is_empty() && segment != "." && segment != "..")
 }
 
+/// The registry page of `name`, unless `rest` shows it was cut short.
+fn package_url(registry: &str, name: &str, rest: &str) -> Option<String> {
+    // "@1.2.3" pins a version; anything else that continues the token is not a name.
+    let cut = rest.starts_with(['/', '_', '\\', ':', '=', '+'])
+        || (name.starts_with('@') != name.contains('/'));
+    if cut || name.is_empty() {
+        return None;
+    }
+    let lower = name.to_ascii_lowercase();
+    Some(match registry {
+        _ if name.starts_with('@') && registry != "npm" => return None,
+        "pypi" => format!("https://pypi.org/project/{name}/"),
+        // npm and pub names are lowercase by rule.
+        "npm" => format!("https://www.npmjs.com/package/{lower}"),
+        "gem" => format!("https://rubygems.org/gems/{name}"),
+        "nuget" => format!("https://www.nuget.org/packages/{name}"),
+        "pub"
+            if lower
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_') =>
+        {
+            format!("https://pub.dev/packages/{lower}")
+        }
+        _ => return None,
+    })
+}
+
 type Hit = (usize, String, String, String);
 
 fn push(
@@ -389,6 +430,77 @@ pub fn resolve_identifiers(query: &str) -> Vec<SearchResult> {
             format!("https://nvd.nist.gov/vuln/detail/{id}"),
             id.clone(),
             format!("National Vulnerability Database entry for {id}."),
+        );
+    }
+    for m in GHSA.find_iter(query) {
+        if glued_before(query, m.start()) || glued_after(query, m.end(), &['-', '_']) {
+            continue;
+        }
+        // The database spells the prefix in capitals and the rest in lowercase.
+        let id = format!("GHSA{}", m.as_str()[4..].to_ascii_lowercase());
+        push(
+            &mut hits,
+            &mut seen,
+            m.start(),
+            format!("https://github.com/advisories/{id}"),
+            id.clone(),
+            format!("GitHub Advisory Database entry for {id}."),
+        );
+    }
+    for cap in SEC_ADVISORY.captures_iter(query) {
+        let m = cap.get(1).unwrap();
+        if glued_before(query, m.start()) || glued_after(query, m.end(), &['-', '_']) {
+            continue;
+        }
+        let id = m.as_str().to_ascii_uppercase();
+        let (url, source) = if id.starts_with("RUSTSEC") {
+            (format!("https://rustsec.org/advisories/{id}"), "RustSec")
+        } else {
+            (format!("https://osv.dev/vulnerability/{id}"), "OSV")
+        };
+        push(
+            &mut hits,
+            &mut seen,
+            m.start(),
+            url,
+            id.clone(),
+            format!("{source} advisory {id}."),
+        );
+    }
+    for cap in CWE.captures_iter(query) {
+        let m = cap.get(0).unwrap();
+        if glued_before(query, m.start()) || glued_after(query, m.end(), &['-', '_']) {
+            continue;
+        }
+        let n = &cap[1];
+        push(
+            &mut hits,
+            &mut seen,
+            m.start(),
+            format!("https://cwe.mitre.org/data/definitions/{n}.html"),
+            format!("CWE-{n}"),
+            format!("MITRE Common Weakness Enumeration definition of CWE-{n}."),
+        );
+    }
+    for cap in PACKAGE.captures_iter(query) {
+        let m = cap.get(0).unwrap();
+        if glued_before(query, m.start()) {
+            continue;
+        }
+        let registry = cap[1].to_ascii_lowercase();
+        // A sentence period is not part of the name.
+        let name = cap[2].trim_end_matches(['.', '-']);
+        let end = cap.get(2).unwrap().end();
+        let Some(url) = package_url(&registry, name, &query[end..]) else {
+            continue;
+        };
+        push(
+            &mut hits,
+            &mut seen,
+            m.start(),
+            url,
+            format!("{name} on {registry}"),
+            format!("The {registry} registry page of the package {name}."),
         );
     }
     for cap in RUST_ERROR.captures_iter(query) {
@@ -681,6 +793,83 @@ mod tests {
             );
         }
         assert!(urls("CVE-2024-123 CVE-2024-12345678").is_empty());
+    }
+
+    #[test]
+    fn resolves_security_advisory_ids() {
+        for query in ["GHSA-jfh8-c2jp-5v3q", "ghsa-JFH8-C2JP-5V3Q details."] {
+            assert_eq!(
+                urls(query),
+                ["https://github.com/advisories/GHSA-jfh8-c2jp-5v3q"],
+                "{query}"
+            );
+        }
+        assert_eq!(
+            urls("rustsec-2021-0003 の影響"),
+            ["https://rustsec.org/advisories/RUSTSEC-2021-0003"]
+        );
+        assert_eq!(
+            urls("PYSEC-2021-19"),
+            ["https://osv.dev/vulnerability/PYSEC-2021-19"]
+        );
+        for query in [
+            "GHSA-jfh8-c2jp",
+            "GHSA-aaaa-bbbb-cccc",
+            "GHSA-jfh8-c2jp-5v3qx",
+            "RUSTSEC-2021-003",
+            "RUSTSEC-2021-00031",
+            "xPYSEC-2021-19",
+            "https://rustsec.org/advisories/RUSTSEC-2021-0003",
+        ] {
+            assert!(urls(query).is_empty(), "{query}");
+        }
+    }
+
+    #[test]
+    fn resolves_cwe_numbers() {
+        for query in ["CWE-79", "what is cwe-79?"] {
+            assert_eq!(
+                urls(query),
+                ["https://cwe.mitre.org/data/definitions/79.html"]
+            );
+        }
+        for query in ["CWE-0", "CWE-079", "CWE-123456", "CWE 79"] {
+            assert!(urls(query).is_empty(), "{query}");
+        }
+    }
+
+    #[test]
+    fn resolves_explicit_registry_prefixes() {
+        for (query, url) in [
+            ("pypi:requests", "https://pypi.org/project/requests/"),
+            ("npm:express.", "https://www.npmjs.com/package/express"),
+            (
+                "npm:@types/node docs",
+                "https://www.npmjs.com/package/@types/node",
+            ),
+            ("npm:react@19", "https://www.npmjs.com/package/react"),
+            ("gem:rails", "https://rubygems.org/gems/rails"),
+            (
+                "NuGet:Newtonsoft.Json",
+                "https://www.nuget.org/packages/Newtonsoft.Json",
+            ),
+            ("pub:flutter_bloc", "https://pub.dev/packages/flutter_bloc"),
+            ("pypi:numpyとは", "https://pypi.org/project/numpy/"),
+        ] {
+            assert_eq!(urls(query), [url], "{query}");
+        }
+        for query in [
+            "npm: command not found",
+            "pub::struct",
+            "npm:foo/bar",
+            "npm:@types",
+            "pypi:@scope/name",
+            "pub:not-dart",
+            "xnpm:express",
+            "gem:",
+        ] {
+            assert!(urls(query).is_empty(), "{query}");
+        }
     }
 
     #[test]

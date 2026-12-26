@@ -25,6 +25,9 @@ pub struct Linkup {
     meta: EngineMeta,
     authorization: HeaderValue,
     depth: String,
+    max_results: Option<i64>,
+    include_domains: Vec<String>,
+    exclude_domains: Vec<String>,
 }
 
 impl Linkup {
@@ -39,6 +42,9 @@ impl Linkup {
             meta: EngineMeta::from_config(config, DEFAULTS),
             authorization,
             depth: depth.to_owned(),
+            max_results: super::count_option(config, "max_results", 20)?,
+            include_domains: super::domain_option(config, "include_domains", 100)?,
+            exclude_domains: super::domain_option(config, "exclude_domains", 100)?,
         }))
     }
 }
@@ -74,6 +80,15 @@ impl Engine for Linkup {
         if let Some(since) = crate::query::TimeRange::since(query.time_range) {
             body["fromDate"] = since.format("%Y-%m-%d").to_string().into();
         }
+        if let Some(max_results) = self.max_results {
+            body["maxResults"] = max_results.into();
+        }
+        if !self.include_domains.is_empty() {
+            body["includeDomains"] = self.include_domains.clone().into();
+        }
+        if !self.exclude_domains.is_empty() {
+            body["excludeDomains"] = self.exclude_domains.clone().into();
+        }
         let mut request = EngineRequest::post(endpoint)
             .header("Accept", "application/json")
             .header("Content-Type", "application/json")
@@ -89,12 +104,7 @@ impl Engine for Linkup {
         response: &EngineResponse,
         _query: &Query,
     ) -> Result<Vec<EngineItem>, EngineError> {
-        if response.status != 200 {
-            return Err(EngineError::Message(format!(
-                "Linkup returned HTTP {}",
-                response.status
-            )));
-        }
+        super::check_status(response, "Linkup")?;
         let json = response.json()?;
         let items = json["results"]
             .as_array()
@@ -172,6 +182,28 @@ mod tests {
             (before..=chrono::Utc::now().date_naive())
                 .contains(&(date + chrono::Duration::weeks(1)))
         );
+    }
+
+    #[test]
+    fn forwards_filters_and_checks_the_status() {
+        let mut config = config();
+        config.extra.insert("max_results".into(), 4.into());
+        config
+            .extra
+            .insert("include_domains".into(), vec!["docs.rs"].into());
+        config
+            .extra
+            .insert("exclude_domains".into(), vec!["example.com"].into());
+        let engine = Linkup::from_config(&config).unwrap();
+        let body = engine.build_request(&query(), 1).unwrap().json.unwrap();
+        assert_eq!(body["maxResults"], 4);
+        assert_eq!(body["includeDomains"], json!(["docs.rs"]));
+        assert_eq!(body["excludeDomains"], json!(["example.com"]));
+        let limited = EngineResponse::new(429, "https://api.linkup.so/v1/search", Vec::new());
+        assert!(matches!(
+            engine.parse(&limited, &query()),
+            Err(EngineError::TooManyRequests)
+        ));
     }
 
     #[test]

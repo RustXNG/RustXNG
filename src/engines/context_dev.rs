@@ -26,6 +26,8 @@ pub struct ContextDev {
     meta: EngineMeta,
     authorization: HeaderValue,
     limit: i64,
+    include_domains: Vec<String>,
+    exclude_domains: Vec<String>,
 }
 
 impl ContextDev {
@@ -54,9 +56,19 @@ impl ContextDev {
         Ok(Arc::new(Self {
             meta: EngineMeta::from_config(config, DEFAULTS),
             authorization,
-            limit,
+            limit: super::count_option(config, "max_results", 100)?.unwrap_or(limit),
+            include_domains: super::domain_option(config, "include_domains", 100)?,
+            exclude_domains: super::domain_option(config, "exclude_domains", 100)?,
         }))
     }
+}
+
+/// Keeps RFC 3339 values as sent, converts other date spellings, drops the rest.
+fn rfc3339_date(value: &str) -> Option<String> {
+    if chrono::DateTime::parse_from_rfc3339(value).is_ok() {
+        return Some(value.to_owned());
+    }
+    super::normalize_date(value)
 }
 
 impl Engine for ContextDev {
@@ -70,9 +82,16 @@ impl Engine for ContextDev {
                 "context_dev requires a non-empty query".into(),
             ));
         }
+        let mut body = serde_json::json!({"query":query, "index":{"id":"web","highlights":{}}, "limit":self.limit});
+        if !self.include_domains.is_empty() {
+            body["includeDomains"] = self.include_domains.clone().into();
+        }
+        if !self.exclude_domains.is_empty() {
+            body["excludeDomains"] = self.exclude_domains.clone().into();
+        }
         let mut request = EngineRequest::post(BASE_URL)
             .header("Accept", "application/json")
-            .json_body(serde_json::json!({"query":query, "index":{"id":"web","highlights":{}}, "limit":self.limit}));
+            .json_body(body);
         request
             .headers
             .insert(AUTHORIZATION, self.authorization.clone());
@@ -83,12 +102,7 @@ impl Engine for ContextDev {
         response: &EngineResponse,
         _query: &Query,
     ) -> Result<Vec<EngineItem>, EngineError> {
-        if response.status != 200 {
-            return Err(EngineError::Message(format!(
-                "Context.dev returned HTTP {}",
-                response.status
-            )));
-        }
+        super::check_status(response, "Context.dev")?;
         let json: serde_json::Value = serde_json::from_slice(&response.body)
             .map_err(|_| EngineError::Parse("invalid Context.dev JSON response".into()))?;
         let Some(items) = json.get("results").and_then(|value| value.as_array()) else {
@@ -123,6 +137,7 @@ impl Engine for ContextDev {
             let published = item
                 .get("published_at")
                 .and_then(serde_json::Value::as_str)
+                .and_then(rfc3339_date)
                 .unwrap_or_default();
             results.push(
                 ResultBuilder::new(url, title)
@@ -132,5 +147,67 @@ impl Engine for ContextDev {
             );
         }
         Ok(results)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::EngineRegistry;
+
+    fn config() -> EngineConfig {
+        let mut config = EngineConfig::new("context_dev", "context_dev", "ctxt", &["general"]);
+        config.api_key = Some("KEY".into());
+        config
+    }
+
+    fn query() -> Query {
+        Query::parse("rust", &EngineRegistry::default(), &[])
+    }
+
+    #[test]
+    fn forwards_filters() {
+        let mut config = config();
+        config.extra.insert("max_results".into(), 3.into());
+        config
+            .extra
+            .insert("include_domains".into(), vec!["docs.rs"].into());
+        config
+            .extra
+            .insert("exclude_domains".into(), vec!["example.com"].into());
+        let engine = ContextDev::from_config(&config).unwrap();
+        let body = engine.build_request(&query(), 1).unwrap().json.unwrap();
+        assert_eq!(body["limit"], 3);
+        assert_eq!(body["includeDomains"], serde_json::json!(["docs.rs"]));
+        assert_eq!(body["excludeDomains"], serde_json::json!(["example.com"]));
+    }
+
+    #[test]
+    fn normalizes_dates_and_reports_statuses() {
+        let engine = ContextDev::from_config(&config()).unwrap();
+        let body = br#"{"results":[
+          {"url":"https://a.test","title":"A","published_at":"2017-06-12T00:00:00.000Z"},
+          {"url":"https://b.test","title":"B","published_at":"recently"},
+          {"url":"https://c.test","title":"C","published_at":2017}
+        ]}"#;
+        let response = EngineResponse::new(200, BASE_URL, body.to_vec());
+        let dates: Vec<_> = engine
+            .parse(&response, &query())
+            .unwrap()
+            .into_iter()
+            .map(|item| match item {
+                EngineItem::Result(result) => result.published_date,
+                _ => panic!("expected results"),
+            })
+            .collect();
+        assert_eq!(
+            dates,
+            [Some("2017-06-12T00:00:00.000Z".to_string()), None, None]
+        );
+        let limited = EngineResponse::new(429, BASE_URL, Vec::new());
+        assert!(matches!(
+            engine.parse(&limited, &query()),
+            Err(EngineError::TooManyRequests)
+        ));
     }
 }

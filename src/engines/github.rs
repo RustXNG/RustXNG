@@ -2,6 +2,8 @@
 
 use std::sync::Arc;
 
+use reqwest::header::{AUTHORIZATION, HeaderValue};
+
 use crate::engine::util::*;
 use crate::engine::{
     Engine, EngineDefaults, EngineError, EngineItem, EngineMeta, EngineRequest, EngineResponse,
@@ -12,7 +14,7 @@ use crate::settings::EngineConfig;
 const DEFAULTS: EngineDefaults = EngineDefaults {
     categories: &["it", "repositories"],
     shortcut: "gh",
-    paging: false,
+    paging: true,
     time_range_support: true,
     safesearch: false,
     language_support: false,
@@ -21,16 +23,24 @@ const DEFAULTS: EngineDefaults = EngineDefaults {
 };
 
 const SEARCH_URL: &str = "https://api.github.com/search/repositories";
+const PAGE_SIZE: u32 = 30;
+/// Search serves only the first 1,000 matches.
+const MAX_PAGE: u32 = 1000 / PAGE_SIZE + 1;
 
 /// GitHub repository search.
 pub struct GitHub {
     meta: EngineMeta,
+    authorization: Option<HeaderValue>,
 }
 
 impl GitHub {
     pub fn from_config(config: &EngineConfig) -> Result<Arc<Self>, String> {
+        let authorization = super::optional_key(config, "GITHUB_TOKEN")
+            .map(|token| super::secret_header(&config.engine, &format!("Bearer {token}")))
+            .transpose()?;
         Ok(Arc::new(Self {
             meta: EngineMeta::from_config(config, DEFAULTS),
+            authorization,
         }))
     }
 }
@@ -123,7 +133,7 @@ impl Engine for GitHub {
         &self.meta
     }
 
-    fn build_request(&self, query: &Query, _pageno: u32) -> Result<EngineRequest, EngineError> {
+    fn build_request(&self, query: &Query, pageno: u32) -> Result<EngineRequest, EngineError> {
         // With a time range, recently pushed repositories are searched for
         // instead of the most starred ones.
         let text = query.query_text();
@@ -137,16 +147,15 @@ impl Engine for GitHub {
             ("q", text),
             ("sort", sort.to_string()),
             ("order", "desc".to_string()),
-            // No explicit page size upstream, so the API default (30) applies.
-            ("per_page", "30".to_string()),
+            // No explicit page size upstream, so the API default applies.
+            ("per_page", PAGE_SIZE.to_string()),
+            ("page", pageno.clamp(1, MAX_PAGE).to_string()),
         ];
         let mut request = EngineRequest::get(format!("{SEARCH_URL}?{}", query_string(&pairs)))
             .header("Accept", "application/vnd.github+json")
             .header("X-GitHub-Api-Version", "2022-11-28");
-        if let Some(key) = &self.meta.api_key {
-            if !key.is_empty() {
-                request = request.header("Authorization", &format!("Bearer {key}"));
-            }
+        if let Some(authorization) = &self.authorization {
+            request.headers.insert(AUTHORIZATION, authorization.clone());
         }
         Ok(request)
     }
@@ -177,6 +186,18 @@ impl Engine for GitHub {
             let language = json_str(item, "language");
             let license = json_str(item, "license.spdx_id");
             let description = json_str(item, "description");
+            let forks = json_str(item, "forks_count");
+            let topics = item
+                .get("topics")
+                .and_then(serde_json::Value::as_array)
+                .map(|topics| {
+                    topics
+                        .iter()
+                        .filter_map(serde_json::Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                })
+                .unwrap_or_default();
             let mut content = Vec::new();
             if !description.is_empty() {
                 content.push(description);
@@ -195,6 +216,8 @@ impl Engine for GitHub {
                     .content(content.join(" | "))
                     .published_date(json_str(item, "updated_at"))
                     .metadata("stars", stars)
+                    .metadata("forks", forks)
+                    .metadata("topics", topics)
                     .metadata("language", language)
                     .build(),
             );
@@ -220,6 +243,41 @@ mod tests {
             .unwrap()
             .1
             .into_owned()
+    }
+
+    #[test]
+    fn pages_and_sends_a_sensitive_token() {
+        let mut config = EngineConfig::new("github", "github", "gh", &["it"]);
+        config.api_key = Some("token".into());
+        let engine = GitHub::from_config(&config).unwrap();
+        assert!(engine.meta().paging);
+        let query = Query::parse("tokio", &EngineRegistry::default(), &[]);
+        let request = engine.build_request(&query, 2).unwrap();
+        assert!(
+            request.url.ends_with("&per_page=30&page=2"),
+            "{}",
+            request.url
+        );
+        assert_eq!(request.headers[AUTHORIZATION], "Bearer token");
+        assert!(request.headers[AUTHORIZATION].is_sensitive());
+        let request = engine.build_request(&query, u32::MAX).unwrap();
+        assert!(request.url.ends_with("&page=34"));
+    }
+
+    #[test]
+    fn keeps_forks_and_topics() {
+        let body = serde_json::json!({"items": [{"full_name": "a/b",
+            "html_url": "https://github.com/a/b", "forks_count": 3, "topics": ["cli", "rust"]}]});
+        let response = EngineResponse::new(200, SEARCH_URL, body.to_string().into_bytes());
+        let config = EngineConfig::new("github", "github", "gh", &["it"]);
+        let engine = GitHub::from_config(&config).unwrap();
+        let query = Query::parse("b", &EngineRegistry::default(), &[]);
+        let items = engine.parse(&response, &query).unwrap();
+        let [EngineItem::Result(result)] = items.as_slice() else {
+            panic!("expected one repository");
+        };
+        assert_eq!(result.metadata["forks"], "3");
+        assert_eq!(result.metadata["topics"], "cli, rust");
     }
 
     #[test]

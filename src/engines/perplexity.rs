@@ -26,6 +26,8 @@ pub struct Perplexity {
     authorization: HeaderValue,
     search_type: String,
     count: i64,
+    /// Allowed hosts, or `-host` entries that are blocked.
+    domain_filter: Vec<String>,
 }
 
 impl Perplexity {
@@ -39,11 +41,22 @@ impl Perplexity {
         if !(1..=20).contains(&count) {
             return Err("perplexity count must be between 1 and 20".into());
         }
+        let count = super::count_option(config, "max_results", 20)?.unwrap_or(count);
+        let include = super::domain_option(config, "include_domains", 200)?;
+        let exclude = super::domain_option(config, "exclude_domains", 200)?;
+        if !include.is_empty() && !exclude.is_empty() {
+            return Err("perplexity accepts include_domains or exclude_domains, not both".into());
+        }
+        let domain_filter = include
+            .into_iter()
+            .chain(exclude.into_iter().map(|host| format!("-{host}")))
+            .collect();
         Ok(Arc::new(Self {
             meta: EngineMeta::from_config(config, DEFAULTS),
             authorization,
             search_type: search_type.to_owned(),
             count,
+            domain_filter,
         }))
     }
 }
@@ -76,6 +89,9 @@ impl Engine for Perplexity {
         if let Some(range) = query.time_range {
             body["search_recency_filter"] = range.as_str().into();
         }
+        if !self.domain_filter.is_empty() {
+            body["search_domain_filter"] = self.domain_filter.clone().into();
+        }
         let mut request = EngineRequest::post(endpoint)
             .header("Accept", "application/json")
             .header("Content-Type", "application/json")
@@ -91,12 +107,7 @@ impl Engine for Perplexity {
         response: &EngineResponse,
         _query: &Query,
     ) -> Result<Vec<EngineItem>, EngineError> {
-        if response.status != 200 {
-            return Err(EngineError::Message(format!(
-                "Perplexity returned HTTP {}",
-                response.status
-            )));
-        }
+        super::check_status(response, "Perplexity")?;
         let json = response.json()?;
         let items = json["results"]
             .as_array()
@@ -172,6 +183,29 @@ mod tests {
             body,
             json!({"query": "rust", "max_results": 20, "search_type": "web", "search_recency_filter": "week"})
         );
+    }
+
+    #[test]
+    fn forwards_one_kind_of_domain_filter() {
+        let mut config = config();
+        config.extra.insert("max_results".into(), 4.into());
+        config
+            .extra
+            .insert("exclude_domains".into(), vec!["example.com"].into());
+        let engine = Perplexity::from_config(&config).unwrap();
+        let body = engine.build_request(&query(), 1).unwrap().json.unwrap();
+        assert_eq!(body["max_results"], 4);
+        assert_eq!(body["search_domain_filter"], json!(["-example.com"]));
+        config
+            .extra
+            .insert("include_domains".into(), vec!["docs.rs"].into());
+        assert!(Perplexity::from_config(&config).is_err());
+        let engine = Perplexity::from_config(&self::config()).unwrap();
+        let limited = EngineResponse::new(429, "https://api.perplexity.ai/search", Vec::new());
+        assert!(matches!(
+            engine.parse(&limited, &query()),
+            Err(EngineError::TooManyRequests)
+        ));
     }
 
     #[test]

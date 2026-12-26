@@ -44,6 +44,7 @@ impl Engine for Crossref {
     fn build_request(&self, query: &Query, pageno: u32) -> Result<EngineRequest, EngineError> {
         let mut pairs = vec![
             ("query", query.query_text()),
+            ("rows", PAGE_SIZE.to_string()),
             ("offset", ((pageno.max(1) - 1) * PAGE_SIZE).to_string()),
         ];
         if let Some(since) = crate::query::TimeRange::since(query.time_range) {
@@ -54,6 +55,13 @@ impl Engine for Crossref {
                 "filter",
                 format!("from-pub-date:{}", since.format("%Y-%m-%d")),
             ));
+        }
+        // A contact address puts requests in Crossref's "polite" pool.
+        if let Some(mailto) = self.meta.opt_str("mailto") {
+            let mailto = mailto.trim().trim_start_matches("mailto:");
+            if !mailto.is_empty() {
+                pairs.push(("mailto", mailto.to_string()));
+            }
         }
         Ok(
             EngineRequest::get(format!("{SEARCH_URL}?{}", query_string(&pairs)))
@@ -66,6 +74,7 @@ impl Engine for Crossref {
         response: &EngineResponse,
         _query: &Query,
     ) -> Result<Vec<EngineItem>, EngineError> {
+        super::check_status(response, "Crossref")?;
         let json = response.json()?;
         let Some(items) = json_path(&json, "message.items").and_then(serde_json::Value::as_array)
         else {
@@ -141,6 +150,7 @@ impl Engine for Crossref {
                     .author(authors)
                     .published_date(published_date(record))
                     .metadata("doi", json_str(record, "DOI"))
+                    .metadata("citations", json_str(record, "is-referenced-by-count"))
                     .metadata("journal", journal)
                     .metadata("pages", json_str(record, "page"))
                     .metadata("publisher", json_str(record, "publisher"))
@@ -190,6 +200,7 @@ mod tests {
             "DOI": "10.1000/rust",
             "URL": "https://doi.org/10.1000/rust",
             "page": "1-10",
+            "is-referenced-by-count": 42,
             "volume": "12",
             "publisher": "ACM",
             "published": {"date-parts": [[2023, 5, 17]]},
@@ -230,6 +241,7 @@ mod tests {
                 assert_eq!(result.author.as_deref(), Some("Jane Doe, John Roe"));
                 assert_eq!(result.published_date.as_deref(), Some("2023-05-17"));
                 assert_eq!(result.content, "An abstract.");
+                assert_eq!(result.metadata["citations"], "42");
                 assert_eq!(
                     result.metadata.get("journal").map(String::as_str),
                     Some("Journal of Systems")
@@ -249,5 +261,14 @@ mod tests {
         let request = engine().build_request(&query, 3).unwrap();
         assert!(request.url.starts_with(SEARCH_URL));
         assert!(request.url.contains("offset=40"));
+        assert!(request.url.contains("rows=20"));
+        assert!(!request.url.contains("mailto="));
+        let mut config = EngineConfig::new("crossref", "crossref", "cr", &["science"]);
+        config
+            .extra
+            .insert("mailto".into(), "mailto:ops@example.com".into());
+        let engine = Crossref::from_config(&config).unwrap();
+        let request = engine.build_request(&query, 1).unwrap();
+        assert!(request.url.contains("mailto=ops%40example.com"));
     }
 }

@@ -19,6 +19,8 @@ const DEFAULT_BASE_URL: &str = "https://api.deepseek.com";
 const DEFAULT_COUNT: u32 = 10;
 /// The Search API accepts 1 to 128 Unicode characters per query.
 const MAX_QUERY_CHARS: usize = 128;
+/// Leaves room for the query itself next to the domain operators.
+const MAX_FILTER_CHARS: usize = 64;
 
 const DEFAULTS: EngineDefaults = EngineDefaults {
     categories: &["general", "web"],
@@ -37,6 +39,8 @@ pub struct DeepSeek {
     api_key: String,
     count: u32,
     need_content: bool,
+    /// `site:` operators built from the domain options.
+    site_filter: String,
 }
 
 impl DeepSeek {
@@ -59,11 +63,27 @@ impl DeepSeek {
         if !(1..=50).contains(&count) {
             return Err("deepseek count must be between 1 and 50".to_string());
         }
+        let count = super::count_option(config, "max_results", 50)?.unwrap_or(count);
+        let included: Vec<_> = super::domain_option(config, "include_domains", 8)?
+            .iter()
+            .map(|host| format!("site:{host}"))
+            .collect();
+        let mut site_filter = String::new();
+        if !included.is_empty() {
+            site_filter = format!(" {}", included.join(" OR "));
+        }
+        for host in super::domain_option(config, "exclude_domains", 8)? {
+            site_filter.push_str(&format!(" -site:{host}"));
+        }
+        if site_filter.len() > MAX_FILTER_CHARS {
+            return Err("deepseek domain filters are too long for the query limit".into());
+        }
         Ok(Arc::new(Self {
             meta: EngineMeta::from_config(config, DEFAULTS),
             api_key,
             count: count as u32,
             need_content: config.opt_bool("need_content").unwrap_or(false),
+            site_filter,
         }))
     }
 
@@ -82,15 +102,15 @@ impl DeepSeek {
         }
     }
 
-    /// Add period and language operators without exceeding the API's query
-    /// limit. The operators are kept even when the base query is long.
-    fn search_query(query: &Query) -> String {
+    /// Add domain, period and language operators without exceeding the API's
+    /// query limit. The operators are kept even when the base query is long.
+    fn search_query(query: &Query, site_filter: &str) -> String {
         let base_query = query.query_text();
         let base_query = base_query.trim();
         if base_query.is_empty() {
             return String::new();
         }
-        let mut suffix = String::new();
+        let mut suffix = site_filter.to_string();
         if let Some(range) = query.time_range {
             let days = match range {
                 TimeRange::Day => 1,
@@ -117,7 +137,7 @@ impl Engine for DeepSeek {
     }
 
     fn build_request(&self, query: &Query, _pageno: u32) -> Result<EngineRequest, EngineError> {
-        let text = Self::search_query(query);
+        let text = Self::search_query(query, &self.site_filter);
         if text.is_empty() {
             return Err(EngineError::Message(
                 "deepseek needs a non-empty query".into(),
@@ -140,6 +160,7 @@ impl Engine for DeepSeek {
         response: &EngineResponse,
         _query: &Query,
     ) -> Result<Vec<EngineItem>, EngineError> {
+        super::check_status(response, "DeepSeek Search")?;
         let json = response.json()?;
         if let Some(error) = json.get("error") {
             let message = error
@@ -163,18 +184,22 @@ impl Engine for DeepSeek {
             let title = if title.is_empty() { url.clone() } else { title };
             // The summary is written for models; the content is the full page
             // and only present when need_content was requested.
+            let snippet = json_str(item, "snippet");
             let content = {
                 let summary = json_str(item, "summary");
-                let snippet = json_str(item, "snippet");
                 if !summary.trim().is_empty() {
                     summary
                 } else if !snippet.trim().is_empty() {
-                    snippet
+                    snippet.clone()
                 } else {
                     json_str(item, "content")
                 }
             };
             let mut builder = ResultBuilder::new(url, title).content(strip_tags(&content));
+            // Keep the query-focused excerpt when the summary replaced it.
+            if content != snippet {
+                builder = builder.metadata("snippet", strip_tags(&snippet));
+            }
             let date = json_str(item, "date");
             if !date.trim().is_empty() {
                 builder = builder.published_date(normalize_date(&date));
@@ -251,6 +276,7 @@ mod tests {
                 assert_eq!(result.url, "https://www.rust-lang.org/");
                 assert_eq!(result.title, "Rust lang");
                 assert_eq!(result.content, "A language for reliable software.");
+                assert_eq!(result.metadata.get("snippet").unwrap(), "short");
                 assert_eq!(
                     result.published_date.as_deref(),
                     Some("2026-01-02T03:04:05+00:00")
@@ -295,9 +321,43 @@ mod tests {
         let mut query = query(&long);
         query.locale = "ja".to_string();
         query.time_range = Some(TimeRange::Year);
-        let text = DeepSeek::search_query(&query);
+        let text = DeepSeek::search_query(&query, " site:docs.rs");
         assert!(text.chars().count() <= MAX_QUERY_CHARS);
         assert!(text.contains("lang:ja"));
         assert!(text.contains("after:"));
+        assert!(text.contains("site:docs.rs"));
+    }
+
+    #[test]
+    fn builds_domain_operators_and_checks_the_status() {
+        let mut config = config();
+        config.extra.insert("max_results".into(), 3.into());
+        config
+            .extra
+            .insert("include_domains".into(), vec!["a.test", "b.test"].into());
+        config
+            .extra
+            .insert("exclude_domains".into(), vec!["c.test"].into());
+        let engine = DeepSeek::from_config(&config).unwrap();
+        let body = engine
+            .build_request(&query("rust"), 1)
+            .unwrap()
+            .json
+            .unwrap();
+        assert_eq!(
+            body["query"],
+            "rust site:a.test OR site:b.test -site:c.test"
+        );
+        assert_eq!(body["count"], 3);
+        let unpaid = EngineResponse::new(402, DEFAULT_BASE_URL, b"{}".to_vec());
+        assert!(matches!(
+            engine.parse(&unpaid, &query("rust")),
+            Err(EngineError::AccessDenied)
+        ));
+        config.extra.insert(
+            "exclude_domains".into(),
+            vec![&*"x".repeat(80).leak(), "c.test"].into(),
+        );
+        assert!(DeepSeek::from_config(&config).is_err());
     }
 }

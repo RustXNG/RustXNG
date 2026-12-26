@@ -1,6 +1,7 @@
 //! Stack Exchange engine, ported from `searx/engines/stackexchange.py`.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use crate::engine::util::*;
 use crate::engine::{
@@ -21,16 +22,24 @@ const DEFAULTS: EngineDefaults = EngineDefaults {
 };
 
 const SEARCH_API: &str = "https://api.stackexchange.com/2.3/search/advanced";
+/// Longest wait honored from one `backoff` field.
+const MAX_BACKOFF_SECS: u64 = 3600;
 
 /// Stack Exchange (Stack Overflow by default).
 pub struct StackExchange {
     meta: EngineMeta,
+    /// Raises the daily quota; the API does not treat it as a secret.
+    key: Option<String>,
+    /// The API forbids calling a method again before its `backoff` ends.
+    resume_at: Mutex<Option<Instant>>,
 }
 
 impl StackExchange {
     pub fn from_config(config: &EngineConfig) -> Result<Arc<Self>, String> {
         Ok(Arc::new(Self {
             meta: EngineMeta::from_config(config, DEFAULTS),
+            key: super::optional_key(config, "STACKEXCHANGE_API_KEY"),
+            resume_at: Mutex::new(None),
         }))
     }
 
@@ -41,6 +50,13 @@ impl StackExchange {
             .map(str::to_string)
             .unwrap_or_else(|| "stackoverflow".to_string())
     }
+
+    fn backing_off(&self) -> bool {
+        self.resume_at
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some_and(|resume| Instant::now() < resume)
+    }
 }
 
 impl Engine for StackExchange {
@@ -48,7 +64,14 @@ impl Engine for StackExchange {
         &self.meta
     }
 
+    fn is_applicable(&self, _query: &Query) -> bool {
+        !self.backing_off()
+    }
+
     fn build_request(&self, query: &Query, pageno: u32) -> Result<EngineRequest, EngineError> {
+        if self.backing_off() {
+            return Err(EngineError::TooManyRequests);
+        }
         // With a time range the newest questions are asked for, otherwise
         // relevance wins (upstream supports fromdate/todate too).
         let mut pairs: Vec<(&str, String)> = vec![
@@ -74,6 +97,9 @@ impl Engine for StackExchange {
             let from = chrono::Utc::now().timestamp().saturating_sub(seconds);
             pairs.push(("fromdate", from.to_string()));
         }
+        if let Some(key) = &self.key {
+            pairs.push(("key", key.clone()));
+        }
         Ok(
             EngineRequest::get(format!("{SEARCH_API}?{}", query_string(&pairs)))
                 .header("Accept", "application/json"),
@@ -86,6 +112,13 @@ impl Engine for StackExchange {
         _query: &Query,
     ) -> Result<Vec<EngineItem>, EngineError> {
         let json = response.json()?;
+        if let Some(seconds) = json.get("backoff").and_then(serde_json::Value::as_u64) {
+            let wait = Duration::from_secs(seconds.min(MAX_BACKOFF_SECS));
+            *self
+                .resume_at
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Some(Instant::now() + wait);
+        }
         if let Some(message) = json.get("error_message").and_then(|value| value.as_str()) {
             return Err(EngineError::Message(format!(
                 "stack exchange api: {message}"
@@ -144,6 +177,25 @@ impl Engine for StackExchange {
 mod tests {
     use super::*;
     use crate::engine::EngineRegistry;
+
+    #[test]
+    fn honors_backoff_and_sends_the_optional_key() {
+        let mut config = EngineConfig::new("so", "stackexchange", "so", &["it"]);
+        config.api_key = Some("app-key".into());
+        let engine = StackExchange::from_config(&config).unwrap();
+        let query = Query::parse("question", &EngineRegistry::default(), &[]);
+        let request = engine.build_request(&query, 1).unwrap();
+        assert!(request.url.contains("&key=app-key"));
+        assert!(engine.is_applicable(&query));
+        let response =
+            EngineResponse::new(200, SEARCH_API, br#"{"items":[],"backoff":30}"#.to_vec());
+        engine.parse(&response, &query).unwrap();
+        assert!(!engine.is_applicable(&query));
+        assert!(matches!(
+            engine.build_request(&query, 1),
+            Err(EngineError::TooManyRequests)
+        ));
+    }
 
     #[test]
     fn preserves_api_links_and_item_license_across_network_sites() {

@@ -57,7 +57,7 @@ iQiyiは[利用規約](https://www.iqiyi.com/kszt/iQIYI_Partner_Services_Terms_o
 この3件について、有効化を前提とした個別許諾の確認は行いません。
 
 CIの`python tools/check_provider_policy.py`はStandard・Clean・Fullを検査します。Cleanは検索時に外部プロバイダーを呼ばないローカル索引専用構成です。Fullは`full_allowed`または`standard_allowed`の確認記録を持つ任意のBYOK/API検索元のみを追加でき、未確認・制限対象のHTML検索元は含みません。
-**有効41件（外部39件・ローカル検索元2件）すべてに、対象の取得先と用途を限定した確認記録があります。** 未確認・制限対象は既定無効です。
+**有効45件（外部43件・ローカル検索元2件）すべてに、対象の取得先と用途を限定した確認記録があります。** 未確認・制限対象は既定無効です。
 一般的なMediaWiki/JSONアダプターの確認を別サイトに流用できません。設定の取得先、最低間隔、
 アダプターのソースハッシュを照合し、変更時は一次資料と実装の再確認を必要とします。
 [確認待ち一覧](provider-review-pending.json)は無効な検索元の作業一覧で、例外許可ではありません。
@@ -144,11 +144,33 @@ Hacker News（Algolia）と Europe PMC も、自動利用についての規定�
 | `perplexity`（要 `PERPLEXITY_API_KEY` または `api_key`） | 従量課金の公式 Search API（`POST api.perplexity.ai/search`、既定 `fast` 約$1/1,000回、`web` 約$5/1,000回）。自動取得時の規約ページは403のため、運用者自身で利用条件と第三者コンテンツの権利を確認のこと |
 | `linkup`（要 `LINKUP_API_KEY` または `api_key`） | 従量課金の公式 Search API（`POST api.linkup.so/v1/search`、既定 `standard` 約$5/1,000回）。利用規約ページ未取得のため、運用者自身で利用条件と第三者コンテンツの権利を確認のこと |
 
+| `tavily`（要 `TAVILY_API_KEY` または `api_key`） | クレジット課金の公式 Search API（`basic` 1、`advanced` 2クレジット/回）。規約6.5条で入力と出力がモデルの学習・改善に使われ得る。APIは利用者自身の利用に限られ、再販・共有は不可 |
+| `serper`（要 `SERPER_API_KEY` または `api_key`） | クレジット課金のGoogle検索API。上限回避、複数アカウント、そのままのミラーは不可。規約はキャッシュとAI利用に触れていないため、第三者コンテンツの扱いは運用者負担 |
+| `firecrawl`（要 `FIRECRAWL_API_KEY` または `api_key`） | クレジット課金の公式 Search API（`POST api.firecrawl.dev/v2/search`）。v1は2026-12-17に停止済み。商用利用は明示的に認められた範囲に限られる |
+
 `tinysearch` は2026-08-17規約が社内利用限定・第三者配布禁止のため、`full` でも無効のままにしています。
 
 2026-11-04 に、既定で無効の一般検索 58 件を 1 件ずつ 5 問で試しました。上のHTML検索元のほかに結果を返したのは reloado（数分で 429）、ayo・Quark（たびたびタイムアウト）、bing Japan（Bing と同じ結果）です。どれも速度か重複の理由で入れていません。DuckDuckGo、Brave、Mojeek、Qwant、Yandex などは最初の問い合わせから CAPTCHA・アクセス拒否・429 を返すので、この構成でも無効のままです。**RustXNG はこうした拒否を回避しません**（UA の偽装・CAPTCHA の突破・プロキシの切り替えはしません）。
 
 比較は `docs/COMPARISON-2026-11-04.md` を参照してください。
+
+## 2026-12-26に追加した標準の検索元
+
+いずれもキー不要の公式APIです。確認した条件は [provider-policy.json](provider-policy.json) に記録しています。
+
+| 検索元 | 動作 | 主な条件 |
+| --- | --- | --- |
+| `osv` | CVE・GHSA・RUSTSEC・PYSEC・OSVなどのID、または `npm:lodash@4.17.20`・`pypi:jinja2 脆弱性` のようなパッケージの脆弱性の質問にだけ応答 | [OSV.dev API](https://google.github.io/osv.dev/api/)（現在は上限なし）。本文のライセンスは[データ提供元](https://google.github.io/osv.dev/data/)ごと |
+| `nuget` | NuGet v3 検索。500ms間隔 | [検索API](https://learn.microsoft.com/en-us/nuget/api/search-query-service-resource)。データでカタログ・ミラー・フィードを作ることは規約で禁止 |
+| `pub.dev` | 公式に対応している全パッケージ名の一覧を8時間キャッシュし、手元で照合。検索語は送信しない | [pub.dev API](https://pub.dev/help/api)。`/api/search` は非対応と記載されているため使わない |
+| `ndl search` | 日本語（漢字・かな）、書籍、scienceカテゴリの検索に応答。1,000ms間隔 | [NDLサーチAPI](https://ndlsearch.ndl.go.jp/help/api)。CC BYで提供される蔵書（`iss-ndl-opac`）と雑誌記事索引（`zassaku`）の記録だけを残す。出典の明示が必要で、継続利用者は非営利でも連絡先の届け出が求められる。応答に数秒かかることがある |
+
+`github` は `GITHUB_TOKEN`、`semantic_scholar` は `SEMANTIC_SCHOLAR_API_KEY`、`stackexchange` は `STACKEXCHANGE_API_KEY`
+を設定すると、任意で利用します（`api_key` でも指定できます）。`GITHUB_TOKEN` が環境にあると、検索はそのトークンの利用として扱われます。
+`crossref` は `mailto` を設定すると、連絡先を付けて送ります。
+
+`full` のBYOK検索元は、対応する範囲で `include_domains`・`exclude_domains`・`max_results` を設定できます。
+`perplexity` と `firecrawl` は許可と除外を同時に指定できず、`deepseek` は `site:` 演算子に変換します（`serper` は `max_results` のみ）。
 
 ## DeepSeek Search / Fetch API
 
@@ -158,8 +180,8 @@ Hacker News（Algolia）と Europe PMC も、自動利用についての規定�
 
 ## 全設定エントリの台帳
 
-[機械可読CSV](providers.csv)は同梱設定の全186エントリ（設定上有効41、無効145）を列挙します。[一次資料の確認記録](provider-policy.json)から、
-接続方式・規約URL・確認日・判断を載せます。**186件中53件は `unreviewed` のまま**で、すべて既定無効です。その他の無効な検索元には制限・登録条件などの確認記録があります。有効41件の条件付き確認と、無効な検索元の調査記録は区別します。
+[機械可読CSV](providers.csv)は同梱設定の全192エントリ（設定上有効45、無効147）を列挙します。[一次資料の確認記録](provider-policy.json)から、
+接続方式・規約URL・確認日・判断を載せます。**192件中53件は `unreviewed` のまま**で、すべて既定無効です。その他の無効な検索元には制限・登録条件などの確認記録があります。有効45件の条件付き確認と、無効な検索元の調査記録は区別します。
 
 自動取得を拒否する、検索に失敗し続ける、設定されたXPathを解釈できない、または未確認のまま放置されていた既定無効エントリと専用アダプター（57モジュール・75エントリ）を同梱設定から削除しました。
 

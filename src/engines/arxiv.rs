@@ -68,6 +68,7 @@ impl Engine for Arxiv {
         response: &EngineResponse,
         _query: &Query,
     ) -> Result<Vec<EngineItem>, EngineError> {
+        super::check_status(response, "arXiv")?;
         let mut results = Vec::new();
         for entry in parse_atom(&response.text())? {
             if entry.title.is_empty() || !is_http_url(&entry.id) {
@@ -82,7 +83,8 @@ impl Engine for Arxiv {
                     .metadata("journal", entry.journal)
                     .metadata("comments", entry.comment)
                     .metadata("tags", entry.tags.join(", "))
-                    .metadata("pdf_url", entry.pdf)
+                    .metadata("pdf_url", secure_url(&entry.pdf))
+                    .metadata("updated", entry.updated)
                     .build(),
             );
         }
@@ -90,12 +92,21 @@ impl Engine for Arxiv {
     }
 }
 
+/// The feed still spells its own links with `http`.
+fn secure_url(url: &str) -> String {
+    match url.strip_prefix("http://") {
+        Some(rest) => format!("https://{rest}"),
+        None => url.to_string(),
+    }
+}
+
 /// The arXiv query for a typed search.
 ///
 /// `all:<text>` treats only the first word as a field term, and the API ranks
 /// poorly on loose words. A title phrase, or every word in the title, finds
-/// the paper people usually name ("attention is all you need"). Queries that
-/// already use arXiv field syntax (`ti:`, `au:`, …) are sent as typed.
+/// the paper people usually name ("attention is all you need"); every word in
+/// the abstract covers topics no title spells out. Queries that already use
+/// arXiv field syntax (`ti:`, `au:`, …) are sent as typed.
 fn search_query(text: &str) -> String {
     let text = text.trim();
     if text.contains(':') {
@@ -111,12 +122,14 @@ fn search_query(text: &str) -> String {
         1 => format!("{SEARCH_PREFIX}:{}", words[0]),
         _ => {
             let phrase = words.join(" ");
-            let every = words
-                .iter()
-                .map(|word| format!("ti:{word}"))
-                .collect::<Vec<_>>()
-                .join(" AND ");
-            format!("ti:\"{phrase}\" OR ({every})")
+            let every = |field: &str| {
+                words
+                    .iter()
+                    .map(|word| format!("{field}:{word}"))
+                    .collect::<Vec<_>>()
+                    .join(" AND ")
+            };
+            format!("ti:\"{phrase}\" OR ({}) OR ({})", every("ti"), every("abs"))
         }
     }
 }
@@ -149,6 +162,7 @@ struct AtomEntry {
     id: String,
     summary: String,
     published: String,
+    updated: String,
     doi: String,
     journal: String,
     comment: String,
@@ -163,6 +177,7 @@ enum Field {
     Id,
     Summary,
     Published,
+    Updated,
     AuthorName,
     Doi,
     Journal,
@@ -197,6 +212,7 @@ fn parse_atom(body: &str) -> Result<Vec<AtomEntry>, EngineError> {
                     "id" if entry.is_some() => field = Some(Field::Id),
                     "summary" if entry.is_some() => field = Some(Field::Summary),
                     "published" if entry.is_some() => field = Some(Field::Published),
+                    "updated" if entry.is_some() => field = Some(Field::Updated),
                     "name" if entry.is_some() => field = Some(Field::AuthorName),
                     "doi" if entry.is_some() => field = Some(Field::Doi),
                     "journal_ref" if entry.is_some() => field = Some(Field::Journal),
@@ -246,6 +262,7 @@ fn parse_atom(body: &str) -> Result<Vec<AtomEntry>, EngineError> {
                         Field::Id => entry.id = value,
                         Field::Summary => entry.summary = value,
                         Field::Published => entry.published = value,
+                        Field::Updated => entry.updated = value,
                         Field::AuthorName => entry.authors.push(value),
                         Field::Doi => entry.doi = value,
                         Field::Journal => entry.journal = value,
@@ -296,7 +313,8 @@ mod tests {
     fn named_papers_are_searched_by_title() {
         assert_eq!(
             search_query("attention is all you need"),
-            "ti:\"attention is all you need\" OR (ti:attention AND ti:is AND ti:all AND ti:you AND ti:need)"
+            "ti:\"attention is all you need\" OR (ti:attention AND ti:is AND ti:all AND ti:you AND ti:need) \
+             OR (abs:attention AND abs:is AND abs:all AND abs:you AND abs:need)"
         );
         assert_eq!(search_query("transformers"), "all:transformers");
         assert_eq!(search_query("au:hinton"), "au:hinton");
@@ -326,6 +344,7 @@ mod tests {
   <entry>
     <id>http://arxiv.org/abs/2401.00001v1</id>
     <published>2024-01-01T00:00:00Z</published>
+    <updated>2024-02-02T00:00:00Z</updated>
     <title>Attention Is All You Need</title>
     <summary>We propose a new network architecture.</summary>
     <author><name>Ashish Vaswani</name></author>
@@ -367,8 +386,9 @@ mod tests {
                 );
                 assert_eq!(
                     result.metadata.get("pdf_url").map(String::as_str),
-                    Some("http://arxiv.org/pdf/2401.00001v1")
+                    Some("https://arxiv.org/pdf/2401.00001v1")
                 );
+                assert_eq!(result.metadata["updated"], "2024-02-02T00:00:00Z");
                 assert_eq!(
                     result.metadata.get("tags").map(String::as_str),
                     Some("cs.CL, cs.AI")

@@ -3,7 +3,8 @@
 //! Free search APIs find a project's home page but rarely the page the query
 //! asks for. The catalog lists URLs and titles that projects publish in Sphinx
 //! inventories, sitemaps and contents pages (`tools/build_doc_catalog.py`).
-//! Only queries that name a cataloged project are answered.
+//! Only queries that name a cataloged project, or an API identifier that a
+//! single project documents, are answered.
 
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hasher};
@@ -257,6 +258,43 @@ const CJK_TERMS: &[(&str, &[&str])] = &[
     ("훅", &["hook"]),
 ];
 
+/// Camel-case brand names that are not API identifiers.
+const BRAND_WORDS: &[&str] = &[
+    "chatgpt",
+    "devops",
+    "github",
+    "gitlab",
+    "graphql",
+    "javascript",
+    "linkedin",
+    "macos",
+    "mongodb",
+    "openai",
+    "postgresql",
+    "powershell",
+    "typescript",
+    "wordpress",
+    "youtube",
+];
+/// Project names too generic to claim the head of a dotted identifier.
+const GENERIC_HEADS: &[&str] = &["classic", "core", "learn", "registry", "router", "secure"];
+/// Dotted suffixes that make a word a file or host name, not an identifier.
+const FILE_SUFFIXES: &[&str] = &[
+    "ai", "app", "c", "cfg", "cn", "com", "conf", "cpp", "css", "dev", "edu", "exe", "go", "gov",
+    "h", "html", "ini", "io", "java", "jp", "jpg", "js", "json", "kr", "lock", "log", "md", "net",
+    "org", "pdf", "png", "py", "rb", "rs", "sh", "so", "svg", "toml", "ts", "txt", "uk", "xml",
+    "yaml", "yml", "zip",
+];
+/// Projects a query selects, and identifiers that selected them unprefixed.
+#[derive(Default)]
+struct Routed {
+    projects: HashSet<usize>,
+    identifiers: Vec<String>,
+}
+
+/// Group id of an identifier that more than one project documents.
+const AMBIGUOUS: u16 = u16::MAX;
+
 const BLOCK_ROWS: usize = 16;
 const JAPANESE: u8 = 1 << 7;
 const HTML: u8 = 1 << 6;
@@ -266,29 +304,193 @@ const TOKEN_MASK: u8 = HTML - 1;
 struct Row {
     url: String,
     title: String,
+    project: usize,
 }
 
 #[derive(Default)]
 struct Project {
     start: u32,
     end: u32,
-    prefix: String,
+    group: u16,
+    prefix: Box<str>,
     // Depth, path length and first matching row for each language.
     entries: [Option<(usize, usize, u32)>; 2],
 }
 
 #[derive(Default)]
 struct Catalog {
-    names: HashMap<String, Vec<usize>>,
+    names: HashMap<Box<str>, Vec<usize>>,
+    /// Comma-separated project names of each group.
+    groups: Vec<Box<str>>,
     projects: Vec<Project>,
     terms: Vec<u8>,
     term_starts: Vec<u32>,
-    term_offsets: Vec<u32>,
-    // Each sorted posting stores the title bit below the row number.
-    postings: Vec<u32>,
+    posting_starts: Vec<u32>,
+    // Per term: varint deltas of `(row << 1) | in_title`, ascending.
+    postings: Box<[u8]>,
     row_flags: Vec<u8>,
-    block_row_offsets: Vec<u32>,
-    blocks: Vec<Box<[u8]>>,
+    block_row_offsets: Vec<u16>,
+    block_starts: Vec<u32>,
+    // Zlib blocks of `BLOCK_ROWS` rows, back to back.
+    blocks: Box<[u8]>,
+    // Sorted identifier hashes and the one group documenting each.
+    symbol_hashes: Vec<u32>,
+    symbol_groups: Vec<u16>,
+}
+
+/// Decodes one term's postings.
+struct Postings<'a> {
+    bytes: &'a [u8],
+    last: u32,
+}
+
+impl Iterator for Postings<'_> {
+    type Item = u32;
+
+    fn next(&mut self) -> Option<u32> {
+        let mut delta = 0;
+        let mut shift = 0;
+        loop {
+            let (&byte, rest) = self.bytes.split_first()?;
+            self.bytes = rest;
+            delta |= u32::from(byte & 0x7f) << shift;
+            if byte < 0x80 {
+                break;
+            }
+            shift += 7;
+        }
+        self.last += delta;
+        Some(self.last)
+    }
+}
+
+fn varint_len(value: u32) -> u32 {
+    (32 - value.max(1).leading_zeros()).div_ceil(7)
+}
+
+/// Writes `value` at `out[at..]` and returns the offset after it.
+fn put_varint(out: &mut [u8], mut at: usize, mut value: u32) -> usize {
+    while value >= 0x80 {
+        out[at] = value as u8 | 0x80;
+        value >>= 7;
+        at += 1;
+    }
+    out[at] = value as u8;
+    at + 1
+}
+
+/// FNV-1a over the lowercased identifier; modules hash apart from symbols.
+fn symbol_hash(module: bool, name: &str) -> u32 {
+    let seed = if module { 0x2f0e_9a41 } else { 0x811c_9dc5 };
+    name.bytes().fold(seed, |hash, byte| {
+        (hash ^ u32::from(byte.to_ascii_lowercase())).wrapping_mul(0x0100_0193)
+    })
+}
+
+fn is_camel(word: &str) -> bool {
+    // A one-letter first hump is a brand ("iPhone", "eBay"), not an identifier.
+    word.as_bytes()
+        .windows(2)
+        .position(|pair| pair[0].is_ascii_lowercase() && pair[1].is_ascii_uppercase())
+        .is_some_and(|at| at >= 1)
+}
+
+fn is_snake(word: &str) -> bool {
+    word.trim_matches('_').contains('_')
+}
+
+/// Splits `a::b.c` and returns the segments if every one is an identifier.
+fn path_segments(word: &str) -> Option<Vec<&str>> {
+    let segments: Vec<&str> = word.split("::").flat_map(|part| part.split('.')).collect();
+    segments
+        .iter()
+        .all(|segment| {
+            segment
+                .bytes()
+                .next()
+                .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+                && segment
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        })
+        .then_some(segments)
+}
+
+/// Query words written like code, with any `()` removed.
+fn query_symbols(query: &str) -> impl Iterator<Item = &str> {
+    query
+        .split(|c: char| c.is_whitespace() || is_cjk(c))
+        .filter(|word| !word.contains(['/', '@', '\\']))
+        .flat_map(|word| word.split([',', '?', '!', '"', '\'', '`', '<', '>', '[', ']', ';', '=']))
+        .filter_map(|word| {
+            let word = word.trim_end_matches(['.', ':']);
+            let (word, called) = match word.split_once('(') {
+                Some((head, _)) => (head, true),
+                None => (word.trim_end_matches(')'), false),
+            };
+            let segments = path_segments(word)?;
+            let code = if segments.len() > 1 {
+                let suffix = segments.last()?.to_ascii_lowercase();
+                word.contains("::")
+                    || (segments[0].len() >= 2 && !FILE_SUFFIXES.contains(&suffix.as_str()))
+            } else {
+                is_snake(word)
+                    || called
+                    || (is_camel(word)
+                        && !BRAND_WORDS.contains(&word.to_ascii_lowercase().as_str()))
+            };
+            (code && word.len() >= 3).then_some(word)
+        })
+}
+
+/// Records the identifiers a row documents for unprefixed lookups.
+fn index_symbols(seen: &mut HashMap<u32, u16>, group: u16, title: &str, keywords: &str) {
+    let mut add = |module: bool, name: &str| {
+        seen.entry(symbol_hash(module, name))
+            .and_modify(|found| {
+                if *found != group {
+                    *found = AMBIGUOUS;
+                }
+            })
+            .or_insert(group);
+    };
+    // Sphinx module pages are titled "asyncio — Asynchronous I/O".
+    let mut words = title.split_whitespace();
+    if let (Some(first), Some("—" | "---" | "–")) = (words.next(), words.next())
+        && path_segments(first).is_some()
+    {
+        add(true, first);
+    }
+    let titled = title
+        .split_whitespace()
+        .map(|word| {
+            let word = word.split(['<', '(']).next().unwrap_or_default();
+            word.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        })
+        .filter(|word| {
+            word.contains("::") || word.contains('.') || is_snake(word) || is_camel(word)
+        });
+    let listed = keywords
+        .split_whitespace()
+        .filter(|word| word.contains('.') || is_snake(word));
+    for word in titled.chain(listed) {
+        let Some(segments) = path_segments(word) else {
+            continue;
+        };
+        // "pandas.DataFrame.groupby" also answers "DataFrame.groupby" and, for
+        // distinctive members, the member name alone.
+        let mut rest = word;
+        for segment in &segments[..segments.len() - 1] {
+            if rest.len() >= 5 {
+                add(false, rest);
+            }
+            rest = rest[segment.len()..].trim_start_matches([':', '.']);
+        }
+        let distinctive = segments.len() == 1 || is_snake(rest) || is_camel(rest);
+        if rest.len() >= 5 && distinctive {
+            add(false, rest);
+        }
+    }
 }
 
 fn path_depth(url: &str) -> usize {
@@ -490,7 +692,9 @@ fn load(compressed: &[u8]) -> Option<Catalog> {
 struct Term {
     start: u32,
     end: u32,
-    count: u32,
+    /// Encoded posting bytes; 0 marks a free slot.
+    size: u32,
+    last: u32,
 }
 
 impl Term {
@@ -513,17 +717,18 @@ impl Counts {
         hasher.write(word);
         let mask = self.slots.len() - 1;
         let mut i = hasher.finish() as usize & mask;
-        while self.slots[i].count != 0 && self.slots[i].word(&self.bytes) != word {
+        while self.slots[i].size != 0 && self.slots[i].word(&self.bytes) != word {
             i = (i + 1) & mask;
         }
         i
     }
 
-    fn add(&mut self, word: &[u8]) {
+    /// Records one posting; rows arrive in order, so its delta is final.
+    fn add(&mut self, word: &[u8], value: u32) {
         if self.len * 2 >= self.slots.len() {
             let size = (self.slots.len() * 2).max(64);
             let old = std::mem::replace(&mut self.slots, vec![Term::default(); size]);
-            for term in old.into_iter().filter(|t| t.count != 0) {
+            for term in old.into_iter().filter(|t| t.size != 0) {
                 let i = self.slot(term.word(&self.bytes));
                 self.slots[i] = term;
             }
@@ -531,34 +736,38 @@ impl Counts {
         let start = self.bytes.len() as u32;
         let i = self.slot(word);
         let slot = &mut self.slots[i];
-        if slot.count == 0 {
+        if slot.size == 0 {
             *slot = Term {
                 start,
                 end: start + word.len() as u32,
-                count: 1,
+                size: varint_len(value),
+                last: value,
             };
             self.bytes.extend_from_slice(word);
             self.len += 1;
         } else {
-            slot.count += 1;
+            slot.size += varint_len(value - slot.last);
+            slot.last = value;
         }
     }
 
-    fn finish(mut self, catalog: &mut Catalog) {
-        self.slots.retain(|t| t.count != 0);
+    /// Fills the dictionary and returns where each term's postings start.
+    fn finish(mut self, catalog: &mut Catalog) -> Vec<u32> {
+        self.slots.retain(|t| t.size != 0);
         self.slots.sort_unstable_by_key(|t| t.word(&self.bytes));
         catalog.terms = Vec::with_capacity(self.bytes.len());
         catalog.term_starts = Vec::with_capacity(self.len + 1);
-        catalog.term_offsets = Vec::with_capacity(self.len + 1);
+        let mut offsets = Vec::with_capacity(self.len + 1);
         let mut offset = 0;
         for term in self.slots {
             catalog.term_starts.push(catalog.terms.len() as u32);
             catalog.terms.extend_from_slice(term.word(&self.bytes));
-            catalog.term_offsets.push(offset);
-            offset += term.count;
+            offsets.push(offset);
+            offset += term.size;
         }
         catalog.term_starts.push(catalog.terms.len() as u32);
-        catalog.term_offsets.push(offset);
+        offsets.push(offset);
+        offsets
     }
 }
 
@@ -567,6 +776,7 @@ struct Record<'a> {
     japanese: bool,
     url: &'a str,
     title: &'a str,
+    keywords: &'a str,
     title_count: usize,
     title_end: u32,
     tokens: &'a Tokens,
@@ -597,7 +807,8 @@ fn read_rows(
         tokens_into(title, &mut tokens);
         let title_count = tokens.spans.len();
         let title_end = tokens.bytes.len() as u32;
-        tokens_into(fields.next().unwrap_or_default(), &mut tokens);
+        let keywords = fields.next().unwrap_or_default();
+        tokens_into(keywords, &mut tokens);
         // Keep the first occurrence so title matches take priority over keywords.
         let word = |&(start, end): &(u32, u32)| &tokens.bytes[start as usize..end as usize];
         tokens
@@ -611,6 +822,7 @@ fn read_rows(
                 japanese: language == "ja",
                 url,
                 title,
+                keywords,
                 title_count,
                 title_end,
                 tokens: &tokens,
@@ -653,36 +865,49 @@ fn index<R: BufRead>(reader: impl Fn() -> R) -> io::Result<Catalog> {
     let mut catalog = Catalog::default();
     let mut counts = Counts::default();
     let mut current = String::new();
+    let mut prefix = String::new();
     let mut entry_keys: Vec<[Option<EntryKey>; 2]> = Vec::new();
+    let mut groups: HashMap<Box<str>, u16> = HashMap::new();
+    // Sized once: regrowing load buffers leaves freed pages resident.
+    let mut symbols: HashMap<u32, u16> = HashMap::with_capacity(1 << 16);
     let rows = read_rows(reader(), |row, record| {
         if row == 0 || current != record.names {
             current.clear();
             current.push_str(record.names);
             let id = catalog.projects.len();
             for name in record.names.split(',') {
-                catalog.names.entry(name.to_owned()).or_default().push(id);
+                catalog.names.entry(name.into()).or_default().push(id);
             }
+            let group = *groups.entry(record.names.into()).or_insert_with(|| {
+                catalog.groups.push(record.names.into());
+                (catalog.groups.len() - 1) as u16
+            });
+            if let Some(previous) = catalog.projects.last_mut() {
+                previous.prefix = prefix.as_str().into();
+            }
+            prefix.clear();
+            prefix.push_str(record.url);
             catalog.projects.push(Project {
                 start: row,
-                prefix: record.url.to_owned(),
+                group,
                 ..Project::default()
             });
             entry_keys.push([None, None]);
         }
         let project = catalog.projects.last_mut().unwrap();
         project.end = row + 1;
-        if !record.url.starts_with(&project.prefix) {
-            let mut common = project
-                .prefix
+        if !record.url.starts_with(&prefix) {
+            let mut common = prefix
                 .bytes()
                 .zip(record.url.bytes())
                 .take_while(|(a, b)| a == b)
                 .count();
-            while !project.prefix.is_char_boundary(common) {
+            while !prefix.is_char_boundary(common) {
                 common -= 1;
             }
-            project.prefix.truncate(common);
+            prefix.truncate(common);
         }
+        index_symbols(&mut symbols, project.group, record.title, record.keywords);
         let lang = record.japanese as usize;
         let ranked = entry_key(record.url, row);
         let best = &mut entry_keys.last_mut().unwrap()[lang];
@@ -690,17 +915,30 @@ fn index<R: BufRead>(reader: impl Fn() -> R) -> io::Result<Catalog> {
             *best = Some(ranked);
             project.entries[lang] = Some((ranked.2, ranked.3, row));
         }
-        for (_, word) in record.tokens.iter() {
-            counts.add(word);
+        for (start, word) in record.tokens.iter() {
+            counts.add(word, (row << 1) | u32::from(start < record.title_end));
         }
         Ok(())
     })?;
-    counts.finish(&mut catalog);
-    catalog.postings = vec![0; *catalog.term_offsets.last().unwrap() as usize];
+    if let Some(last) = catalog.projects.last_mut() {
+        last.prefix = prefix.as_str().into();
+    }
+    let mut unique: Vec<(u32, u16)> = symbols
+        .into_iter()
+        .filter(|&(_, group)| group != AMBIGUOUS)
+        .collect();
+    unique.sort_unstable();
+    (catalog.symbol_hashes, catalog.symbol_groups) = unique.into_iter().unzip();
+    catalog.posting_starts = counts.finish(&mut catalog);
+    let size = catalog.posting_starts.last().copied().unwrap_or_default();
+    let mut postings = vec![0; size as usize].into_boxed_slice();
+    let terms = catalog.posting_starts.len() - 1;
+    let mut cursors = catalog.posting_starts.clone();
+    let mut previous = vec![0; terms];
     catalog.row_flags = Vec::with_capacity(rows);
     catalog.block_row_offsets = Vec::with_capacity(rows);
-    catalog.blocks = Vec::with_capacity(rows.div_ceil(BLOCK_ROWS));
-    let mut cursors = catalog.term_offsets.clone();
+    catalog.block_starts = Vec::with_capacity(rows.div_ceil(BLOCK_ROWS) + 1);
+    let mut blocks = Vec::with_capacity(rows * 20);
     let mut block = Vec::new();
     let mut project = 0;
     read_rows(reader(), |row, record| {
@@ -708,9 +946,11 @@ fn index<R: BufRead>(reader: impl Fn() -> R) -> io::Result<Catalog> {
             project += 1;
         }
         for (start, word) in record.tokens.iter() {
-            let cursor = &mut cursors[catalog.term_id(word).unwrap()];
-            catalog.postings[*cursor as usize] = (row << 1) | u32::from(start < record.title_end);
-            *cursor += 1;
+            let id = catalog.term_id(word).unwrap();
+            let value = (row << 1) | u32::from(start < record.title_end);
+            let end = put_varint(&mut postings, cursors[id] as usize, value - previous[id]);
+            cursors[id] = end as u32;
+            previous[id] = value;
         }
         let mut flags = record.title_count.min(TOKEN_MASK as usize) as u8;
         if record.japanese {
@@ -722,7 +962,8 @@ fn index<R: BufRead>(reader: impl Fn() -> R) -> io::Result<Catalog> {
             suffix = short;
         }
         catalog.row_flags.push(flags);
-        catalog.block_row_offsets.push(block.len() as u32);
+        let offset = u16::try_from(block.len()).map_err(|_| io::Error::other("oversized rows"))?;
+        catalog.block_row_offsets.push(offset);
         block.extend_from_slice(suffix.as_bytes());
         block.push(b'\t');
         block.extend_from_slice(record.title.as_bytes());
@@ -730,11 +971,15 @@ fn index<R: BufRead>(reader: impl Fn() -> R) -> io::Result<Catalog> {
             let mut encoder =
                 flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
             encoder.write_all(&block)?;
-            catalog.blocks.push(encoder.finish()?.into_boxed_slice());
+            catalog.block_starts.push(blocks.len() as u32);
+            blocks.extend_from_slice(&encoder.finish()?);
             block.clear();
         }
         Ok(())
     })?;
+    catalog.block_starts.push(blocks.len() as u32);
+    catalog.blocks = blocks.into_boxed_slice();
+    catalog.postings = postings;
     Ok(catalog)
 }
 
@@ -781,11 +1026,11 @@ impl Catalog {
         None
     }
 
-    fn postings(&self, term: &[u8]) -> &[u32] {
-        let Some(id) = self.term_id(term) else {
-            return &[];
-        };
-        &self.postings[self.term_offsets[id] as usize..self.term_offsets[id + 1] as usize]
+    fn postings(&self, term: &[u8]) -> Postings<'_> {
+        let bytes = self.term_id(term).map_or(&[][..], |id| {
+            &self.postings[self.posting_starts[id] as usize..self.posting_starts[id + 1] as usize]
+        });
+        Postings { bytes, last: 0 }
     }
 
     fn decode_block(
@@ -797,7 +1042,7 @@ impl Catalog {
     ) {
         inflate.reset(true);
         buf.clear();
-        let data = &self.blocks[id];
+        let data = &self.blocks[self.block_starts[id] as usize..self.block_starts[id + 1] as usize];
         // Stop as soon as the furthest needed row end is available.
         loop {
             buf.reserve(4096);
@@ -820,18 +1065,18 @@ impl Catalog {
         if (row + 1) % BLOCK_ROWS == 0 || row + 1 == self.row_flags.len() {
             usize::MAX
         } else {
-            self.block_row_offsets[row + 1] as usize
+            usize::from(self.block_row_offsets[row + 1])
         }
     }
 
     fn row(&self, row: usize, block: &[u8]) -> Row {
-        let start = self.block_row_offsets[row] as usize;
+        let start = usize::from(self.block_row_offsets[row]);
         let end = self.row_end(row).min(block.len());
         // Decode only this row slice so partial inflate never splits a later row's UTF-8.
         let text = std::str::from_utf8(&block[start..end]).expect("internally compressed block");
         let (suffix, title) = text.split_once('\t').unwrap();
         let project = self.projects.partition_point(|p| p.end <= row as u32);
-        let mut url = self.projects[project].prefix.clone();
+        let mut url = self.projects[project].prefix.to_string();
         url.push_str(suffix);
         if self.row_flags[row] & HTML != 0 {
             url.push_str(".html");
@@ -839,7 +1084,102 @@ impl Catalog {
         Row {
             url,
             title: title.to_owned(),
+            project,
         }
+    }
+
+    /// Returns the project and section path, e.g. "python documentation: tutorial".
+    fn snippet(&self, row: &Row) -> String {
+        let names = &self.groups[usize::from(self.projects[row.project].group)];
+        let lower = row.url.to_ascii_lowercase();
+        // A group lists aliases; the one the address spells reads best.
+        let label = names
+            .split(',')
+            .filter(|name| lower.contains(*name))
+            .max_by_key(|name| name.len())
+            .or_else(|| names.split(',').next())
+            .unwrap_or_default();
+        let address = row.url.split(['?', '#']).next().unwrap_or_default();
+        let address = address.split_once("://").map_or("", |(_, rest)| rest);
+        let mut parts: Vec<&str> = address
+            .split('/')
+            .skip(1)
+            .map(|part| part.trim_end_matches(".html").trim_end_matches(".htm"))
+            .filter(|part| {
+                // Versions and locale folders say nothing about the page.
+                !matches!(
+                    part.to_ascii_lowercase().as_str(),
+                    "" | "current" | "docs" | "en" | "en-us" | "index" | "ja" | "latest" | "stable"
+                ) && !part.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+            })
+            .collect();
+        parts.drain(..parts.len().saturating_sub(4));
+        if parts.is_empty() {
+            format!("{label} documentation: {}", row.title)
+        } else {
+            format!("{label} documentation: {}", parts.join(" › "))
+        }
+    }
+
+    fn symbol_group(&self, module: bool, name: &str) -> Option<u16> {
+        self.symbol_hashes
+            .binary_search(&symbol_hash(module, name))
+            .ok()
+            .map(|i| self.symbol_groups[i])
+    }
+
+    /// Adds projects for bare identifiers; returns heads that named a project.
+    fn symbol_projects(&self, query: &str, routed: &mut Routed) -> Vec<String> {
+        let mut used_heads = Vec::new();
+        for word in query_symbols(query) {
+            let Some(segments) = path_segments(word) else {
+                continue;
+            };
+            // Prefixes of "os.path.join": "os", then "os.path".
+            let mut heads = Vec::new();
+            let mut end = 0;
+            for segment in &segments[..segments.len() - 1] {
+                end += word[end..].find(*segment).unwrap_or(0) + segment.len();
+                heads.push(word[..end].to_ascii_lowercase());
+            }
+            if let Some(head) = heads.first()
+                && head.len() >= 3
+                && !GENERIC_HEADS.contains(&head.as_str())
+                && let Some(named) = self.names.get(head.as_str())
+            {
+                routed.projects.extend(named);
+                let tail = word[head.len()..].trim_start_matches([':', '.']);
+                routed.identifiers.push(tail.to_owned());
+                used_heads.push(head.clone());
+                continue;
+            }
+            // "std::fs::read_to_string" also tries its `::` suffixes.
+            let mut group = self.symbol_group(false, word);
+            let mut matched = word;
+            let mut rest = word;
+            while group.is_none()
+                && let Some((_, tail)) = rest.split_once("::")
+            {
+                rest = tail;
+                if rest.contains("::") || is_snake(rest) || is_camel(rest) {
+                    group = self.symbol_group(false, rest);
+                    matched = rest;
+                }
+            }
+            let group = group.or_else(|| {
+                heads
+                    .iter()
+                    .rev()
+                    .find_map(|head| self.symbol_group(true, head))
+            });
+            if let Some(group) = group {
+                routed.projects.extend(
+                    (0..self.projects.len()).filter(|&id| self.projects[id].group == group),
+                );
+                routed.identifiers.push(matched.to_owned());
+            }
+        }
+        used_heads
     }
 
     fn project_name(&self, word: &str) -> Option<&Vec<usize>> {
@@ -852,7 +1192,7 @@ impl Catalog {
         })
     }
 
-    fn projects(&self, query: &str, cjk: bool, mut topic: impl FnMut(&str)) -> HashSet<usize> {
+    fn route(&self, query: &str, cjk: bool, mut topic: impl FnMut(&str)) -> Routed {
         let rest = query.to_lowercase();
         let mut words = Vec::new();
         for word in rest
@@ -896,23 +1236,70 @@ impl Catalog {
                 }
             }
         }
+        let mut routed = Routed {
+            projects,
+            ..Routed::default()
+        };
+        let heads = if routed.projects.is_empty() {
+            self.symbol_projects(query, &mut routed)
+        } else {
+            Vec::new()
+        };
         for (word, taken) in words.into_iter().zip(used) {
             if !taken {
-                topic(word);
+                // "tokio::select" spends "tokio" on naming the project.
+                let topic_part = heads.iter().find_map(|head: &String| {
+                    word.strip_prefix(head.as_str())
+                        .filter(|tail| tail.starts_with([':', '.']))
+                });
+                topic(topic_part.unwrap_or(word));
             }
         }
-        projects
+        routed
+    }
+
+    /// Rows holding every word of one of the identifiers, in row order.
+    fn anchored_rows(&self, identifiers: &[String], ranges: &[(u32, u32)]) -> Vec<u32> {
+        let mut anchored = Vec::new();
+        for identifier in identifiers {
+            let mut words = tokens(identifier).into_iter();
+            let Some(first) = words.next() else {
+                continue;
+            };
+            let mut rows: Vec<u32> = self
+                .hits(first.as_bytes(), ranges)
+                .map(|(row, _)| row)
+                .collect();
+            for word in words.filter(|word| !GENERIC.contains(&word.as_str())) {
+                let held: Vec<u32> = self
+                    .hits(word.as_bytes(), ranges)
+                    .map(|(row, _)| row)
+                    .collect();
+                rows.retain(|row| held.binary_search(row).is_ok());
+            }
+            anchored.extend(rows);
+        }
+        anchored.sort_unstable();
+        anchored
     }
 
     /// Rows holding `term` inside the ranges, and whether the title holds it.
-    fn hits(&self, term: &[u8], ranges: &[(u32, u32)]) -> impl Iterator<Item = (u32, bool)> {
-        let rows = self.postings(term);
-        ranges.iter().flat_map(move |(start, end)| {
-            let from = rows.partition_point(|&value| value >> 1 < *start);
-            let to = rows.partition_point(|&value| value >> 1 < *end);
-            rows[from..to]
-                .iter()
-                .map(|&value| (value >> 1, value & 1 != 0))
+    fn hits<'a>(
+        &'a self,
+        term: &[u8],
+        ranges: &'a [(u32, u32)],
+    ) -> impl Iterator<Item = (u32, bool)> + 'a {
+        // Postings and ranges are both row-ordered, so one cursor suffices.
+        let mut next = 0;
+        self.postings(term).filter_map(move |value| {
+            let row = value >> 1;
+            while ranges.get(next).is_some_and(|&(_, end)| row >= end) {
+                next += 1;
+            }
+            ranges
+                .get(next)
+                .is_some_and(|&(start, _)| row >= start)
+                .then_some((row, value & 1 != 0))
         })
     }
 
@@ -949,7 +1336,7 @@ impl Catalog {
                 if hits.is_empty() {
                     break;
                 }
-                let rows = self.postings(bigram);
+                let rows: Vec<u32> = self.postings(bigram).collect();
                 hits.retain_mut(|(row, title)| {
                     let Ok(i) = rows.binary_search_by_key(row, |&value| value >> 1) else {
                         return false;
@@ -1099,7 +1486,10 @@ impl Catalog {
         let cjk = query.chars().any(is_cjk);
         let japanese = is_japanese_script(query);
         let mut scratch = Tokens::default();
-        let projects = self.projects(query, cjk, |word| {
+        let Routed {
+            projects,
+            identifiers,
+        } = self.route(query, cjk, |word| {
             if cjk {
                 query_tokens_into(word, &mut scratch);
             } else {
@@ -1201,17 +1591,19 @@ impl Catalog {
         }
         let mut heading = Tokens::default();
         tokens_into(query, &mut heading);
-        let heading_terms: Vec<&[u32]> = heading
+        let heading_terms: Vec<Vec<u32>> = heading
             .iter()
             .filter(|(_, word)| {
                 let word = std::str::from_utf8(word).expect("tokenized text");
                 !GENERIC.contains(&word)
             })
-            .map(|(_, word)| self.postings(word))
+            .map(|(_, word)| self.postings(word).collect())
             .collect();
         // Stable sort keeps each row's contributions in term order, so the
         // running sum matches the previous per-row accumulation exactly.
         contributions.sort_by_key(|&(row, _)| row);
+        // Extra words around a bare identifier must not hide its own page.
+        let anchored = self.anchored_rows(&identifiers, &ranges);
         let mut candidates: Vec<(f64, u32)> = Vec::new();
         let mut i = 0;
         while i < contributions.len() {
@@ -1224,7 +1616,9 @@ impl Catalog {
             }
             let coverage = score / total;
             let flags = self.row_flags[row as usize];
-            if coverage < MIN_COVERAGE || (!japanese && flags & JAPANESE != 0) {
+            if (coverage < MIN_COVERAGE && anchored.binary_search(&row).is_err())
+                || (!japanese && flags & JAPANESE != 0)
+            {
                 continue;
             }
             let precision = terms.len() as f64 / (flags & TOKEN_MASK).max(1) as f64;
@@ -1350,7 +1744,8 @@ impl Engine for DocCatalog {
         catalog().is_some_and(|catalog| {
             let text = query.query_text();
             !catalog
-                .projects(&text, text.chars().any(is_cjk), |_| {})
+                .route(&text, text.chars().any(is_cjk), |_| {})
+                .projects
                 .is_empty()
         })
     }
@@ -1365,7 +1760,12 @@ impl Engine for DocCatalog {
         Ok(catalog
             .search(&query.query_text())
             .into_iter()
-            .map(|row| ResultBuilder::new(row.url, row.title).build())
+            .map(|row| {
+                let snippet = catalog.snippet(&row);
+                ResultBuilder::new(row.url, row.title)
+                    .content(snippet)
+                    .build()
+            })
             .collect())
     }
 }
@@ -1833,6 +2233,140 @@ acme\ten\thttps://acme.test/valid.html\tValid Page
         let catalog = index(|| DATA.as_bytes()).unwrap();
         assert_eq!(catalog.row_flags.len(), 1);
         assert!(!is_valid_catalog_url("https:///x"));
+    }
+
+    #[test]
+    fn distinctive_identifiers_route_without_a_project_name() {
+        const DATA: &str = "\
+react\ten\thttps://react.test/reference/react/useEffect\tuseEffect\t
+react\ten\thttps://react.test/reference/react/memo\tmemo\t
+python\ten\thttps://py.test/3/library/asyncio.html\tasyncio — Asynchronous I/O\trepl
+python\ten\thttps://py.test/3/library/asyncio-task.html\tCoroutines and tasks\tasyncio gather get_running_loop
+python\ten\thttps://py.test/3/library/os.path.html\tos.path — Common pathname manipulations\tjoin
+rust\ten\thttps://rs.test/std/fs/fn.read_to_string.html\tfs::read_to_string - fn read to string\t
+rust\ten\thttps://rs.test/std/struct.HashMap.html\tHashMap<K, V> - struct HashMap\t
+pandas\ten\thttps://pd.test/api/pandas.DataFrame.groupby.html\tpandas.DataFrame.groupby\t
+tokio\ten\thttps://tk.test/tokio/macro.select.html\tselect - macro\t
+";
+        let catalog = index(|| DATA.as_bytes()).unwrap();
+        for (query, url) in [
+            (
+                "useEffect cleanup",
+                "https://react.test/reference/react/useEffect",
+            ),
+            (
+                "useEffectの使い方",
+                "https://react.test/reference/react/useEffect",
+            ),
+            (
+                "asyncio.gather",
+                "https://py.test/3/library/asyncio-task.html",
+            ),
+            (
+                "get_running_loop()",
+                "https://py.test/3/library/asyncio-task.html",
+            ),
+            ("os.path.join", "https://py.test/3/library/os.path.html"),
+            (
+                "std::fs::read_to_string",
+                "https://rs.test/std/fs/fn.read_to_string.html",
+            ),
+            ("HashMap entry", "https://rs.test/std/struct.HashMap.html"),
+            (
+                "DataFrame.groupby",
+                "https://pd.test/api/pandas.DataFrame.groupby.html",
+            ),
+            ("tokio::select", "https://tk.test/tokio/macro.select.html"),
+            (
+                "useEffect stale memo closure",
+                "https://react.test/reference/react/useEffect",
+            ),
+        ] {
+            let rows = catalog.search(query);
+            assert_eq!(rows.first().map(|r| r.url.as_str()), Some(url), "{query}");
+        }
+    }
+
+    #[test]
+    fn plain_words_files_and_shared_names_do_not_route() {
+        const DATA: &str = "\
+react\ten\thttps://react.test/createElement\tcreateElement\t
+python\ten\thttps://py.test/dom\tcreateElement and iPhone notes\tgather
+acme\ten\thttps://acme.test/macOS\tmacOS setup\t
+";
+        let catalog = index(|| DATA.as_bytes()).unwrap();
+        for query in [
+            "createElement",
+            "gather",
+            "iPhone battery",
+            "macOS setup",
+            "setup.py install",
+            "acme.example.com",
+            "see https://react.test/createElement",
+            "version 1.2.3",
+        ] {
+            assert!(catalog.search(query).is_empty(), "{query}");
+        }
+    }
+
+    #[test]
+    fn snippets_name_the_project_and_section() {
+        const DATA: &str = "\
+gnu,gnu make,make\ten\thttps://gnu.test/software/make/manual/html_node/Rules.html\tRules\t
+python\ten\thttps://docs.python.org/3/\tPython documentation\t
+";
+        let catalog = index(|| DATA.as_bytes()).unwrap();
+        let rows = catalog.search("make rules");
+        // Only the last four path segments are kept.
+        assert_eq!(
+            catalog.snippet(&rows[0]),
+            "make documentation: make › manual › html_node › Rules"
+        );
+        let rows = catalog.search("python documentation");
+        assert_eq!(
+            catalog.snippet(&rows[0]),
+            "python documentation: Python documentation"
+        );
+    }
+
+    #[test]
+    fn postings_round_trip_through_varints() {
+        let values = [0, 1, 127, 128, 300, 16_383, 16_384, 2_000_000, u32::MAX];
+        let mut bytes = [0; 64];
+        let (mut at, mut previous) = (0, 0);
+        for &value in &values {
+            let end = put_varint(&mut bytes, at, value - previous);
+            assert_eq!((end - at) as u32, varint_len(value - previous));
+            (at, previous) = (end, value);
+        }
+        let bytes = &bytes[..at];
+        assert!(Postings { bytes, last: 0 }.eq(values));
+    }
+
+    #[test]
+    fn built_in_catalog_stays_compact() {
+        let catalog = catalog().expect("catalog");
+        let heap = catalog.terms.capacity()
+            + 4 * (catalog.term_starts.capacity() + catalog.posting_starts.capacity())
+            + catalog.postings.len()
+            + catalog.row_flags.capacity()
+            + 2 * catalog.block_row_offsets.capacity()
+            + 4 * catalog.block_starts.capacity()
+            + catalog.blocks.len()
+            + 4 * catalog.symbol_hashes.capacity()
+            + 2 * catalog.symbol_groups.capacity();
+        assert!(heap < 6_000_000, "catalog uses {heap} bytes");
+        for (query, host) in [
+            ("useEffect", "https://react.dev/"),
+            ("asyncio.gather", "https://docs.python.org/3/"),
+            ("std::fs::read_to_string", "https://doc.rust-lang.org/std/"),
+        ] {
+            let rows = catalog.search(query);
+            assert!(
+                rows.first().is_some_and(|row| row.url.starts_with(host)),
+                "{query}: {rows:?}"
+            );
+        }
     }
 
     #[test]

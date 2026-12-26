@@ -1,9 +1,12 @@
 //! Jina engine, ported from searx/engines/jina.py.
 //!
-//! Requires an API key; the mode is selected with the jina_engine setting.
+//! Requires an API key (`api_key` or `JINA_API_KEY`); the mode is selected
+//! with the jina_engine setting.
 // engine-id: jina
 
 use std::sync::Arc;
+
+use reqwest::header::{AUTHORIZATION, HeaderValue};
 
 use crate::engine::util::*;
 use crate::engine::{
@@ -28,15 +31,16 @@ const BASE_URL: &str = "https://s.jina.ai";
 /// Jina search, a JSON API in front of Jina's own index.
 pub struct Jina {
     meta: EngineMeta,
+    authorization: HeaderValue,
 }
 
 impl Jina {
     pub fn from_config(config: &EngineConfig) -> Result<Arc<Self>, String> {
-        let meta = EngineMeta::from_config(config, DEFAULTS);
-        if meta.api_key.as_deref().unwrap_or_default().is_empty() {
-            return Err("jina requires an api key".to_string());
-        }
-        Ok(Arc::new(Self { meta }))
+        let authorization = super::search_bearer(config, "JINA_API_KEY")?;
+        Ok(Arc::new(Self {
+            meta: EngineMeta::from_config(config, DEFAULTS),
+            authorization,
+        }))
     }
 
     fn base_url(&self) -> String {
@@ -58,21 +62,19 @@ impl Engine for Jina {
     }
 
     fn build_request(&self, query: &Query, pageno: u32) -> Result<EngineRequest, EngineError> {
-        let api_key = self.meta.api_key.as_deref().unwrap_or_default();
-        if api_key.is_empty() {
-            return Err(EngineError::Message("jina requires an api key".to_string()));
-        }
         let pairs = vec![
             ("q", query.query_text()),
             ("page", pageno.max(1).to_string()),
             ("engine", self.mode()),
             ("respondWith", "no-content".to_string()),
         ];
-        Ok(
+        let mut request =
             EngineRequest::get(format!("{}/?{}", self.base_url(), query_string(&pairs)))
-                .header("Accept", "application/json")
-                .header("Authorization", &format!("Bearer {api_key}")),
-        )
+                .header("Accept", "application/json");
+        request
+            .headers
+            .insert(AUTHORIZATION, self.authorization.clone());
+        Ok(request)
     }
 
     fn parse(
@@ -80,6 +82,7 @@ impl Engine for Jina {
         response: &EngineResponse,
         _query: &Query,
     ) -> Result<Vec<EngineItem>, EngineError> {
+        super::check_status(response, "Jina")?;
         let json = response.json()?;
         let Some(entries) = json_path(&json, "data").and_then(|value| value.as_array()) else {
             return Ok(Vec::new());
@@ -203,7 +206,19 @@ mod tests {
     #[test]
     fn an_api_key_is_required() {
         let config = EngineConfig::new("jina", "jina", "ji", &["general"]);
-        assert!(Jina::from_config(&config).is_err());
+        // An exported JINA_API_KEY legitimately satisfies the gate.
+        if std::env::var("JINA_API_KEY").is_err() {
+            assert!(Jina::from_config(&config).is_err());
+        }
+    }
+
+    #[test]
+    fn statuses_are_checked_before_parsing() {
+        let limited = EngineResponse::new(429, BASE_URL, b"slow".to_vec());
+        assert!(matches!(
+            engine().parse(&limited, &query("rust")),
+            Err(EngineError::TooManyRequests)
+        ));
     }
 
     #[test]

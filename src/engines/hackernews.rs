@@ -21,6 +21,7 @@ const DEFAULTS: EngineDefaults = EngineDefaults {
 };
 
 const BASE_URL: &str = "https://hn.algolia.com/api/v1";
+const SNIPPET_CHARS: usize = 300;
 
 /// Hacker News, through the Algolia API.
 pub struct HackerNews {
@@ -90,6 +91,7 @@ impl Engine for HackerNews {
         response: &EngineResponse,
         _query: &Query,
     ) -> Result<Vec<EngineItem>, EngineError> {
+        super::check_status(response, "Hacker News")?;
         let json = response.json()?;
         let items = match json_path(&json, "hits").and_then(|value| value.as_array()) {
             Some(items) => items,
@@ -126,9 +128,16 @@ impl Engine for HackerNews {
                 .published_date(json_str(item, "created_at"))
                 .metadata("points", points.clone())
                 .metadata("comments", comments.clone());
+            let mut text = json_str(item, "story_text");
+            if text.is_empty() {
+                text = json_str(item, "comment_text");
+            }
+            let text = strip_tags(&text);
             if link_to_item && !article_url.is_empty() {
                 // The article URL is the content, exactly like upstream.
                 builder = builder.content(article_url);
+            } else if !text.is_empty() {
+                builder = builder.content(text.chars().take(SNIPPET_CHARS).collect::<String>());
             } else {
                 let mut content = Vec::new();
                 if !points.is_empty() {
@@ -144,5 +153,47 @@ impl Engine for HackerNews {
             results.push(builder.build());
         }
         Ok(results)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::EngineRegistry;
+
+    #[test]
+    fn falls_back_to_the_post_text_and_keeps_counts() {
+        let engine =
+            HackerNews::from_config(&EngineConfig::new("hn", "hackernews", "hn", &["it"])).unwrap();
+        let body = br#"{"hits":[
+          {"objectID":"1","title":"Ask HN","story_text":"<p>Which <i>editor</i>?</p>","points":5,"num_comments":2},
+          {"objectID":"2","story_title":"Story","comment_text":"A reply"},
+          {"objectID":"3","title":"Linked","url":"https://example.org","story_text":"x"},
+          {"objectID":"4","title":"Bare","points":1}
+        ]}"#;
+        let response = EngineResponse::new(200, BASE_URL, body.to_vec());
+        let query = Query::parse("editor", &EngineRegistry::default(), &[]);
+        let items = engine.parse(&response, &query).unwrap();
+        let content: Vec<_> = items
+            .iter()
+            .map(|item| match item {
+                EngineItem::Result(result) => result.content.as_str(),
+                _ => panic!("expected results"),
+            })
+            .collect();
+        assert_eq!(
+            content,
+            [
+                "Which editor?",
+                "A reply",
+                "https://example.org",
+                "1 points"
+            ]
+        );
+        let EngineItem::Result(first) = &items[0] else {
+            panic!("expected a result");
+        };
+        assert_eq!(first.metadata["points"], "5");
+        assert_eq!(first.metadata["comments"], "2");
     }
 }

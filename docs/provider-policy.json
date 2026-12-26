@@ -39,7 +39,7 @@
       "documentation_url": "https://docs.perplexity.ai/api-reference/search-post",
       "status": "reviewed_allowed_with_operator_key",
       "decision": "allowed_in_full_with_operator_key_and_reviewed_conditions",
-      "source_sha256": "6c78e32e5acf21b1548365dfdd238c9141046d1d4cbfcb1931a11352d1f7b5f0",
+      "source_sha256": "c2b6fbde218945b3fcd9adcec36728ec10d0c20c42cfc159a5f42e38d1813039",
       "conditions": [
         "Requires an operator-provided PERPLEXITY_API_KEY or api_key. Automated retrieval of the API terms returned HTTP 403. Operators must review and accept applicable terms before use",
         "Estimated cost per 1,000 requests is $1 for fast (default) or $5 for web. Confirm current pricing and account limits",
@@ -56,7 +56,7 @@
       "documentation_url": "https://docs.linkup.so/pages/documentation/endpoints/search/reference",
       "status": "reviewed_allowed_with_operator_key",
       "decision": "allowed_in_full_with_operator_key_and_reviewed_conditions",
-      "source_sha256": "e923215323d5bfe3e220b8c8ee96c58e0f58c9a744cbc719cb6ce29d3ae556fe",
+      "source_sha256": "dd1dfc4c277dde4b723cf376f2fdb228d756cc88efed42e9552db9504ee53de7",
       "conditions": [
         "Requires an operator-provided LINKUP_API_KEY or api_key. The terms page loaded without its document in the automated review. Operators must review applicable terms before use",
         "Estimated cost per 1,000 searchResults requests is $5 for standard (default) and $50 for deep. Confirm current pricing and account limits",
@@ -73,7 +73,7 @@
       "documentation_url": "https://api-docs.deepseek.com/guides/search",
       "status": "reviewed_allowed_with_operator_key",
       "decision": "allowed_in_full_with_operator_key_and_reviewed_conditions",
-      "source_sha256": "8d68d7b049d31d49da439a3c2b9507834e26478ce21d89eff4bf547ee56e9499",
+      "source_sha256": "a4d67fb2ca8824a2a8d7f9d6d1170168555f9bddd6eee455cacf23abd91e278a",
       "conditions": [
         "Open Platform Terms of Service effective 2026-04-29; section 4.2 assigns Output rights to the developer and permits derivative products and services to external end users",
         "Billed $0.75 per 1,000 successful requests, only on HTTP 200 with a non-empty results array; 402 when the balance is insufficient",
@@ -228,7 +228,7 @@
       ],
       "access_scope": "api_documented_reuse_review_pending",
       "review_scope": "Documented search/metadata retrieval and bounded operational caching; operator quotas, content licences and deployment-specific restrictions remain conditions. No blanket storage, commercial-reuse or training licence.",
-      "source_sha256": "88f987059a798db2d41fab9755c6281678de11d0e6c2b424fe1aa1fa99d7c0d5"
+      "source_sha256": "9b2f2fc1f7d8088bd194c74a261ae3a2c6edb85880046adf8ca6fb351f7bfff5"
     },
     "europepmc": {
       "request_url": "https://www.ebi.ac.uk/europepmc/webservices/rest/search",
@@ -246,7 +246,7 @@
       ],
       "access_scope": "conditional_api",
       "review_scope": "Documented search/metadata retrieval and bounded operational caching; operator quotas, content licences and deployment-specific restrictions remain conditions. No blanket storage, commercial-reuse or training licence.",
-      "source_sha256": "3f6bb14137bd766754342529f5321b566ff357be1a31f96817c705950cecf097"
+      "source_sha256": "63e4fe489054c983e27f6c6689aa02abf77610bac8b4f52ac6fea80513d49283"
     },
     "wikipedia": {
       "request_url": "https://{language}.wikipedia.org/w/api.php",
@@ -362,7 +362,7 @@
     },
     "github": {
       "request_url": "https://api.github.com/search/repositories",
-      "access_method": "Documented REST API (unauthenticated)",
+      "access_method": "Documented REST API (unauthenticated, or with an operator GITHUB_TOKEN)",
       "terms_url": "https://docs.github.com/en/site-policy/github-terms/github-terms-of-service",
       "documentation_url": "https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api",
       "review_date": "2026-11-05",
@@ -377,7 +377,7 @@
       ],
       "access_scope": "documented_api_with_rate_limits",
       "review_scope": "Documented search/metadata retrieval and bounded operational caching; operator quotas, content licences and deployment-specific restrictions remain conditions. No blanket storage, commercial-reuse or training licence.",
-      "source_sha256": "9330d8dd98e0e5e630ec7989700318bb1464e116a323ada36dce2b732f5ecac2"
+      "source_sha256": "c2d00e21719c98332d856e908c910dee9e6ac18e03bb4c0ef1d0b155e8dff8f2"
     },
     "stackexchange": {
       "request_url": "https://api.stackexchange.com/2.3/search/advanced",
@@ -396,8 +396,8 @@
       ],
       "access_scope": "documented_api_with_attribution",
       "review_scope": "Documented search/metadata retrieval and bounded operational caching; operator quotas, content licences and deployment-specific restrictions remain conditions. No blanket storage, commercial-reuse or training licence.",
-      "source_sha256": "5e73c4ae37185c9c4dcdfb4b8fa5124614afa3ff3f415a522f9e43bf1ddd7010",
-      "authentication": "Current adapter sends neither API key nor access_token",
+      "source_sha256": "8aff134c01761f1a30139293d71ee093562466351d703b82b2be03ee8e66d782",
+      "authentication": "Optional app key (STACKEXCHANGE_API_KEY or api_key); no access_token",
       "quota": "IP/key-dependent daily quota; all callers of a method must respect its backoff field; avoid identical requests within one minute",
       "retention_and_redistribution": "Per-item content_license and revision history determine CC BY-SA version; API terms incorporate public-network terms",
       "attribution": "Identify Stack Exchange, preserve question and author links, and comply with the applicable content license",
@@ -426,7 +426,7 @@
       ],
       "access_scope": "documented_api_with_rate_limit",
       "review_scope": "Documented search/metadata retrieval and bounded operational caching; operator quotas, content licences and deployment-specific restrictions remain conditions. No blanket storage, commercial-reuse or training licence.",
-      "source_sha256": "bf7cc4c4b3ccf0d1cea19b16d0d4644da7486df6201c4b15b3284d5f7e71fb9c"
+      "source_sha256": "b922e47f719405e67e2054c270384ebd62fb6fd37809d48c5bffe604264f136c"
     },
     "pypi": {
       "request_url": "https://pypi.org/search/?{query}",
@@ -462,7 +462,7 @@
       ],
       "access_scope": "documented_api_with_rate_limit",
       "review_scope": "Documented search/metadata retrieval and bounded operational caching; operator quotas, content licences and deployment-specific restrictions remain conditions. No blanket storage, commercial-reuse or training licence.",
-      "source_sha256": "e8377f619b0d5ebacd6273413f7358df5b35a12fc5b3a3fa57cb1a76d9a1a1f1"
+      "source_sha256": "7304f4ac04554a0c435774b0eae7f1e374f1fecc0c3c146a9ecf8d15b7bf8807"
     },
     "crossref": {
       "request_url": "https://api.crossref.org/works",
@@ -480,7 +480,7 @@
       ],
       "access_scope": "documented_api_polite_pool",
       "review_scope": "Documented search/metadata retrieval and bounded operational caching; operator quotas, content licences and deployment-specific restrictions remain conditions. No blanket storage, commercial-reuse or training licence.",
-      "source_sha256": "1001a9b3416f4220811d943d7eddcb708d8c8bacb031c271e5559bcf5747f8f5"
+      "source_sha256": "454b1dca518a4ad07500a63f3eab056462b743338b0e573034cddf0d01b8e7a3"
     },
     "cinii": {
       "request_url": "https://cir.nii.ac.jp/opensearch/all",
@@ -500,7 +500,7 @@
     },
     "semantic_scholar": {
       "request_url": "https://api.semanticscholar.org/graph/v1/paper/search",
-      "access_method": "Documented JSON API",
+      "access_method": "Documented JSON API, with an optional x-api-key",
       "terms_url": "https://www.semanticscholar.org/product/api",
       "documentation_url": "https://api.semanticscholar.org/api-docs/",
       "review_date": "2026-11-05",
@@ -515,7 +515,9 @@
       ],
       "access_scope": "documented_api_with_rate_limits",
       "review_scope": "Documented search/metadata retrieval and bounded operational caching; operator quotas, content licences and deployment-specific restrictions remain conditions. No blanket storage, commercial-reuse or training licence.",
-      "source_sha256": "d0d5c0a1a506b79987dab5800d0babb882a51c4cffb9eeb2ba7a428235daf9c7"
+      "source_sha256": "c4149c2486727a661f2af30e5acdc05f4acf8fc78a94d94cfb230f1c18b103ea",
+      "minimum_spacing_ms": 1000,
+      "rate_limit_host": "api.semanticscholar.org"
     },
     "core": {
       "request_url": "https://api.core.ac.uk/v3/search/works/",
@@ -733,7 +735,7 @@
       ],
       "access_scope": "documented_registry_api_with_conditions",
       "review_scope": "Documented search/metadata retrieval and bounded operational caching; operator quotas, content licences and deployment-specific restrictions remain conditions. No blanket storage, commercial-reuse or training licence.",
-      "source_sha256": "2688601ee6d656f3acbd89f3b1bed845e8aa9efe05949f32f08b60246d8f7234"
+      "source_sha256": "a87a47a99b2b3d531703440a45fffc73bfd9f06bf729962c9de0dd2d9e679047"
     },
     "repology": {
       "request_url": "https://repology.org/api/v1/project/{query}",
@@ -1551,7 +1553,7 @@
       ],
       "access_scope": "official_api_with_key_tos_verified",
       "review_scope": "Documented search/metadata retrieval and bounded operational caching; operator quotas, content licences and deployment-specific restrictions remain conditions. No blanket storage, commercial-reuse or training licence.",
-      "source_sha256": "78bf204a4127be14c857c3fd0d400d4f7f7e73f6f28c005017e12c0d6477fab3"
+      "source_sha256": "e93df790c4e672c5b0e705149153f8866722a93b4b18670fe9824a3ad7908cba"
     },
     "qiita": {
       "request_url": "https://qiita.com/api/v2/items",
@@ -1660,7 +1662,7 @@
       "documentation_url": "https://docs.context.dev/api-reference/web-scraping/search.md",
       "status": "reviewed_allowed_with_operator_key",
       "decision": "allowed_in_full_with_operator_key_and_reviewed_conditions",
-      "source_sha256": "6b6f512be8f61ef0f44e2e375553eb81beb0efb8ee737e537b2b7fdb2967fac7",
+      "source_sha256": "da91979c79a0d97f12c4e35a89adec432f8aa18c3fae6038a25de91f9487749f",
       "conditions": [
         "Terms of Service dated 2026-10-26: automated API use is expected, and testing, benchmarking and publishing results are permitted with methodology disclosure",
         "Credit-metered usage ($2 per 1,000 credits after the one-time 1,000 free credits); concurrency is 2, 20 or 60 concurrent requests by plan",
@@ -1700,7 +1702,7 @@
       ],
       "access_scope": "local_data",
       "review_scope": "Links and titles that projects publish for discovery. No licence to the linked pages is implied.",
-      "source_sha256": "13f4ec90c967d0534cf8faef0d6726a3ad4b838e73cb5053e4195ee2ada4c3e1"
+      "source_sha256": "5a1f43b6b9c00de34750a788a835162f67d513ab85069bab4bb4d37c856a18f2"
     },
     "resolver": {
       "request_url": "local://resolver",
@@ -1717,7 +1719,7 @@
       ],
       "access_scope": "local_data",
       "review_scope": "Local string formatting of public identifier URLs only. Destination site terms govern any subsequent fetch.",
-      "source_sha256": "46188b9e7fae185c5017a3405bab1775e6b47a04bc396b7cdc58f8a81bfeb750"
+      "source_sha256": "3832a0c8b3cbc2874060bcf60a977b8aa284203972b9dc8752572c2a897d1084"
     },
     "dblp": {
       "request_url": "https://api.dblp.org/v1/search/publ/api",
@@ -1738,6 +1740,139 @@
       "access_scope": "documented_api_with_conditions",
       "review_scope": "Documented publication metadata search with bounded operational caching. No licence to linked full text is implied.",
       "source_sha256": "7650d6cc069db11b29b94c45286d06a85e5e64fdc4ccf188cea1721861a59504"
+    },
+    "osv": {
+      "request_url": "https://api.osv.dev/v1/query",
+      "access_method": "Documented keyless JSON API: GET /v1/vulns/{id} and POST /v1/query",
+      "terms_url": "https://google.github.io/osv.dev/api/",
+      "documentation_url": "https://google.github.io/osv.dev/data/",
+      "review_date": "2026-12-26",
+      "status": "reviewed_allowed_for_scope",
+      "standard_allowed": true,
+      "decision": "documented_public_api_without_rate_limit",
+      "conditions": [
+        "The API documentation states there are currently no limits; responses over HTTP/1.1 are capped at 32 MiB",
+        "Record licences follow each source (mostly CC BY 4.0 or CC0; some CC BY-SA 4.0 or CC BY-NC-ND 4.0); check the source before redistributing text",
+        "The adapter sends only advisory ids, or a package name and version from an explicit security question"
+      ],
+      "review_scope": "Documented search/metadata retrieval and bounded operational caching; operator quotas, content licences and deployment-specific restrictions remain conditions. No blanket storage, commercial-reuse or training licence.",
+      "access_scope": "documented_api",
+      "source_sha256": "561129e7cd44311ea3dea79b493c11c5ca89115069c3eb0f4b0bcd4fa568db66"
+    },
+    "nuget": {
+      "request_url": "https://azuresearch-usnc.nuget.org/query",
+      "access_method": "Documented V3 SearchQueryService JSON API; address as listed in the nuget.org service index",
+      "terms_url": "https://learn.microsoft.com/en-us/nuget/api/search-query-service-resource",
+      "documentation_url": "https://learn.microsoft.com/en-us/nuget/api/rate-limits",
+      "review_date": "2026-12-26",
+      "status": "reviewed_allowed_for_scope",
+      "standard_allowed": true,
+      "decision": "supported_v3_search_api",
+      "conditions": [
+        "The documentation asks clients to discover the address from https://api.nuget.org/v3/index.json; the adapter uses the primary address listed there on 2026-12-26",
+        "V3 search is documented as not rate limited currently; requests are spaced at 500 ms",
+        "nuget.org Terms of Use (https://www.nuget.org/policies/Terms) allow access through supported interfaces and forbid building a catalog, mirror or feed from the data",
+        "Package metadata does not grant rights in package contents"
+      ],
+      "review_scope": "Documented search/metadata retrieval and bounded operational caching; operator quotas, content licences and deployment-specific restrictions remain conditions. No blanket storage, commercial-reuse or training licence.",
+      "minimum_spacing_ms": 500,
+      "rate_limit_host": "azuresearch-usnc.nuget.org",
+      "access_scope": "documented_api",
+      "source_sha256": "66f28fc985b0a67f929ed55844e589ac7a88c3683f333f666fd3eaeee75d426e"
+    },
+    "pub_dev": {
+      "request_url": "https://pub.dev/api/package-name-completion-data",
+      "access_method": "Officially supported package-name list, cached for 8 hours and searched locally",
+      "terms_url": "https://pub.dev/policy",
+      "documentation_url": "https://pub.dev/help/api",
+      "review_date": "2026-12-26",
+      "status": "reviewed_allowed_for_scope",
+      "standard_allowed": true,
+      "decision": "supported_name_list_endpoint_only",
+      "conditions": [
+        "pub.dev/help/api lists this endpoint as supported and asks clients to cache it for at least 8 hours",
+        "/api/search is not listed as supported and is not requested",
+        "No user query is sent to pub.dev"
+      ],
+      "review_scope": "Documented search/metadata retrieval and bounded operational caching; operator quotas, content licences and deployment-specific restrictions remain conditions. No blanket storage, commercial-reuse or training licence.",
+      "minimum_spacing_ms": 500,
+      "rate_limit_host": "pub.dev",
+      "access_scope": "documented_api_with_conditions",
+      "source_sha256": "b9236f539780db77e837c9681ee8bc44619e57779d259e8107d5938668a91502"
+    },
+    "ndl_search": {
+      "request_url": "https://ndlsearch.ndl.go.jp/api/opensearch",
+      "access_method": "Documented keyless OpenSearch API (RSS/Dublin Core)",
+      "terms_url": "https://ndlsearch.ndl.go.jp/help/api",
+      "documentation_url": "https://ndlsearch.ndl.go.jp/help/api/specifications",
+      "review_date": "2026-12-26",
+      "status": "reviewed_allowed_for_scope",
+      "standard_allowed": true,
+      "decision": "cc_by_datasets_only",
+      "conditions": [
+        "Commercial use needs an application unless the data provider already allows any use; the adapter keeps only records of the NDL catalog (iss-ndl-opac) and periodical index (zassaku), both published under CC BY terms",
+        "Name NDL Search as the source and credit CC BY metadata",
+        "NDL asks continuous API users to send contact details through its application form, even for non-commercial use",
+        "Do not send parallel requests; heavy access from one server may be blocked. Requests are spaced at 1000 ms"
+      ],
+      "review_scope": "Documented search/metadata retrieval and bounded operational caching; operator quotas, content licences and deployment-specific restrictions remain conditions. No blanket storage, commercial-reuse or training licence.",
+      "minimum_spacing_ms": 1000,
+      "rate_limit_host": "ndlsearch.ndl.go.jp",
+      "access_scope": "documented_api_with_conditions",
+      "source_sha256": "1a133b432282efba286e6bce22b5a72691f7c38bfebfbd0ac8b4099e082a36f9"
+    },
+    "tavily": {
+      "review_date": "2026-12-26",
+      "standard_allowed": false,
+      "full_allowed": true,
+      "request_url": "https://api.tavily.com/search",
+      "access_method": "JSON API: POST with Authorization: Bearer token",
+      "terms_url": "https://www.tavily.com/terms",
+      "documentation_url": "https://docs.tavily.com/documentation/api-reference/endpoint/search",
+      "status": "reviewed_allowed_with_operator_key",
+      "decision": "allowed_in_full_with_operator_key_and_reviewed_conditions",
+      "conditions": [
+        "Requires an operator-provided TAVILY_API_KEY or api_key; credits are billed (basic 1, advanced 2 per request)",
+        "Terms section 6.5: Tavily and its AI providers may retain inputs and outputs and use them to train and improve models",
+        "Terms sections 2 and 3.2: the API is for the customer's use and may not be shared or resold; integration into the customer's own application is allowed",
+        "Output may not be used to build competing models; third-party page rights remain the operator's responsibility"
+      ],
+      "source_sha256": "0d3e9e57bac99d610dbe969f326c5210399ed20ba467d14cd19a46c33d26531d"
+    },
+    "serper": {
+      "review_date": "2026-12-26",
+      "standard_allowed": false,
+      "full_allowed": true,
+      "request_url": "https://google.serper.dev/search",
+      "access_method": "JSON API: POST with X-API-KEY header",
+      "terms_url": "https://serper.dev/terms",
+      "documentation_url": "https://serper.dev/",
+      "status": "reviewed_allowed_with_operator_key",
+      "decision": "allowed_in_full_with_operator_key_and_reviewed_conditions",
+      "conditions": [
+        "Requires an operator-provided SERPER_API_KEY or api_key; credits are billed per query",
+        "Terms forbid circumventing account limits, holding more than one account, mirroring materials as-is, and removing source or proprietary notices",
+        "The terms do not address caching or AI use; results reproduce third-party search content and remain the operator's responsibility"
+      ],
+      "source_sha256": "342e90f63ee48fe4243c5fba9da1735c49ca2e28e2b6d7756a06efe28ee57823"
+    },
+    "firecrawl": {
+      "review_date": "2026-12-26",
+      "standard_allowed": false,
+      "full_allowed": true,
+      "request_url": "https://api.firecrawl.dev/v2/search",
+      "access_method": "JSON API: POST with Authorization: Bearer token",
+      "terms_url": "https://www.firecrawl.dev/terms-of-service",
+      "documentation_url": "https://docs.firecrawl.dev/api-reference/endpoint/search",
+      "status": "reviewed_allowed_with_operator_key",
+      "decision": "allowed_in_full_with_operator_key_and_reviewed_conditions",
+      "conditions": [
+        "Requires an operator-provided FIRECRAWL_API_KEY or api_key; credits are billed (2 per 10 results in the default lane)",
+        "Terms section 5.d allows commercial use only as expressly authorized and forbids reselling or redistributing the Services",
+        "Firecrawl gives no warranty on third-party content; storage and republication remain the operator's responsibility",
+        "v1 was shut down on 2026-12-17; only /v2/search is used"
+      ],
+      "source_sha256": "6dada1fcc4195a9b7ac601cc0e67b136dc2c304128d0af1e0b5ba5f8d84677fb"
     }
   },
   "engines": {
@@ -1859,27 +1994,6 @@
       "module": "xpath",
       "base_url": "",
       "search_url": "https://hoogle.haskell.org/?hoogle={query}"
-    },
-    "pub.dev": {
-      "module": "json_engine",
-      "base_url": "",
-      "search_url": "https://pub.dev/api/search?q={query}&page={pageno}",
-      "request_url": "https://pub.dev/api/search?q={query}&page={pageno}",
-      "access_method": "Documented REST JSON API",
-      "terms_url": "https://pub.dev/help/api",
-      "documentation_url": "https://pub.dev/help/api",
-      "review_date": "2026-12-20",
-      "status": "undocumented_endpoint_disabled",
-      "standard_allowed": false,
-      "minimum_spacing_ms": 1100,
-      "rate_limit_host": "pub.dev",
-      "decision": "disabled_by_default_unsupported_search_endpoint",
-      "conditions": [
-        "pub.dev/help/api explicitly states that endpoints not documented there are not officially supported and may change or be removed without notice",
-        "FAQ directs search implementers to use /api/package-name-completion-data and implement search locally rather than calling /api/search"
-      ],
-      "access_scope": "documented_api_with_rate_limit",
-      "source_sha256": "547ffe762a463da219635a6242b4addf625a56e5a50b6b2e86e8e0a0f9e3896e"
     },
     "rubygems": {
       "module": "json_engine",

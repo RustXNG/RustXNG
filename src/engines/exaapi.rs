@@ -39,6 +39,9 @@ const DEFAULT_CHARACTERS: i64 = 500;
 pub struct ExaApi {
     meta: EngineMeta,
     api_key: String,
+    max_results: Option<i64>,
+    include_domains: Vec<String>,
+    exclude_domains: Vec<String>,
 }
 
 fn iso_date(value: &str) -> String {
@@ -83,6 +86,9 @@ impl ExaApi {
         Ok(Arc::new(Self {
             meta: EngineMeta::from_config(config, DEFAULTS),
             api_key,
+            max_results: super::count_option(config, "max_results", 100)?,
+            include_domains: super::domain_option(config, "include_domains", 1200)?,
+            exclude_domains: super::domain_option(config, "exclude_domains", 1200)?,
         }))
     }
 }
@@ -108,9 +114,17 @@ impl Engine for ExaApi {
         let mut body = serde_json::json!({
             "query": query.query_text(),
             "type": self.meta.opt_str("search_type").unwrap_or("auto"),
-            "numResults": self.meta.opt_i64("results_per_page").unwrap_or(DEFAULT_RESULTS),
+            "numResults": self.max_results.unwrap_or_else(|| {
+                self.meta.opt_i64("results_per_page").unwrap_or(DEFAULT_RESULTS)
+            }),
             "contents": contents,
         });
+        if !self.include_domains.is_empty() {
+            body["includeDomains"] = self.include_domains.clone().into();
+        }
+        if !self.exclude_domains.is_empty() {
+            body["excludeDomains"] = self.exclude_domains.clone().into();
+        }
         if let Some(range) = query.time_range {
             let days = match range {
                 TimeRange::Day => 1,
@@ -141,6 +155,7 @@ impl Engine for ExaApi {
         response: &EngineResponse,
         _query: &Query,
     ) -> Result<Vec<EngineItem>, EngineError> {
+        super::check_status(response, "Exa")?;
         let json = response.json()?;
         let Some(items) = json_path(&json, "results").and_then(|value| value.as_array()) else {
             return Ok(Vec::new());
@@ -233,6 +248,33 @@ mod tests {
             body["contents"]["highlights"]["maxCharacters"].as_i64(),
             Some(500)
         );
+    }
+
+    #[test]
+    fn forwards_filters_and_checks_the_status() {
+        let mut config = EngineConfig::new("exaapi", "exaapi", "exa", &["general"]);
+        config.api_key = Some("KEY".into());
+        config.extra.insert("max_results".into(), 3.into());
+        config
+            .extra
+            .insert("include_domains".into(), vec!["docs.rs"].into());
+        config
+            .extra
+            .insert("exclude_domains".into(), vec!["example.com"].into());
+        let engine = ExaApi::from_config(&config).unwrap();
+        let body = engine
+            .build_request(&query("rust"), 1)
+            .unwrap()
+            .json
+            .unwrap();
+        assert_eq!(body["numResults"], 3);
+        assert_eq!(body["includeDomains"], serde_json::json!(["docs.rs"]));
+        assert_eq!(body["excludeDomains"], serde_json::json!(["example.com"]));
+        let unpaid = EngineResponse::new(402, BASE_URL, b"<html>".to_vec());
+        assert!(matches!(
+            engine.parse(&unpaid, &query("rust")),
+            Err(EngineError::AccessDenied)
+        ));
     }
 
     #[test]
