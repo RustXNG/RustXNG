@@ -3,6 +3,37 @@
 
 このファイルの形式は [Keep a Changelog](https://keepachangelog.com/ja/1.1.0/) に従います。バージョニング方針は本文末尾の「セマンティックバージョニング」を参照してください。
 
+## [1.6.0](https://github.com/RustXNG/RustXNG/compare/v1.5.0...v1.6.0) (2026-12-26)
+
+
+### Features
+
+* **engines:** expand providers and compact the documentation catalog ([c542b97](https://github.com/RustXNG/RustXNG/commit/c542b975564d7d9703993f24bec58a0f557d38b3))
+* **ranking:** match whole words, weigh rare terms and score merged copies ([43e6e6b](https://github.com/RustXNG/RustXNG/commit/43e6e6bcd11820f6316d4f042aa3a4d6599e997c))
+* **research,mcp:** harden evidence grounding, pipelined research, and MCP auth ([8a6d7bb](https://github.com/RustXNG/RustXNG/commit/8a6d7bb7a53ac5f118766fcf88ec48b3908603f6))
+
+
+### Bug Fixes
+
+* **build:** reject x32 ABI and fix cross-compile/cc in native-kernels ([#239](https://github.com/RustXNG/RustXNG/issues/239)) ([e83bbcb](https://github.com/RustXNG/RustXNG/commit/e83bbcbdb28f7c4ae9a935e1842da8ed971fe639))
+* **core,engines,research:** harden retries, timeouts, GitHub visibility, and parser edge cases ([71d0e1a](https://github.com/RustXNG/RustXNG/commit/71d0e1a9588ef85cf75cf1dfffc6facd7cda4582))
+* **ranking,answerers:** improve Japanese weather/stock ranking and weather answerer ([#246](https://github.com/RustXNG/RustXNG/issues/246)) ([2c9a196](https://github.com/RustXNG/RustXNG/commit/2c9a196bc18594faa7addc1801e64b82d0df31f9)), closes [#244](https://github.com/RustXNG/RustXNG/issues/244)
+* **ranking:** tighten CJK official-site matching and strip intent filler terms ([#245](https://github.com/RustXNG/RustXNG/issues/245)) ([f30c6a1](https://github.com/RustXNG/RustXNG/commit/f30c6a10d090f010c8b4208c685ca614c3b7e411)), closes [#244](https://github.com/RustXNG/RustXNG/issues/244)
+
+
+### Performance Improvements
+
+* **aggregator:** parse URLs once and drop HashSet in cap_per_host ([#237](https://github.com/RustXNG/RustXNG/issues/237)) ([bcbc8d9](https://github.com/RustXNG/RustXNG/commit/bcbc8d9553150fc9fbc4a3da48aa724a03388f91))
+* **deezer:** build track descriptions in one buffer ([#240](https://github.com/RustXNG/RustXNG/issues/240)) ([207c83b](https://github.com/RustXNG/RustXNG/commit/207c83ba359fd1e7732af5da0dac0cf18c2f8ffe))
+* **engine:** harden caching, deadlines, and hot-path throughput ([9077c19](https://github.com/RustXNG/RustXNG/commit/9077c19b08ad8e5801fe15a2e777809624dfedd7))
+* **github_code:** borrow repository metadata ([#233](https://github.com/RustXNG/RustXNG/issues/233)) ([f57c2ae](https://github.com/RustXNG/RustXNG/commit/f57c2aeba096b2986992a0df33789710823cccf8))
+* **imdb:** append suggestion details directly to result strings ([#241](https://github.com/RustXNG/RustXNG/issues/241)) ([1ec3a45](https://github.com/RustXNG/RustXNG/commit/1ec3a45a9551b4432df8d5a615a8c5d26b9e3ef2))
+* **jisho:** append definitions directly to the infobox ([#242](https://github.com/RustXNG/RustXNG/issues/242)) ([5cd46b1](https://github.com/RustXNG/RustXNG/commit/5cd46b1a7c7b6d8c30606347f1354c3bd1e62e2b))
+* **peertube:** append optional search filters directly to the URL ([#243](https://github.com/RustXNG/RustXNG/issues/243)) ([14d71aa](https://github.com/RustXNG/RustXNG/commit/14d71aaeff47f1eace8a089ebc1a6f34fa2961dc))
+* **pixabay:** borrow image URLs during quality selection ([#234](https://github.com/RustXNG/RustXNG/issues/234)) ([b276099](https://github.com/RustXNG/RustXNG/commit/b2760994f2f575776e3d54ab29a5311d689dd23c))
+* **results:** avoid per-result String allocation in order_results ([#236](https://github.com/RustXNG/RustXNG/issues/236)) ([86694ba](https://github.com/RustXNG/RustXNG/commit/86694ba95b4d69f80077d0d85c8f254894206c40))
+* **tokyotoshokan:** reuse the torrent size regex ([#232](https://github.com/RustXNG/RustXNG/issues/232)) ([3ffb905](https://github.com/RustXNG/RustXNG/commit/3ffb905ed3117b5920a277544b406c9f1c90f4b8))
+
 ## [1.5.0](https://github.com/RustXNG/RustXNG/compare/v1.4.1...v1.5.0) (2026-12-24)
 
 

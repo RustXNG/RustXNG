@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: RustXNG HTTP API
-  version: 1.5.0
+  version: 1.6.0
   description: >
     The machine-readable (JSON-returning) routes of the RustXNG HTTP API.
 
@@ -2755,7 +2755,9 @@ paths:
                 type: string
                 description: One event per line
         '400':
-          description: q empty or too long, bad depth/max_tokens/tokenizer/stream_format/accept_language
+          description: >-
+            q empty or too long, bad
+            depth/max_tokens/tokenizer/stream_format/accept_language
           content:
             application/json:
               schema:
