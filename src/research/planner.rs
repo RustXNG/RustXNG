@@ -7,7 +7,7 @@ use super::ResearchSource;
 use crate::evidence::char_prefix;
 use crate::mcp::PayloadTokenizer;
 use crate::network::{CappedReadError, read_capped_body};
-use crate::query::{MAX_QUERY_CHARS, QueryUnderstanding};
+use crate::query::{CJK_STOP_TERMS, JA_ENDINGS, JA_PARTICLES, MAX_QUERY_CHARS, QueryUnderstanding};
 
 /// Follow-up queries one run may add after its first stage.
 pub(crate) const MAX_FOLLOW_UPS: usize = 3;
@@ -268,8 +268,8 @@ fn query_key(query: &str) -> String {
 
 /// Lowercase topic terms of a text, in order of appearance.
 ///
-/// Hiragana separates terms, which splits unspaced Japanese at its particles
-/// ("Rustの所有権とは" gives "rust" and "所有権").
+/// Splits Japanese on particles, endings and stopwords rather than every hiragana
+/// character so hiragana nouns stay intact.
 pub(crate) fn focus_terms(text: &str) -> Vec<String> {
     let mut terms: Vec<String> = Vec::new();
     let mut push = |run: &mut String| {
@@ -280,13 +280,21 @@ pub(crate) fn focus_terms(text: &str) -> Vec<String> {
         } else {
             term.chars().count() >= 2
         };
-        if long_enough && !GENERIC_TERMS.contains(&term) && !terms.iter().any(|t| t == term) {
+        if long_enough
+            && !GENERIC_TERMS.contains(&term)
+            && !CJK_STOP_TERMS.contains(&term)
+            && !JA_PARTICLES.contains(&term)
+            && !terms.iter().any(|t| t == term)
+        {
             terms.push(term.to_string());
         }
     };
+    let is_hiragana = |c: char| matches!(c, '\u{3041}'..='\u{309F}');
+    let chars: Vec<char> = text.to_lowercase().chars().collect();
     let mut run = String::new();
-    for c in text.to_lowercase().chars() {
-        let hiragana = matches!(c, '\u{3040}'..='\u{309F}');
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
         let inner = matches!(c, '.' | '_' | '+' | '#') && run.is_ascii() && !run.is_empty();
         let script_change = run
             .chars()
@@ -295,11 +303,40 @@ pub(crate) fn focus_terms(text: &str) -> Vec<String> {
         if script_change {
             push(&mut run);
         }
-        if inner || (c.is_alphanumeric() && !hiragana) {
+        if is_hiragana(c) {
+            let start = i;
+            i += 1;
+            while i < chars.len() && (is_hiragana(chars[i]) || chars[i] == 'ー') {
+                i += 1;
+            }
+            let chunk: String = chars[start..i].iter().collect();
+            if JA_PARTICLES.contains(&chunk.as_str()) || CJK_STOP_TERMS.contains(&chunk.as_str()) {
+                push(&mut run);
+                continue;
+            }
+            let mut stem = chunk.as_str();
+            let mut cut = false;
+            while !stem.is_empty() {
+                let shorter = JA_ENDINGS
+                    .iter()
+                    .find_map(|ending| stem.strip_suffix(ending))
+                    .filter(|shorter| !run.is_empty() || shorter.chars().count() >= 2);
+                let Some(shorter) = shorter else { break };
+                stem = shorter;
+                cut = true;
+            }
+            run.push_str(stem);
+            if cut {
+                push(&mut run);
+            }
+            continue;
+        }
+        if inner || c.is_alphanumeric() {
             run.push(c);
         } else {
             push(&mut run);
         }
+        i += 1;
     }
     push(&mut run);
     terms
@@ -579,6 +616,19 @@ mod tests {
             ["rust", "2024", "borrow", "checker"]
         );
         assert_eq!(focus_terms("node.js vs c++"), ["node.js"]);
+    }
+
+    #[test]
+    fn focus_terms_preserve_hiragana_nouns() {
+        assert_eq!(focus_terms("うさぎ"), ["うさぎ"]);
+        assert_eq!(focus_terms("りんご"), ["りんご"]);
+        assert_eq!(focus_terms("ひらがな"), ["ひらがな"]);
+        assert_eq!(focus_terms("うさぎとは"), ["うさぎ"]);
+        assert_eq!(focus_terms("りんごについて"), ["りんご"]);
+        assert_eq!(
+            focus_terms("うさぎ りんご ひらがな"),
+            ["うさぎ", "りんご", "ひらがな"]
+        );
     }
 
     #[test]

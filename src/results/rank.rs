@@ -368,6 +368,61 @@ pub(crate) fn matches_term(text: &str, term: &str) -> bool {
     !term_ranges(text, term, 1).is_empty()
 }
 
+/// Well-known suffixes glued onto project names in official host labels.
+const HOST_SUFFIXES: &[&str] = &[
+    "project",
+    "lang",
+    "engine",
+    "framework",
+    "toolkit",
+    "shell",
+    "pkg",
+    "js",
+    "rb",
+    "py",
+    "css",
+    "os",
+    "ql",
+];
+
+/// Matches project names glued to a host label (e.g. `django` in `docs.djangoproject.com`).
+fn matches_host_alias(host: &str, term: &str) -> bool {
+    if term.len() < 3 || !is_latin_name(term) {
+        return false;
+    }
+    let mut labels = host.split('.').peekable();
+    while let Some(label) = labels.next() {
+        // Skip the TLD when a host has more than one label.
+        if labels.peek().is_none() && host.contains('.') {
+            break;
+        }
+        if label
+            .strip_prefix(term)
+            .is_some_and(|rest| HOST_SUFFIXES.contains(&rest))
+            || label.strip_prefix("get").is_some_and(|rest| rest == term)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Matches `term` when joined with another query term as a whole word (e.g. `createindex`).
+fn matches_joined_pair(text: &str, term: &str, terms: &[String]) -> bool {
+    if term.len() < 2 || !is_latin_name(term) || !text.contains(term) {
+        return false;
+    }
+    terms.iter().any(|other| {
+        other.as_str() != term
+            && other.len() >= 2
+            && term.len() + other.len() >= 6
+            && is_latin_name(other)
+            && text.contains(other.as_str())
+            && (matches_term(text, &format!("{term}{other}"))
+                || matches_term(text, &format!("{other}{term}")))
+    })
+}
+
 /// How tightly the matched terms stand together, in 0.0 ..= 1.0.
 ///
 /// The shortest span holding every matched term is compared with the length
@@ -531,19 +586,23 @@ fn prepared_relevance(
             .filter(|segment| !segment.is_empty())
             .count()
     };
+    let host = host_of(url);
+    let hit_heading = |term: &str| {
+        matches_term(heading, term)
+            || host.as_deref().is_some_and(|h| matches_host_alias(h, term))
+            || matches_joined_pair(heading, term, terms)
+    };
+    let hit_body = |term: &str| matches_term(body, term) || matches_joined_pair(body, term, terms);
     let total_weight: f64 = (0..terms.len()).map(|index| signals.weight(index)).sum();
-    let coverage = |text: &str| {
-        let matched = terms
-            .iter()
-            .enumerate()
-            .filter(|(_, term)| matches_term(text, term));
+    let coverage = |matcher: &dyn Fn(&str) -> bool| {
+        let matched = terms.iter().enumerate().filter(|(_, term)| matcher(term));
         matched.map(|(index, _)| signals.weight(index)).sum::<f64>() / total_weight
     };
-    let heading_coverage = coverage(heading);
+    let heading_coverage = coverage(&hit_heading);
     // The snippet is what the agent actually reads. A page whose text talks
     // about the query is a better answer than a page that only mentions it in
     // the URL, so blend the body coverage in at a lower weight.
-    let body_coverage = coverage(body);
+    let body_coverage = coverage(&hit_body);
     // Bridge Japanese pricing queries ("料金"/"価格") to English URLs/titles (/pricing, /plans).
     let pricing_bonus = if terms
         .iter()
@@ -601,7 +660,7 @@ fn prepared_relevance(
         && terms
             .iter()
             .filter(|t| is_latin_name(t))
-            .all(|t| !matches_term(heading, t) && !matches_term(body, t));
+            .all(|t| !hit_heading(t) && !hit_body(t));
     if mixed_script_miss { raw * 0.15 } else { raw }
 }
 
@@ -751,8 +810,12 @@ impl<'a> RankingSignals<'a> {
 /// for equivalent concepts, balanced coverage of subquestions and proximity.
 fn text_match(title: &str, snippet: &str, terms: &[String], signals: &RankingSignals) -> f64 {
     let coverage = |term: &str| {
-        let heading = if matches_term(title, term) { 0.7 } else { 0.0 };
-        let body = if matches_term(snippet, term) {
+        let heading = if matches_term(title, term) || matches_joined_pair(title, term, terms) {
+            0.7
+        } else {
+            0.0
+        };
+        let body = if matches_term(snippet, term) || matches_joined_pair(snippet, term, terms) {
             0.3
         } else {
             0.0
@@ -4036,6 +4099,71 @@ mod tests {
         ] {
             assert!(!matches_term(text, term), "{term} in {text}");
         }
+    }
+
+    #[test]
+    fn regression_joined_slug_and_glued_host_aliases() {
+        let pg_terms = query_terms("postgresql create index documentation");
+        let create_index = relevance(
+            "https://www.postgresql.org/docs/current/sql-createindex.html",
+            "sql createindex",
+            "postgresql documentation: sql-createindex",
+            &pg_terms,
+        );
+        let create_access_method = relevance(
+            "https://www.postgresql.org/docs/current/sql-create-access-method.html",
+            "sql create access method",
+            "postgresql documentation: sql-create-access-method",
+            &pg_terms,
+        );
+        assert!(
+            create_index > create_access_method,
+            "createindex={create_index} <= access_method={create_access_method}"
+        );
+
+        let django_terms = query_terms("django orm クエリセット");
+        let django_ja = relevance(
+            "https://docs.djangoproject.com/ja/5.1/topics/db/queries/",
+            "クエリセット",
+            "データベースクエリを実行する",
+            &django_terms,
+        );
+        let other_ja = relevance(
+            "https://unrelated.example.com/ja/5.1/topics/db/queries/",
+            "クエリセット",
+            "データベースクエリを実行する",
+            &django_terms,
+        );
+        // Glued host `djangoproject` must prevent the 0.15x mixed-script penalty.
+        assert!(
+            django_ja > 0.5,
+            "unexpected mixed_script_miss penalty: django_ja={django_ja}"
+        );
+        assert!(
+            django_ja > other_ja * 3.0,
+            "django_ja={django_ja} vs other_ja={other_ja}"
+        );
+
+        for (host, term) in [
+            ("docs.djangoproject.com", "django"),
+            ("www.postgresql.org", "postgres"),
+            ("www.typescriptlang.org", "typescript"),
+            ("nodejs.org", "node"),
+            ("vuejs.org", "vue"),
+            ("kotlinlang.org", "kotlin"),
+            ("docs.julialang.org", "julia"),
+            ("ziglang.org", "zig"),
+            ("nixos.org", "nix"),
+            ("docs.godotengine.org", "godot"),
+            ("expressjs.com", "express"),
+            ("getbootstrap.com", "bootstrap"),
+            ("getcomposer.org", "composer"),
+        ] {
+            assert!(matches_host_alias(host, term), "{term} in {host}");
+        }
+        assert!(!matches_host_alias("javascript.com", "java"));
+        assert!(!matches_host_alias("docs.godotengine.org", "go"));
+        assert!(!matches_host_alias("protation.test", "rotation"));
     }
 
     #[test]
