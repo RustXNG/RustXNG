@@ -127,6 +127,7 @@ struct Candidate {
     retrieved_at: String,
     fetched: bool,
     read_attempted: bool,
+    read_error: Option<String>,
     published: Option<String>,
     modified: Option<String>,
     canonical: Option<String>,
@@ -220,25 +221,32 @@ impl<'a> Run<'a> {
         let mut completed = 0;
 
         self.stage_event(1, "search", StageState::Started).await;
-        self.search(queries, 1).await;
-        self.admit(max_sources - follow_up_reserve - crawl_reserve);
+        let stage1_limit = max_sources - follow_up_reserve - crawl_reserve;
+        let all_searches_finished = self.search_pipelined(queries, 1, stage1_limit).await;
+        self.admit(stage1_limit);
         if depth == 1 {
             self.read_selected().await;
-        }
-        if self.budget.stopped().is_some() {
+            if self.budget.stopped().is_some() {
+                return completed;
+            }
+        } else if !all_searches_finished {
             return completed;
         }
         completed = 1;
         self.stage_event(1, "search", StageState::Completed).await;
+        if self.budget.stopped().is_some() {
+            return completed;
+        }
 
         if depth >= 2 {
             self.stage_event(2, "read", StageState::Started).await;
             self.read_selected().await;
             let follow_ups = self.follow_up_queries();
+            let stage2_limit = max_sources - crawl_reserve;
             if !follow_ups.is_empty() && self.budget.stopped().is_none() {
-                self.search(follow_ups, 2).await;
+                self.search_pipelined(follow_ups, 2, stage2_limit).await;
             }
-            self.admit(max_sources - crawl_reserve);
+            self.admit(stage2_limit);
             self.read_selected().await;
             if self.budget.stopped().is_some() {
                 return completed;
@@ -259,7 +267,15 @@ impl<'a> Run<'a> {
         completed
     }
 
-    async fn search(&mut self, queries: Vec<String>, stage: u8) {
+    /// Runs stage searches while pipelining reads of top candidate URLs as results arrive.
+    ///
+    /// Returns whether every planned query in this stage completed.
+    async fn search_pipelined(
+        &mut self,
+        queries: Vec<String>,
+        stage: u8,
+        read_limit: usize,
+    ) -> bool {
         let max_results = if self.options.depth == 1 {
             RESULTS_PER_QUERY
         } else {
@@ -269,9 +285,17 @@ impl<'a> Run<'a> {
                 .clamp(RESULTS_PER_QUERY, MAX_RESULTS_PER_QUERY)
         };
         let searcher = self.searcher;
-        let mut pending = FuturesUnordered::new();
+        let reader = &self.searcher.page_reader;
+        let structured = self.options.depth >= 2;
+        let max_chars = self.searcher.settings.search.raw_content_chars.max(1);
+        let language = self.options.accept_language.clone();
+        let mut pending_searches = FuturesUnordered::new();
+        let mut pending_reads = FuturesUnordered::new();
+        let mut all_searches_scheduled = true;
+        // Reserve budget for all stage queries before pipelined reads start.
         for query in planner::distinct_queries(queries, usize::MAX) {
             if !self.budget.try_consume_request() {
+                all_searches_scheduled = false;
                 break;
             }
             let request = SearchRequest {
@@ -280,12 +304,74 @@ impl<'a> Run<'a> {
             };
             let index = self.queries.len();
             self.queries.push(query.clone());
-            pending.push(async move { (index, searcher.search(request).await) });
+            pending_searches.push(async move { (index, searcher.search(request).await) });
             self.emit(ResearchEvent::Query { stage, query }).await;
         }
-        while let Some(Some((index, response))) = self.budget.run(pending.next()).await {
-            self.absorb(index, response, stage).await;
+
+        while !pending_searches.is_empty() || !pending_reads.is_empty() {
+            let next = self
+                .budget
+                .run(async {
+                    tokio::select! {
+                        Some(search) = pending_searches.next(), if !pending_searches.is_empty() => {
+                            PipelineStep::Search((search.0, Box::new(search.1)))
+                        }
+                        Some((index, page)) = pending_reads.next(), if !pending_reads.is_empty() => {
+                            PipelineStep::Read((index, Box::new(page)))
+                        }
+                    }
+                })
+                .await;
+            let Some(step) = next else {
+                break;
+            };
+            match step {
+                PipelineStep::Search((index, response)) => {
+                    self.absorb(index, *response, stage).await;
+                }
+                PipelineStep::Read((index, page)) => {
+                    self.settle(index, *page).await;
+                }
+            }
+            if !self.local_only && read_limit > 0 && self.budget.stopped().is_none() {
+                while pending_reads.len() < READ_CONCURRENCY {
+                    let Some(index) = self.next_pipeline_read_candidate(read_limit) else {
+                        break;
+                    };
+                    if !self.budget.try_consume_request() {
+                        break;
+                    }
+                    let candidate = &mut self.candidates[index];
+                    candidate.read_attempted = true;
+                    let (url, boundary) = (candidate.url.clone(), candidate.boundary.clone());
+                    let language = language.clone();
+                    pending_reads.push(async move {
+                        let page = read_page(
+                            reader,
+                            &url,
+                            boundary.as_ref(),
+                            structured,
+                            max_chars,
+                            &language,
+                        );
+                        (index, page.await)
+                    });
+                }
+            }
         }
+        all_searches_scheduled && pending_searches.is_empty()
+    }
+
+    /// Selects the highest-ranked unread candidate within `read_limit`.
+    fn next_pipeline_read_candidate(&self, read_limit: usize) -> Option<usize> {
+        let pool: Vec<usize> = (0..self.candidates.len())
+            .filter(|&index| self.candidates[index].boundary.is_none())
+            .filter(|&index| !self.is_alias(index))
+            .collect();
+        self.ranked(pool)
+            .into_iter()
+            .take(read_limit)
+            .find(|&index| !self.candidates[index].read_attempted)
     }
 
     /// Fuses one query's results into the candidates.
@@ -332,6 +418,7 @@ impl<'a> Run<'a> {
                         score: candidate.score,
                         stage: candidate.stage,
                         read_attempted: candidate.read_attempted,
+                        read_error: candidate.read_error.take(),
                         ..hit
                     };
                 }
@@ -387,6 +474,7 @@ impl<'a> Run<'a> {
         let reader = &self.searcher.page_reader;
         let structured = self.options.depth >= 2;
         let max_chars = self.searcher.settings.search.raw_content_chars.max(1);
+        let language = self.options.accept_language.clone();
         let mut pending = FuturesUnordered::new();
         loop {
             while pending.len() < READ_CONCURRENCY && !queue.is_empty() {
@@ -400,8 +488,16 @@ impl<'a> Run<'a> {
                 let candidate = &mut self.candidates[index];
                 candidate.read_attempted = true;
                 let (url, boundary) = (candidate.url.clone(), candidate.boundary.clone());
+                let language = language.clone();
                 pending.push(async move {
-                    let page = read_page(reader, &url, boundary.as_ref(), structured, max_chars);
+                    let page = read_page(
+                        reader,
+                        &url,
+                        boundary.as_ref(),
+                        structured,
+                        max_chars,
+                        &language,
+                    );
                     (index, page.await)
                 });
             }
@@ -417,7 +513,9 @@ impl<'a> Run<'a> {
         let page = match page {
             Ok(page) => page,
             Err(error) => {
-                let url = &self.candidates[index].url;
+                let candidate = &mut self.candidates[index];
+                candidate.read_error = Some(char_prefix(&error, 200).to_string());
+                let url = candidate.url.clone();
                 self.warn(format!("{url}: {error}")).await;
                 return;
             }
@@ -457,6 +555,7 @@ impl<'a> Run<'a> {
         candidate.records = page.records;
         candidate.links = page.links;
         candidate.fetched = true;
+        candidate.read_error = None;
         // Keep the reader's own fetch/revalidation time: a page served from
         // cache was not fetched now, and reporting it as such would lie about
         // how fresh its text is.
@@ -668,6 +767,18 @@ impl<'a> Run<'a> {
                 merged_sources: candidate.merged_sources,
             });
             records.extend(candidate.records);
+            let (read_status, read_error) = if candidate.fetched {
+                (Some("full".to_string()), None)
+            } else if candidate.read_attempted {
+                (
+                    Some("fallback_snippet".to_string()),
+                    candidate
+                        .read_error
+                        .or_else(|| Some("read interrupted before completion".to_string())),
+                )
+            } else {
+                (Some("snippet_only".to_string()), None)
+            };
             sources.push(ResearchSource {
                 url: candidate.url,
                 title: candidate.title,
@@ -678,6 +789,8 @@ impl<'a> Run<'a> {
                 published: candidate.published,
                 modified: candidate.modified,
                 fetched_at: candidate.fetched.then_some(candidate.retrieved_at),
+                read_status,
+                read_error,
             });
         }
         records.truncate(MAX_REPORT_RECORDS);
@@ -686,7 +799,13 @@ impl<'a> Run<'a> {
         if let Some(llm) = llm.filter(|_| self.budget.try_consume_request()) {
             match self
                 .budget
-                .run(planner::synthesise(llm, &question, &sources))
+                .run(planner::synthesise(
+                    llm,
+                    &question,
+                    &sources,
+                    self.options.tokenizer,
+                    self.options.max_tokens,
+                ))
                 .await
             {
                 Some(Ok(text)) => report = Some(text),
@@ -855,6 +974,11 @@ fn url_relevance(url: &str, terms: &[String]) -> usize {
         .count()
 }
 
+enum PipelineStep {
+    Search((usize, Box<SearchResponse>)),
+    Read((usize, Box<Result<PageRead, String>>)),
+}
+
 /// Reads one page as text, with its metadata, records and links when
 /// `structured`. With a `boundary`, every redirect must stay on its origin.
 async fn read_page(
@@ -863,10 +987,11 @@ async fn read_page(
     boundary: Option<&Url>,
     structured: bool,
     max_chars: usize,
+    language: &AcceptLanguage,
 ) -> Result<PageRead, String> {
     // External page providers return text only and never serve markup.
     if !structured || !reader.is_direct() {
-        let page = reader.read(url, max_chars).await?;
+        let page = reader.read_with_language(url, max_chars, language).await?;
         return Ok(PageRead {
             text: page.text.to_string(),
             // A cached page keeps the moment the reader actually fetched or
@@ -875,13 +1000,12 @@ async fn read_page(
             ..PageRead::default()
         });
     }
-    let language = AcceptLanguage::default();
     let mut url = url.to_string();
     let mut refreshed = false;
     loop {
         let conditional = ConditionalHeaders::NONE;
         let (served, final_url, _, fetched_at) = reader
-            .served_resolved_with_origin(&url, boundary, &language, &conditional)
+            .served_resolved_with_origin(&url, boundary, language, &conditional)
             .await?;
         let fetched_at = Some(crate::evidence::normalize_timestamp(&fetched_at));
         let (body, x_robots_tag, last_modified) = match served {
@@ -1018,6 +1142,7 @@ mod tests {
             tokenizer: crate::mcp::PayloadTokenizer::Cl100kBase,
             max_tokens: None,
             include_evidence: false,
+            accept_language: AcceptLanguage::default(),
         }
     }
 
@@ -1191,7 +1316,9 @@ mod tests {
                 },
             );
 
-            let page = read_page(&reader, &url, None, true, 500).await.unwrap();
+            let page = read_page(&reader, &url, None, true, 500, &AcceptLanguage::default())
+                .await
+                .unwrap();
             assert!(!page.text.is_empty());
             assert_eq!(page.fetched_at.as_deref(), Some(fetched_at), "{media_type}");
         }
@@ -1312,5 +1439,112 @@ mod tests {
         let nofollow = page("<meta name='robots' content='nofollow'>");
         assert!(nofollow.links.is_empty());
         assert!(nofollow.records.is_empty(), "prose is not a record");
+    }
+
+    #[tokio::test]
+    async fn pipelined_reads_start_before_slow_queries_finish_and_propagate_language() {
+        use axum::{Json, Router, extract::Query as AxumQuery, http::HeaderMap, routing::get};
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let fast_page_read = Arc::new(AtomicBool::new(false));
+        let fast_page_read_for_slow = Arc::clone(&fast_page_read);
+        let fast_page_read_for_article = Arc::clone(&fast_page_read);
+        let seen_lang = Arc::new(tokio::sync::Mutex::new(None::<String>));
+        let seen_lang_handler = Arc::clone(&seen_lang);
+        let fast_url = format!("http://example.test:{}/fast", address.port());
+        let fail_url = format!("http://example.test:{}/fail", address.port());
+        let app = Router::new()
+            .route(
+                "/search/",
+                get(
+                    move |AxumQuery(params): AxumQuery<HashMap<String, String>>| {
+                        let fast_url = fast_url.clone();
+                        let fail_url = fail_url.clone();
+                        let fast_page_read = Arc::clone(&fast_page_read_for_slow);
+                        async move {
+                            let q = params.get("q").map(String::as_str).unwrap_or_default();
+                            if q.contains("slow") {
+                                for _ in 0..40 {
+                                    if fast_page_read.load(Ordering::Acquire) {
+                                        break;
+                                    }
+                                    tokio::time::sleep(Duration::from_millis(10)).await;
+                                }
+                                return Json(serde_json::json!([]));
+                            }
+                            Json(serde_json::json!([
+                                {
+                                    "url": fast_url,
+                                    "title": [{"value": "Fast page"}],
+                                    "extract": [{"value": "Fast snippet."}]
+                                },
+                                {
+                                    "url": fail_url,
+                                    "title": [{"value": "Broken page"}],
+                                    "extract": [{"value": "Fallback snippet."}]
+                                }
+                            ]))
+                        }
+                    },
+                ),
+            )
+            .route(
+                "/fast",
+                get(move |headers: HeaderMap| {
+                    let fast_page_read = Arc::clone(&fast_page_read_for_article);
+                    let seen_lang = Arc::clone(&seen_lang_handler);
+                    async move {
+                        if let Some(val) = headers.get(axum::http::header::ACCEPT_LANGUAGE) {
+                            *seen_lang.lock().await = val.to_str().ok().map(ToString::to_string);
+                        }
+                        fast_page_read.store(true, Ordering::Release);
+                        "Full article content."
+                    }
+                }),
+            )
+            .route(
+                "/fail",
+                get(|| async { axum::http::StatusCode::INTERNAL_SERVER_ERROR }),
+            );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let mut settings = llm_settings(format!("http://{address}"));
+        settings.research.enabled = false;
+        let mut searcher = Searcher::new(settings.clone()).unwrap();
+        searcher.page_reader =
+            PageReader::new(&settings.outgoing, &[("example.test".into(), address)]).unwrap();
+        let mut run_options = options(&settings, "test");
+        run_options.queries = Some(vec!["fast query".into(), "slow query".into()]);
+        run_options.accept_language = AcceptLanguage::parse("ja-JP,ja;q=0.9").unwrap();
+
+        let report = execute(
+            &searcher,
+            &run_options,
+            CancelToken::never(),
+            EventSink::none(),
+        )
+        .await;
+        server.abort();
+
+        assert!(
+            fast_page_read.load(Ordering::Acquire),
+            "fast page read should start while slow query is still running"
+        );
+        assert_eq!(seen_lang.lock().await.as_deref(), Some("ja-jp,ja;q=0.9"));
+        let fast = report
+            .sources
+            .iter()
+            .find(|s| s.url.ends_with("/fast"))
+            .unwrap();
+        assert_eq!(fast.read_status.as_deref(), Some("full"));
+        assert!(fast.read_error.is_none());
+        let failed = report
+            .sources
+            .iter()
+            .find(|s| s.url.ends_with("/fail"))
+            .unwrap();
+        assert_eq!(failed.read_status.as_deref(), Some("fallback_snippet"));
+        assert!(failed.read_error.is_some());
     }
 }

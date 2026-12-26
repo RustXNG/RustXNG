@@ -84,6 +84,33 @@ pub fn locate_quotes(
     timestamps_by_source: &HashMap<String, SourceTimestamps>,
     max_quotes: usize,
 ) -> Vec<LocatedQuote> {
+    locate_quotes_with_sources(query, paragraphs, timestamps_by_source, None, max_quotes)
+}
+
+/// Locates up to `max_quotes` quotes and verifies spans against source text.
+pub fn locate_quotes_in_sources(
+    query: &str,
+    paragraphs: &[EvidenceParagraph],
+    timestamps_by_source: &HashMap<String, SourceTimestamps>,
+    sources_by_id: &HashMap<&str, &str>,
+    max_quotes: usize,
+) -> Vec<LocatedQuote> {
+    locate_quotes_with_sources(
+        query,
+        paragraphs,
+        timestamps_by_source,
+        Some(sources_by_id),
+        max_quotes,
+    )
+}
+
+fn locate_quotes_with_sources(
+    query: &str,
+    paragraphs: &[EvidenceParagraph],
+    timestamps_by_source: &HashMap<String, SourceTimestamps>,
+    sources_by_id: Option<&HashMap<&str, &str>>,
+    max_quotes: usize,
+) -> Vec<LocatedQuote> {
     let terms = query_terms(query);
     if terms.is_empty() || max_quotes == 0 {
         return Vec::new();
@@ -96,7 +123,7 @@ pub fn locate_quotes(
             let lower = sentence.text.to_lowercase();
             let matched: Vec<&String> = terms
                 .iter()
-                .filter(|term| lower.contains(term.as_str()))
+                .filter(|term| crate::query::contains_concept(&lower, term.as_str()))
                 .collect();
             if matched.len() > best.as_ref().map_or(0, |(_, terms)| terms.len()) {
                 best = Some((sentence, matched));
@@ -112,19 +139,32 @@ pub fn locate_quotes(
     let mut quotes = Vec::new();
     for (score, paragraph_index, sentence, matched) in candidates.into_iter().take(max_quotes) {
         let paragraph = &paragraphs[paragraph_index];
-        let verification = verify_quote(sentence.text, &paragraph.text);
-        let verified = matches!(
-            verification.status,
-            VerificationStatus::ExactMatch | VerificationStatus::NormalizedMatch
-        );
+        let char_start = paragraph.char_start + sentence.char_start;
+        let char_end = paragraph.char_start + sentence.char_end;
+        let verified = match sources_by_id {
+            Some(sources) => sources
+                .get(paragraph.source_id.as_str())
+                .is_some_and(|text| verify_quote_span(sentence.text, text, char_start, char_end)),
+            None => {
+                // Without the full document, require consistent paragraph offsets.
+                let para_len = paragraph.text.chars().count();
+                paragraph.char_end.checked_sub(paragraph.char_start) == Some(para_len)
+                    && verify_quote_span(
+                        sentence.text,
+                        &paragraph.text,
+                        sentence.char_start,
+                        sentence.char_end,
+                    )
+            }
+        };
         quotes.push(LocatedQuote {
             quote_id: format!("{}:q0", paragraph.paragraph_id),
             source_id: paragraph.source_id.clone(),
             source_url: paragraph.source_url.clone(),
             paragraph_id: paragraph.paragraph_id.clone(),
             quote: sentence.text.to_string(),
-            char_start: paragraph.char_start + sentence.char_start,
-            char_end: paragraph.char_start + sentence.char_end,
+            char_start,
+            char_end,
             score,
             matched_terms: matched.into_iter().cloned().collect(),
             verified,
@@ -135,6 +175,57 @@ pub fn locate_quotes(
         });
     }
     quotes
+}
+
+/// Checks whether `quote` matches `source_text` at char offsets `[char_start, char_end)`.
+pub fn verify_quote_span(
+    quote: &str,
+    source_text: &str,
+    char_start: usize,
+    char_end: usize,
+) -> bool {
+    if quote.chars().all(is_blank) || char_start >= char_end {
+        return false;
+    }
+    let Some(span) = char_slice(source_text, char_start, char_end) else {
+        return false;
+    };
+    if span == quote {
+        return true;
+    }
+    let norm_span = collapse_whitespace(span);
+    let norm_quote = collapse_whitespace(quote);
+    !norm_quote.is_empty() && norm_span == norm_quote
+}
+
+fn char_slice(text: &str, start: usize, end: usize) -> Option<&str> {
+    if start > end {
+        return None;
+    }
+    let mut chars = text.char_indices();
+    let start_byte = match start {
+        0 => 0,
+        n => chars.nth(n - 1).map(|(idx, ch)| idx + ch.len_utf8())?,
+    };
+    let len = end - start;
+    if len == 0 {
+        return Some(&text[start_byte..start_byte]);
+    }
+    let end_byte = match text[start_byte..].char_indices().nth(len) {
+        Some((rel, _)) => start_byte + rel,
+        None => {
+            if text[start_byte..].chars().count() == len {
+                text.len()
+            } else {
+                return None;
+            }
+        }
+    };
+    Some(&text[start_byte..end_byte])
+}
+
+fn collapse_whitespace(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// Verifies a quote against its source text.
@@ -293,14 +384,18 @@ fn query_terms(query: &str) -> Vec<String> {
             set.insert(word.to_string());
         }
     }
-    let cjk: Vec<char> = lower
-        .chars()
-        .filter(|c| !c.is_ascii() && c.is_alphanumeric())
-        .collect();
-    for window in cjk.windows(2) {
-        set.insert(window.iter().collect());
-    }
+    push_cjk_bigrams(&lower, &mut set);
     set.into_iter().collect()
+}
+
+/// Inserts non-ASCII alphanumeric bigrams per contiguous non-ASCII segment.
+fn push_cjk_bigrams(text: &str, out: &mut BTreeSet<String>) {
+    for segment in text.split(|c: char| c.is_ascii() || !c.is_alphanumeric()) {
+        let chars: Vec<char> = segment.chars().collect();
+        for window in chars.windows(2) {
+            out.insert(window.iter().collect());
+        }
+    }
 }
 
 /// Lowercases and keeps only alphanumeric chars, returning the normalized
@@ -328,13 +423,7 @@ fn token_set(text: &str) -> BTreeSet<String> {
         .filter(|word| !word.is_empty())
         .map(str::to_string)
         .collect();
-    let cjk: Vec<char> = lower
-        .chars()
-        .filter(|c| !c.is_ascii() && c.is_alphanumeric())
-        .collect();
-    for window in cjk.windows(2) {
-        tokens.insert(window.iter().collect());
-    }
+    push_cjk_bigrams(&lower, &mut tokens);
     tokens
 }
 
@@ -438,5 +527,71 @@ mod tests {
         let blank = verify_quote("   \u{200b}", source);
         assert_eq!(blank.status, VerificationStatus::Mismatch);
         assert_eq!(blank.similarity, 0.0);
+    }
+
+    #[test]
+    fn locate_quotes_verifies_against_actual_source_offsets() {
+        let source = doc("s1", "https://example.com/", "First line.\n\nRust is fast.");
+        let mut paragraphs = crate::evidence::extract_paragraphs(&source);
+        let timestamps = HashMap::from([("s1".to_string(), source.timestamps.clone())]);
+        let sources_by_id = HashMap::from([("s1", source.text.as_str())]);
+
+        let valid = locate_quotes_in_sources("rust", &paragraphs, &timestamps, &sources_by_id, 2);
+        assert_eq!(valid.len(), 1);
+        assert!(valid[0].verified);
+
+        // Shifting offsets or tampering with paragraph text must fail verification.
+        paragraphs[1].char_start += 1;
+        paragraphs[1].char_end += 1;
+        let shifted = locate_quotes_in_sources("rust", &paragraphs, &timestamps, &sources_by_id, 2);
+        assert_eq!(shifted.len(), 1);
+        assert!(!shifted[0].verified);
+
+        // Without source map, inconsistent paragraph length must also fail.
+        paragraphs[1].char_end += 3;
+        let mismatched = locate_quotes("rust", &paragraphs, &timestamps, 2);
+        assert_eq!(mismatched.len(), 1);
+        assert!(!mismatched[0].verified);
+
+        // Missing source document in map must never report verified = true.
+        let empty_sources: HashMap<&str, &str> = HashMap::new();
+        let missing = locate_quotes_in_sources("rust", &paragraphs, &timestamps, &empty_sources, 2);
+        assert!(!missing[0].verified);
+
+        assert!(verify_quote_span("Rust is fast.", "Rust  is\nfast.", 0, 14));
+        assert!(!verify_quote_span(
+            "Rust is fast.",
+            "Different text.",
+            0,
+            13
+        ));
+        assert!(!verify_quote_span("Rust", "Rust", 0, 10));
+    }
+
+    #[test]
+    fn locate_quotes_uses_word_boundaries_for_latin_terms() {
+        let source = doc(
+            "s1",
+            "https://example.com/",
+            "Google and trust are unrelated words.\n\nGo and Rust compile cleanly.",
+        );
+        let paragraphs = crate::evidence::extract_paragraphs(&source);
+        let timestamps = HashMap::from([("s1".to_string(), source.timestamps.clone())]);
+        let sources_by_id = HashMap::from([("s1", source.text.as_str())]);
+
+        let quotes =
+            locate_quotes_in_sources("go rust", &paragraphs, &timestamps, &sources_by_id, 5);
+        assert_eq!(quotes.len(), 1);
+        assert_eq!(quotes[0].quote, "Go and Rust compile cleanly.");
+    }
+
+    #[test]
+    fn cjk_bigrams_do_not_cross_whitespace_or_punctuation() {
+        assert!(!query_terms("猫 犬").iter().any(|t| t == "猫犬"));
+        assert!(!query_terms("猫、犬").iter().any(|t| t == "猫犬"));
+        assert!(query_terms("東京大学").iter().any(|t| t == "東京"));
+        assert!(!token_set("猫 犬").contains("猫犬"));
+        assert!(!token_set("猫と犬").contains("猫犬"));
+        assert!(token_set("猫と犬").contains("猫と"));
     }
 }

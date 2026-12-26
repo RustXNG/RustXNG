@@ -1401,6 +1401,9 @@ components:
             - sse
             - ndjson
           description: Setting it also enables stream
+        accept_language:
+          type: string
+          description: Explicit Accept-Language preference for page reads
     ResearchSource:
       type: object
       required:
@@ -1437,6 +1440,18 @@ components:
           type: string
           format: date-time
           description: When the page was read. Omitted for snippet-only sources
+        read_status:
+          type: string
+          enum:
+            - full
+            - snippet_only
+            - fallback_snippet
+          description: >-
+            Outcome of reading this source page; fallback_snippet means a read
+            was attempted and fell back to the search snippet
+        read_error:
+          type: string
+          description: Short failure reason when read_status is fallback_snippet
     BudgetUsage:
       type: object
       required:
@@ -2719,6 +2734,11 @@ paths:
               - sse
               - ndjson
           description: Setting it also enables stream. An unknown value is a 400
+        - name: accept_language
+          in: query
+          schema:
+            type: string
+          description: Explicit Accept-Language preference for page reads
       responses:
         '200':
           description: Research report. When the budget ran out, `status` is partial

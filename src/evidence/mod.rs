@@ -29,7 +29,7 @@ pub use compare::{
 pub use independence::{ClusterReason, IndependenceReport, SourceCluster, evaluate_independence};
 pub use quote::{
     CitationCheck, LocatedQuote, QuoteVerification, VerificationStatus, locate_quotes,
-    verify_inline_citations, verify_quote,
+    locate_quotes_in_sources, verify_inline_citations, verify_quote, verify_quote_span,
 };
 
 /// Documents analyzed per call; later ones are ignored.
@@ -493,7 +493,17 @@ pub fn build_evidence_bundle(
         timestamps_by_source.insert(doc.id.clone(), doc.timestamps.clone());
         paragraphs.extend(extract_paragraphs(doc));
     }
-    let quotes = locate_quotes(query, &paragraphs, &timestamps_by_source, max_quotes);
+    let sources_by_id: HashMap<&str, &str> = docs
+        .iter()
+        .map(|doc| (doc.id.as_str(), doc.text.as_str()))
+        .collect();
+    let quotes = locate_quotes_in_sources(
+        query,
+        &paragraphs,
+        &timestamps_by_source,
+        &sources_by_id,
+        max_quotes,
+    );
     let independence = evaluate_independence(docs);
     let (comparisons, conflicts) = compare_and_detect_conflicts(docs, &paragraphs, &independence);
 

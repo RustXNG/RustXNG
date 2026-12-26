@@ -29,7 +29,9 @@ use rmcp::{
 use serde::{Deserialize, Serialize};
 
 use crate::aggregator::{SearchRequest, Searcher};
-use crate::evidence::{EvidenceParagraph, LocatedQuote, SourceTimestamps, locate_quotes};
+use crate::evidence::{
+    EvidenceParagraph, LocatedQuote, SourceTimestamps, locate_quotes_in_sources,
+};
 use crate::query::{MAX_QUERY_CHARS, Query, QueryUnderstanding, TimeRange};
 use crate::research::{
     CancelToken, EventSink, MAX_DEPTH, MAX_QUERIES, ResearchReport, ResearchRequest,
@@ -372,6 +374,9 @@ pub struct ResearchArgs {
     /// Encoding behind max_tokens: cl100k_base (also when empty) or o200k_base.
     #[serde(default)]
     pub tokenizer: String,
+    /// Optional Accept-Language preference for page reads.
+    #[serde(default)]
+    pub accept_language: String,
 }
 
 fn optional_token_limit_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
@@ -591,6 +596,8 @@ impl McpServer {
             depth: Some(args.depth),
             max_tokens: Some(max_tokens as usize),
             tokenizer: Some(args.tokenizer),
+            accept_language: (!args.accept_language.trim().is_empty())
+                .then_some(args.accept_language),
             ..ResearchRequest::default()
         };
         let options = request.resolve(&self.searcher.settings.research)?;
@@ -994,7 +1001,14 @@ fn grounded_passages(text: &str, query: &str, url: &str, fetched_at: String) -> 
         SOURCE_ID.to_string(),
         SourceTimestamps::new(None, None, fetched_at),
     )]);
-    locate_quotes(query, &paragraphs, &timestamps, MAX_GROUNDED_PASSAGES)
+    let sources_by_id = HashMap::from([(SOURCE_ID, text)]);
+    locate_quotes_in_sources(
+        query,
+        &paragraphs,
+        &timestamps,
+        &sources_by_id,
+        MAX_GROUNDED_PASSAGES,
+    )
 }
 
 /// Serve MCP over stdin/stdout until the client disconnects.
@@ -1018,8 +1032,6 @@ fn truncate_chars(text: &str, max: usize) -> (String, bool) {
     }
 }
 
-/// Reduce only snippets and result count until the serialized structured
-/// payload fits both caller budgets. URLs and metadata are required fields.
 /// One compact projection shared by live MCP calls and offline comparisons.
 fn compact_search(
     response: &crate::aggregator::SearchResponse,
@@ -1087,6 +1099,8 @@ fn compact_search(
     }
 }
 
+/// Reduces only snippets and result count until the serialized payload fits
+/// both caller budgets while keeping URLs and metadata.
 fn fit_search_payload(
     output: &mut SearchOutput,
     max_chars: usize,
@@ -1231,7 +1245,7 @@ fn relevant_passages(text: &str, query: &str) -> Vec<String> {
             let lower = passage.to_lowercase();
             let score = terms
                 .iter()
-                .filter(|term| lower.contains(term.as_str()))
+                .filter(|term| crate::query::contains_concept(&lower, term.as_str()))
                 .count();
             (score > 0).then_some((score, index, truncate_chars(&passage, 500).0))
         })
@@ -1937,5 +1951,14 @@ mod tests {
                 "猫が三番目です".into(),
             ]
         );
+    }
+
+    #[test]
+    fn relevant_passages_use_word_boundaries_for_latin_terms() {
+        let passages = relevant_passages(
+            "Google hosts docs. Do you trust it? Go and Rust are compiled languages.",
+            "go rust",
+        );
+        assert_eq!(passages, ["Go and Rust are compiled languages"]);
     }
 }

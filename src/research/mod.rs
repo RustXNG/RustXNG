@@ -82,6 +82,12 @@ pub struct ResearchSource {
     /// When the page itself was read; absent for a snippet-only source.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fetched_at: Option<String>,
+    /// Read outcome: `full`, `snippet_only`, or `fallback_snippet`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_status: Option<String>,
+    /// Short failure reason when `read_status` is `fallback_snippet`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_error: Option<String>,
 }
 
 /// What a run spent against its budgets.
@@ -196,6 +202,9 @@ pub struct ResearchRequest {
     pub stream: bool,
     /// Setting a format also turns streaming on.
     pub stream_format: Option<StreamFormat>,
+    /// Explicit Accept-Language preference for page reads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accept_language: Option<String>,
 }
 
 /// A validated request with every limit resolved.
@@ -211,6 +220,7 @@ pub struct ResearchOptions {
     pub tokenizer: PayloadTokenizer,
     pub max_tokens: Option<usize>,
     pub include_evidence: bool,
+    pub accept_language: crate::fetch::AcceptLanguage,
 }
 
 impl ResearchRequest {
@@ -250,6 +260,9 @@ impl ResearchRequest {
                 "max_tokens must be between {MIN_TOKENS} and {MAX_TOKENS}"
             ));
         }
+        let accept_language = crate::fetch::AcceptLanguage::parse(
+            self.accept_language.as_deref().unwrap_or_default(),
+        )?;
         let deadline = settings.deadline.clamp(1, MAX_RESEARCH_DEADLINE);
         Ok(ResearchOptions {
             question: self.question.clone(),
@@ -268,6 +281,7 @@ impl ResearchRequest {
             tokenizer,
             max_tokens: self.max_tokens,
             include_evidence: self.include_evidence.unwrap_or(depth >= 2),
+            accept_language,
         })
     }
 }

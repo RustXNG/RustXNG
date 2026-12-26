@@ -2464,3 +2464,66 @@ async fn mcp_http_methods_match_the_documented_statuses() {
     assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
     assert_eq!(response.headers()[header::ALLOW], "GET, POST, DELETE");
 }
+
+#[tokio::test]
+async fn mcp_http_enforces_accept_content_type_and_case_insensitive_bearer() {
+    let mut settings = settings_for("http://127.0.0.1:1");
+    settings.mcp.http = true;
+    settings.mcp.auth_token = "s3cret".into();
+    let app = app(settings);
+    let init = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}"#;
+
+    let send = |auth: Option<&str>, content_type: &str, accept: &str| {
+        let mut request = Request::builder()
+            .method("POST")
+            .uri("/mcp")
+            .header(header::HOST, "127.0.0.1:29483")
+            .header(header::CONTENT_TYPE, content_type)
+            .header(header::ACCEPT, accept);
+        if let Some(auth) = auth {
+            request = request.header(header::AUTHORIZATION, auth);
+        }
+        app.clone().oneshot(request.body(Body::from(init)).unwrap())
+    };
+
+    // RFC 7235 auth scheme is case-insensitive while token remains exact.
+    for valid_auth in ["Bearer s3cret", "bearer s3cret", "BEARER s3cret"] {
+        let response = send(
+            Some(valid_auth),
+            "application/json",
+            "application/json, text/event-stream",
+        )
+        .await
+        .unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{valid_auth}");
+    }
+    for invalid_auth in [None, Some("Basic s3cret"), Some("bearer wrong")] {
+        let response = send(
+            invalid_auth,
+            "application/json",
+            "application/json, text/event-stream",
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            response.status(),
+            StatusCode::UNAUTHORIZED,
+            "{invalid_auth:?}"
+        );
+    }
+
+    // Frozen MCP Streamable HTTP media-type negotiation codes.
+    let not_acceptable = send(Some("bearer s3cret"), "application/json", "text/plain")
+        .await
+        .unwrap();
+    assert_eq!(not_acceptable.status(), StatusCode::NOT_ACCEPTABLE);
+
+    let unsupported = send(
+        Some("Bearer s3cret"),
+        "text/plain",
+        "application/json, text/event-stream",
+    )
+    .await
+    .unwrap();
+    assert_eq!(unsupported.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+}

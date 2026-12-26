@@ -278,6 +278,8 @@ impl ResearchBudget {
                     published: source.published.as_deref().map(|date| shorten(date, 80)),
                     modified: source.modified.as_deref().map(|date| shorten(date, 80)),
                     fetched_at: source.fetched_at.clone(),
+                    read_status: source.read_status.clone(),
+                    read_error: source.read_error.as_deref().map(|err| shorten(err, 200)),
                 })
                 .collect(),
             mapped_urls: full
@@ -478,19 +480,20 @@ fn fit_report_with_measure(
         .map(|check| check.source_index)
         .max()
         .unwrap_or(0);
-    // Cheapest losses first. Sources a report cites outlive the report itself.
-    let steps: [(Field, usize); 14] = [
-        (|k| &mut k.content, CONTENT_FLOOR),
+    // Drop secondary metadata and tail sources before trimming top source text.
+    let steps: [(Field, usize); 15] = [
         (|k| &mut k.records, 0),
         (|k| &mut k.mapped, 0),
         (|k| &mut k.topics, 0),
         (|k| &mut k.conflicts, 0),
         (|k| &mut k.sources, SOURCES_FLOOR.max(cited)),
         (|k| &mut k.quotes, QUOTES_FLOOR),
-        (|k| &mut k.content, 0),
+        (|k| &mut k.content, CONTENT_FLOOR),
         (|k| &mut k.evidence, 0),
         (|k| &mut k.citations, 0),
         (|k| &mut k.report, 0),
+        (|k| &mut k.sources, 1.max(cited)),
+        (|k| &mut k.content, 0),
         (|k| &mut k.sources, 0),
         (|k| &mut k.queries, 0),
         (|k| &mut k.question, 0),
@@ -694,6 +697,8 @@ mod tests {
                 published: None,
                 modified: None,
                 fetched_at: None,
+                read_status: None,
+                read_error: None,
             }],
             content_trust: Some(crate::research::CONTENT_TRUST_UNTRUSTED.into()),
             note: Some(crate::research::UNTRUSTED_CONTENT_NOTE.into()),
@@ -968,5 +973,21 @@ mod tests {
         assert!(!fitted.truncated);
         assert_eq!(fitted.status, ResearchStatus::Complete);
         assert_eq!(fitted.extracted_records.len(), 20);
+    }
+
+    #[test]
+    fn trimming_drops_tail_sources_before_shrinking_top_sources() {
+        let documents = documents(8);
+        let full_len = documents[0].text.chars().count();
+        let mut report = sample_report(&documents);
+        report.evidence = None;
+        report.extracted_records.clear();
+        // Fit ~4 full sources, forcing tail dropping rather than shrinking all 8.
+        report.budget_usage.max_tokens = Some(2_800);
+        let fitted = fit_tokens(report, PayloadTokenizer::Cl100kBase, |_| None);
+        assert!(fitted.sources.len() < 8);
+        assert!(fitted.sources.len() >= SOURCES_FLOOR);
+        assert_eq!(fitted.sources[0].source_id, "s1");
+        assert_eq!(fitted.sources[0].content.chars().count(), full_len);
     }
 }
