@@ -311,7 +311,7 @@ jobs:
       - name: Validate workflow syntax, expressions and shell
         run: '"$(go env GOPATH)/bin/actionlint" -color'
       - name: Offline release and audit policy tests
-        run: python3 -m unittest tools/test_release_tools.py tools/test_check_audit.py tools/test_dependabot_autofix.py
+        run: PYTHONPATH=tools python3 -m unittest tools/test_release_tools.py tools/test_check_audit.py tools/test_dependabot_autofix.py
 
   security:
     permissions:
