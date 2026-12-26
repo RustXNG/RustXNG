@@ -40,7 +40,7 @@ class ProviderPolicyTests(unittest.TestCase):
     def test_full_requires_a_matching_review_and_source(self) -> None:
         settings = profile_settings(self.settings, {"engines": [{"name": "exaapi", "disabled": False}]})
         review = self.policy["providers"]["exaapi"]
-        review.update(standard_allowed=False, full_allowed=True)
+        review.update(standard_allowed=False, full_allowed=True, status="pending")
         self.assertIn("affirmative review status", " ".join(validate(settings, self.policy, {}, "full")))
         review["status"] = "reviewed_allowed_with_operator_key"
         for field, value, message in (

@@ -1692,7 +1692,7 @@
       "access_method": "Local catalog compiled into the binary; no request at search time",
       "terms_url": "https://www.rfc-editor.org/rfc/rfc9309",
       "documentation_url": "https://www.sphinx-doc.org/en/master/usage/extensions/intersphinx.html",
-      "review_date": "2026-12-23",
+      "review_date": "2026-12-27",
       "status": "reviewed_allowed_for_scope",
       "standard_allowed": true,
       "decision": "page_addresses_and_titles_only_no_page_text",
@@ -1703,7 +1703,7 @@
       ],
       "access_scope": "local_data",
       "review_scope": "Links and titles that projects publish for discovery. No licence to the linked pages is implied.",
-      "source_sha256": "5a1f43b6b9c00de34750a788a835162f67d513ab85069bab4bb4d37c856a18f2"
+      "source_sha256": "981ca2b20dd7fce4487642db622696d664fcc9a8df0aec317e728b83ca8f688e"
     },
     "resolver": {
       "request_url": "local://resolver",
@@ -1747,7 +1747,7 @@
       "access_method": "Documented keyless JSON API: GET /v1/vulns/{id} and POST /v1/query",
       "terms_url": "https://google.github.io/osv.dev/api/",
       "documentation_url": "https://google.github.io/osv.dev/data/",
-      "review_date": "2026-12-26",
+      "review_date": "2026-12-27",
       "status": "reviewed_allowed_for_scope",
       "standard_allowed": true,
       "decision": "documented_public_api_without_rate_limit",
@@ -1758,14 +1758,14 @@
       ],
       "review_scope": "Documented search/metadata retrieval and bounded operational caching; operator quotas, content licences and deployment-specific restrictions remain conditions. No blanket storage, commercial-reuse or training licence.",
       "access_scope": "documented_api",
-      "source_sha256": "802b99d7a2c7a700f2a8456e42add8972749aead1ec5841b85c4e13249123947"
+      "source_sha256": "28b4f00ef649cfbd6d2e2d56e577209e9c684392367511aeeae874b29b04065c"
     },
     "nuget": {
       "request_url": "https://azuresearch-usnc.nuget.org/query",
       "access_method": "Documented V3 SearchQueryService JSON API; address as listed in the nuget.org service index",
       "terms_url": "https://learn.microsoft.com/en-us/nuget/api/search-query-service-resource",
       "documentation_url": "https://learn.microsoft.com/en-us/nuget/api/rate-limits",
-      "review_date": "2026-12-26",
+      "review_date": "2026-12-27",
       "status": "reviewed_allowed_for_scope",
       "standard_allowed": true,
       "decision": "supported_v3_search_api",
@@ -1779,14 +1779,14 @@
       "minimum_spacing_ms": 500,
       "rate_limit_host": "azuresearch-usnc.nuget.org",
       "access_scope": "documented_api",
-      "source_sha256": "66f28fc985b0a67f929ed55844e589ac7a88c3683f333f666fd3eaeee75d426e"
+      "source_sha256": "b08c8724fd10268842c91a344ab9feb2782359d38f70db4c261230e947b3f657"
     },
     "pub_dev": {
       "request_url": "https://pub.dev/api/package-name-completion-data",
       "access_method": "Officially supported package-name list, cached for 8 hours and searched locally",
       "terms_url": "https://pub.dev/policy",
       "documentation_url": "https://pub.dev/help/api",
-      "review_date": "2026-12-26",
+      "review_date": "2026-12-27",
       "status": "reviewed_allowed_for_scope",
       "standard_allowed": true,
       "decision": "supported_name_list_endpoint_only",
@@ -1806,7 +1806,7 @@
       "access_method": "Documented keyless OpenSearch API (RSS/Dublin Core)",
       "terms_url": "https://ndlsearch.ndl.go.jp/help/api",
       "documentation_url": "https://ndlsearch.ndl.go.jp/help/api/specifications",
-      "review_date": "2026-12-26",
+      "review_date": "2026-12-27",
       "status": "reviewed_allowed_for_scope",
       "standard_allowed": true,
       "decision": "cc_by_datasets_only",
@@ -1820,7 +1820,7 @@
       "minimum_spacing_ms": 1000,
       "rate_limit_host": "ndlsearch.ndl.go.jp",
       "access_scope": "documented_api_with_conditions",
-      "source_sha256": "b406ee628a5c7501e2dd8954aede854e9ce52abf31e7e759eda28ffa2d4622cd"
+      "source_sha256": "84d36b05a9969e6775857bf6495ccd738fb84bb2fa0f9da9fea4bc9c330646d8"
     },
     "tavily": {
       "review_date": "2026-12-26",

@@ -702,10 +702,11 @@ pub async fn autocompleter(
     peer: ClientAddr,
     headers: HeaderMap,
 ) -> Response {
+    // Use the interactive HTML window so typing suggestions do not hit the 4/hr API_WINDOW.
     if let Some(response) = limiter_response(
         &state,
         "json",
-        state.limiter.check(peer.0, &headers, "json"),
+        state.limiter.check(peer.0, &headers, "html"),
     ) {
         return response;
     }
@@ -1752,7 +1753,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn autocompleter_is_counted_in_the_api_window() {
+    async fn autocompleter_rate_limits_with_json_without_burning_api_window() {
         let mut state = AppState::new(Searcher::new(Settings::defaults()).expect("searcher"));
         state.limiter = std::sync::Arc::new(super::super::limiter::Limiter::new(
             true,
@@ -1774,7 +1775,8 @@ mod tests {
             .await
             .unwrap();
         let body = String::from_utf8_lossy(&body);
-        assert!(body.contains("API_WINDOW"), "{body}");
+        assert!(body.contains("\"error\""), "{body}");
+        assert!(!body.contains("API_WINDOW"), "{body}");
     }
 
     #[test]
