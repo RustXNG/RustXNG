@@ -1543,8 +1543,9 @@
       "terms_url": "https://exa.ai/assets/Exa_Labs_Terms_of_Service.pdf",
       "documentation_url": "https://docs.exa.ai/reference/search",
       "review_date": "2026-11-05",
-      "status": "reviewed_allowed_for_scope",
-      "standard_allowed": true,
+      "status": "reviewed_allowed_with_operator_key",
+      "standard_allowed": false,
+      "full_allowed": true,
       "decision": "official_api_with_key_allowed_within_usage_guidelines",
       "conditions": [
         "Requires an explicitly enabled API profile and an operator-provided EXA_API_KEY",
@@ -1798,7 +1799,7 @@
       "minimum_spacing_ms": 500,
       "rate_limit_host": "pub.dev",
       "access_scope": "documented_api_with_conditions",
-      "source_sha256": "f70777696cfd313a425cb3a2bf85dfa3a86db0f7b4857dcc2afc61c7f608b1ce"
+      "source_sha256": "2afc58f67c19d87766b2a79a31172224c734d58987298be1427ec679f41c0f6c"
     },
     "ndl_search": {
       "request_url": "https://ndlsearch.ndl.go.jp/api/opensearch",

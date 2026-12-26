@@ -934,18 +934,19 @@ fn profile_notice(profile: Profile) -> Option<&'static str> {
             "NOTICE: the `full` profile adds policy-reviewed optional API providers \
              (skipped at startup when their API key is unset: EXA_API_KEY, \
              CONTEXT_DEV_API_KEY, DEEPSEEK_API_KEY, PERPLEXITY_API_KEY, LINKUP_API_KEY, \
-             or Marginalia `api_key`) to the standard set. Review each provider's terms, \
-             billing, and data-reuse conditions in docs/PROVIDERS.md before sending queries.",
+             TAVILY_API_KEY, SERPER_API_KEY, FIRECRAWL_API_KEY, or Marginalia `api_key`) \
+             to the standard set. Note Tavily's data/training terms and Firecrawl's \
+             commercial-use restrictions, and review each provider's terms, billing, and \
+             data-reuse conditions in docs/PROVIDERS.md before sending queries.",
         ),
         Profile::Standard | Profile::Clean => None,
     }
 }
 
-/// Print the profile notice once, to stderr so MCP stdio transport stays clean.
+/// Print the profile notice once to stderr so MCP stdio transport stays clean.
 fn print_profile_notice(profile: Profile) {
     if let Some(notice) = profile_notice(profile) {
         eprintln!("{notice}");
-        tracing::warn!("{}", notice);
     }
 }
 
@@ -1008,9 +1009,20 @@ mod tests {
     fn full_profile_notice_warns_about_provider_terms() {
         let notice = profile_notice(Profile::Full).expect("full prints a notice");
         assert!(notice.contains("optional API providers"), "{notice}");
-        assert!(notice.contains("EXA_API_KEY"), "{notice}");
-        assert!(notice.contains("PERPLEXITY_API_KEY"), "{notice}");
-        assert!(notice.contains("LINKUP_API_KEY"), "{notice}");
+        for key in [
+            "EXA_API_KEY",
+            "CONTEXT_DEV_API_KEY",
+            "DEEPSEEK_API_KEY",
+            "PERPLEXITY_API_KEY",
+            "LINKUP_API_KEY",
+            "TAVILY_API_KEY",
+            "SERPER_API_KEY",
+            "FIRECRAWL_API_KEY",
+        ] {
+            assert!(notice.contains(key), "missing {key} in {notice}");
+        }
+        assert!(notice.contains("training"), "{notice}");
+        assert!(notice.contains("commercial"), "{notice}");
         assert!(notice.contains("docs/PROVIDERS.md"), "{notice}");
         assert!(notice.contains("terms"), "{notice}");
         assert!(profile_notice(Profile::Standard).is_none());

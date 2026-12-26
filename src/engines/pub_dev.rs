@@ -5,7 +5,8 @@
 //! hours and searched by the client, so queries never leave the process.
 // engine-id: pub_dev
 
-use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 use crate::cache::Cache;
@@ -33,6 +34,7 @@ const NAMES_URL: &str = "https://pub.dev/api/package-name-completion-data";
 const PAGE_URL: &str = "https://pub.dev/packages/";
 /// pub.dev asks clients to keep the list at least this long.
 const NAMES_TTL: Duration = Duration::from_secs(8 * 3600);
+const MAX_FETCH_TIMEOUT: Duration = Duration::from_secs(4);
 const MAX_RESULTS: usize = 10;
 
 /// Words that ask for a package in general rather than naming one.
@@ -46,43 +48,93 @@ static TRANSPORT: LazyLock<Result<Network, String>> = LazyLock::new(|| {
     Network::from_settings(&Settings::default()).map_err(|error| error.to_string())
 });
 
+#[derive(Clone)]
+struct CachedNames {
+    fetched: Instant,
+    names: Arc<Vec<String>>,
+}
+
+struct RefreshGuard<'a>(&'a AtomicBool);
+
+impl Drop for RefreshGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
 /// pub.dev package name search.
 pub struct PubDev {
     meta: EngineMeta,
-    names: Mutex<Option<(Instant, Arc<Vec<String>>)>>,
+    names: Arc<RwLock<Option<CachedNames>>>,
+    refreshing: AtomicBool,
 }
 
 impl PubDev {
     pub fn from_config(config: &EngineConfig) -> Result<Arc<Self>, String> {
         Ok(Arc::new(Self {
             meta: EngineMeta::from_config(config, DEFAULTS),
-            names: Mutex::new(None),
+            names: Arc::new(RwLock::new(None)),
+            refreshing: AtomicBool::new(false),
         }))
+    }
+
+    fn read_cached(&self) -> Option<CachedNames> {
+        self.names
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn names_with<F>(&self, fetch: F) -> Result<Arc<Vec<String>>, EngineError>
+    where
+        F: FnOnce(Duration) -> Result<Vec<String>, EngineError>,
+    {
+        let cached = self.read_cached();
+        if let Some(entry) = cached.as_ref()
+            && entry.fetched.elapsed() < NAMES_TTL
+        {
+            return Ok(entry.names.clone());
+        }
+        // Only one caller refreshes at a time; others return immediately without blocking.
+        if self
+            .refreshing
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return Ok(cached.map(|entry| entry.names).unwrap_or_default());
+        }
+        let _guard = RefreshGuard(&self.refreshing);
+
+        if let Some(entry) = self.read_cached()
+            && entry.fetched.elapsed() < NAMES_TTL
+        {
+            return Ok(entry.names);
+        }
+        let timeout = self.meta.timeout.min(MAX_FETCH_TIMEOUT);
+        let names = Arc::new(fetch(timeout)?);
+        *self.names.write().unwrap_or_else(PoisonError::into_inner) = Some(CachedNames {
+            fetched: Instant::now(),
+            names: names.clone(),
+        });
+        Ok(names)
     }
 
     /// The cached name list, fetched again once it is older than the TTL.
     fn names(&self, network: &Network) -> Result<Arc<Vec<String>>, EngineError> {
-        // Holding the lock makes concurrent first searches share one download.
-        let mut cached = self.names.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some((fetched, names)) = cached.as_ref()
-            && fetched.elapsed() < NAMES_TTL
-        {
-            return Ok(names.clone());
-        }
-        let request = EngineRequest::get(NAMES_URL).header("Accept", "application/json");
-        let fetch = network.fetch(request, self.meta.timeout, None, self.proxy());
-        let response = if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-            runtime.block_on(fetch)
-        } else {
-            tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .map_err(|error| EngineError::Message(format!("pub_dev: runtime: {error}")))?
-                .block_on(fetch)
-        }?;
-        let names = Arc::new(parse_names(&response)?);
-        *cached = Some((Instant::now(), names.clone()));
-        Ok(names)
+        self.names_with(|timeout| {
+            let request = EngineRequest::get(NAMES_URL).header("Accept", "application/json");
+            let fetch = network.fetch(request, timeout, None, self.proxy());
+            let response = if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+                runtime.block_on(fetch)
+            } else {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .map_err(|error| EngineError::Message(format!("pub_dev: runtime: {error}")))?
+                    .block_on(fetch)
+            }?;
+            parse_names(&response)
+        })
     }
 }
 
@@ -283,5 +335,90 @@ mod tests {
             .search_offline_with(&query("dio"), 1, &network, None)
             .unwrap_err();
         assert!(error.to_string().contains("invalid proxy URL"), "{error}");
+    }
+
+    #[test]
+    fn concurrent_callers_do_not_block_during_a_slow_refresh() {
+        use std::sync::atomic::AtomicUsize;
+        use std::sync::mpsc;
+
+        let mut config = EngineConfig::new("pub.dev", "pub_dev", "pd", &["it"]);
+        config.timeout = Some(30.0);
+        let engine = PubDev::from_config(&config).unwrap();
+
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let fetches = Arc::new(AtomicUsize::new(0));
+        let observed_timeout = Arc::new(std::sync::Mutex::new(None));
+
+        let slow_engine = Arc::clone(&engine);
+        let slow_fetches = Arc::clone(&fetches);
+        let slow_timeout = Arc::clone(&observed_timeout);
+        let leader = std::thread::spawn(move || {
+            slow_engine.names_with(|timeout| {
+                slow_fetches.fetch_add(1, Ordering::SeqCst);
+                *slow_timeout.lock().unwrap() = Some(timeout);
+                started_tx.send(()).unwrap();
+                release_rx.recv().unwrap();
+                Ok(vec!["dio".into(), "bloc".into()])
+            })
+        });
+
+        started_rx.recv().unwrap();
+
+        // While the slow refresh is in flight, concurrent callers return immediately.
+        let followers: Vec<_> = (0..4)
+            .map(|_| {
+                let follower_engine = Arc::clone(&engine);
+                let follower_fetches = Arc::clone(&fetches);
+                std::thread::spawn(move || {
+                    follower_engine
+                        .names_with(|_| {
+                            follower_fetches.fetch_add(1, Ordering::SeqCst);
+                            Ok(vec!["unexpected".into()])
+                        })
+                        .unwrap()
+                })
+            })
+            .collect();
+
+        for follower in followers {
+            assert!(follower.join().unwrap().is_empty());
+        }
+        assert_eq!(fetches.load(Ordering::SeqCst), 1);
+
+        release_tx.send(()).unwrap();
+        let refreshed = leader.join().unwrap().unwrap();
+        assert_eq!(refreshed.as_slice(), ["dio", "bloc"]);
+        assert_eq!(*observed_timeout.lock().unwrap(), Some(MAX_FETCH_TIMEOUT));
+
+        // Stale cache is served immediately while another refresh is in flight.
+        *engine.names.write().unwrap() = Some(CachedNames {
+            fetched: Instant::now() - NAMES_TTL - Duration::from_secs(1),
+            names: Arc::new(vec!["stale_pkg".into()]),
+        });
+        let (stale_started_tx, stale_started_rx) = mpsc::channel();
+        let (stale_release_tx, stale_release_rx) = mpsc::channel();
+        let stale_leader_engine = Arc::clone(&engine);
+        let stale_leader = std::thread::spawn(move || {
+            stale_leader_engine.names_with(|_| {
+                stale_started_tx.send(()).unwrap();
+                stale_release_rx.recv().unwrap();
+                Err(EngineError::Message("upstream stalled".into()))
+            })
+        });
+
+        stale_started_rx.recv().unwrap();
+        let during_refresh = engine
+            .names_with(|_| panic!("concurrent caller must not start a second refresh"))
+            .unwrap();
+        assert_eq!(during_refresh.as_slice(), ["stale_pkg"]);
+
+        stale_release_tx.send(()).unwrap();
+        assert!(stale_leader.join().unwrap().is_err());
+
+        // Failed refresh resets the guard so a later caller can retry.
+        let recovered = engine.names_with(|_| Ok(vec!["fresh_pkg".into()])).unwrap();
+        assert_eq!(recovered.as_slice(), ["fresh_pkg"]);
     }
 }
