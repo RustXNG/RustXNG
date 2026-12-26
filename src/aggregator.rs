@@ -1586,12 +1586,28 @@ impl Searcher {
         response
     }
 
-    /// Skip clearly unrelated Wikipedia/Wikidata candidates when the query
-    /// names concrete ASCII subject words (e.g. "flask" must not look up
-    /// FreeBSD, and "openai" must not look up Google Cloud).
-    fn target_matches_ascii_subject(subject_tokens: &[String], title: &str, url: &str) -> bool {
+    /// Rejects candidates unrelated to the query subject (e.g. "flask" vs FreeBSD).
+    fn target_matches_subject(
+        subject: &str,
+        subject_tokens: &[String],
+        title: &str,
+        url: &str,
+    ) -> bool {
         if subject_tokens.is_empty() {
-            return true;
+            // Short ASCII names ("LG") yield no tokens and stay unfiltered.
+            if subject.is_ascii() {
+                return !subject.trim().is_empty();
+            }
+            let page = url.rsplit('/').next().unwrap_or_default();
+            let page = percent_encoding::percent_decode_str(page)
+                .decode_utf8_lossy()
+                .replace('_', " ");
+            return std::iter::once(subject.trim())
+                .chain(subject.split_whitespace().filter(|word| !word.is_ascii()))
+                .any(|term| {
+                    crate::official::label_matches_term(title, term)
+                        || crate::official::label_matches_term(&page, term)
+                });
         }
         let title_lower = title.to_lowercase();
         let url_lower = url.to_lowercase();
@@ -1666,7 +1682,8 @@ impl Searcher {
             .iter()
             .filter_map(|item| match item {
                 EngineItem::Result(result) if is_wikidata => {
-                    if !Self::target_matches_ascii_subject(
+                    if !Self::target_matches_subject(
+                        &subject,
                         &subject_tokens,
                         &result.title,
                         &result.url,
@@ -1681,7 +1698,8 @@ impl Searcher {
                     })
                 }
                 EngineItem::Result(result) => {
-                    if !Self::target_matches_ascii_subject(
+                    if !Self::target_matches_subject(
+                        &subject,
                         &subject_tokens,
                         &result.title,
                         &result.url,
@@ -4008,31 +4026,56 @@ mod orchestration_tests {
     #[test]
     fn official_lookup_skips_unrelated_ascii_subjects() {
         let flask = vec!["flask".to_string()];
-        assert!(!Searcher::target_matches_ascii_subject(
+        assert!(!Searcher::target_matches_subject(
+            "flask",
             &flask,
             "FreeBSD",
             "https://en.wikipedia.org/wiki/FreeBSD"
         ));
-        assert!(Searcher::target_matches_ascii_subject(
+        assert!(Searcher::target_matches_subject(
+            "flask",
             &flask,
             "Flask (web framework)",
             "https://en.wikipedia.org/wiki/Flask_(web_framework)"
         ));
         let openai = vec!["openai".to_string()];
-        assert!(!Searcher::target_matches_ascii_subject(
+        assert!(!Searcher::target_matches_subject(
+            "openai",
             &openai,
             "Google Cloud",
             "https://en.wikipedia.org/wiki/Google_Cloud_Platform"
         ));
-        assert!(Searcher::target_matches_ascii_subject(
+        assert!(Searcher::target_matches_subject(
+            "openai",
             &openai,
             "OpenAI",
             "https://en.wikipedia.org/wiki/OpenAI"
         ));
-        assert!(Searcher::target_matches_ascii_subject(
+        assert!(Searcher::target_matches_subject(
+            "国税庁",
             &[],
             "国税庁",
             "https://ja.wikipedia.org/wiki/%E5%9B%BD%E7%A8%8E%E5%BA%81"
+        ));
+    }
+
+    #[test]
+    fn official_lookup_requires_a_cjk_subject_match() {
+        let subject = crate::official::official_search_term("ソニー 公式サイト");
+        let matches = |title: &str| {
+            let url = format!(
+                "https://ja.wikipedia.org/wiki/{}",
+                crate::engine::util::encode(title)
+            );
+            Searcher::target_matches_subject(&subject, &[], title, &url)
+        };
+        assert!(matches("ソニー"));
+        assert!(!matches("ソニック"));
+        assert!(!Searcher::target_matches_subject(
+            "",
+            &[],
+            "ソニー",
+            "https://ja.wikipedia.org/wiki/x"
         ));
     }
 

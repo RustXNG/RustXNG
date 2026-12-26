@@ -332,17 +332,21 @@ pub fn official_entity_search_url(query: &str, language: &str) -> Option<String>
     (!term.is_empty()).then(|| wbsearchentities_url(&term, language))
 }
 
-fn label_matches_term(label: &str, term: &str) -> bool {
+/// Checks that `label` names `term`, allowing CJK compound continuations.
+pub(crate) fn label_matches_term(label: &str, term: &str) -> bool {
     let label = label.to_lowercase();
     let term = term.to_lowercase();
     // Keep hyphenated names intact so a shared prefix cannot identify a different entity.
+    // Japanese compounds ("ソニーグループ") have no separator after the name.
+    let compounds = term.chars().next_back().is_some_and(|c| !c.is_ascii());
     label.match_indices(&term).any(|(start, _)| {
-        let boundary = |c: char| c.is_whitespace() || "(),（）".contains(c);
+        let boundary = |c: char| c.is_whitespace() || "(),（）・".contains(c);
         label[..start].chars().next_back().is_none_or(boundary)
-            && label[start + term.len()..]
-                .chars()
-                .next()
-                .is_none_or(boundary)
+            && (compounds
+                || label[start + term.len()..]
+                    .chars()
+                    .next()
+                    .is_none_or(boundary))
     })
 }
 
@@ -919,6 +923,10 @@ mod tests {
         );
         assert!(!label_matches_term("韓国気象庁", "気象庁"));
         assert!(label_matches_term("気象庁（日本）", "気象庁"));
+        assert!(label_matches_term("ソニーグループ", "ソニー"));
+        assert!(label_matches_term("ソニー・ミュージック", "ソニー"));
+        assert!(!label_matches_term("ソニック", "ソニー"));
+        assert!(!label_matches_term("Vercel-Villedieu-le-Camp", "vercel"));
     }
 
     #[test]

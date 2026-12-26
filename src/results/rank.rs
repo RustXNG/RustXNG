@@ -19,6 +19,54 @@ use serde::{Deserialize, Serialize};
 /// and CJK bigrams split at whitespace, punctuation, and script boundaries).
 pub fn query_terms(text: &str) -> Vec<String> {
     let lower = text.to_lowercase();
+    let terms = terms_of(&strip_official_filler(&lower));
+    // A bare "公式" query has nothing else to rank by.
+    if terms.is_empty() {
+        terms_of(&lower)
+    } else {
+        terms
+    }
+}
+
+/// Drops official-site intent words, which third-party titles repeat freely.
+fn strip_official_filler(lower: &str) -> String {
+    let mut kept = Vec::new();
+    let mut after_official = false;
+    for word in lower.split(|c: char| !c.is_alphanumeric()) {
+        if word.is_empty() {
+            continue;
+        }
+        if after_official
+            && matches!(
+                word,
+                "site" | "website" | "homepage" | "サイト" | "ページ" | "ホームページ" | "hp"
+            )
+        {
+            after_official = false;
+            continue;
+        }
+        let compound = ["公式ホームページ", "公式サイト", "公式ページ", "公式hp"]
+            .iter()
+            .find_map(|suffix| word.strip_suffix(suffix));
+        // "の公式" usually means a formula, and "非公式" means unofficial.
+        let stem = compound.or_else(|| {
+            word.strip_suffix("公式")
+                .filter(|stem| !stem.ends_with(['の', '非']))
+        });
+        after_official = word == "official" || stem.is_some();
+        let word = match stem {
+            Some(stem) if !stem.ends_with('非') => stem.strip_suffix('の').unwrap_or(stem),
+            _ if word == "official" => "",
+            _ => word,
+        };
+        if !word.is_empty() {
+            kept.push(word);
+        }
+    }
+    kept.join(" ")
+}
+
+fn terms_of(lower: &str) -> Vec<String> {
     let mut terms: Vec<String> = Vec::new();
     for word in lower.split(|character: char| !character.is_alphanumeric()) {
         if word.is_empty() {
@@ -174,10 +222,15 @@ fn relevance(url: &str, title: &str, content: &str, terms: &[String]) -> f64 {
     if terms.is_empty() {
         return 0.0;
     }
-    prepared_relevance(url, &PreparedText::new(url, title, content), terms)
+    prepared_relevance(url, &PreparedText::new(url, title, content), terms, false)
 }
 
-fn prepared_relevance(url: &str, text: &PreparedText, terms: &[String]) -> f64 {
+fn prepared_relevance(
+    url: &str,
+    text: &PreparedText,
+    terms: &[String],
+    official_site: bool,
+) -> f64 {
     if terms.is_empty() {
         return 0.0;
     }
@@ -196,11 +249,16 @@ fn prepared_relevance(url: &str, text: &PreparedText, terms: &[String]) -> f64 {
             .filter(|segment| !segment.is_empty())
             .count()
     };
-    let depth_bonus = if path_depth == 0 { 0.0 } else { 0.35 };
     let heading_hits = terms
         .iter()
         .filter(|term| matches_term(heading, term.as_str()))
         .count();
+    // An official site is normally a homepage, so depth must not count against it.
+    let depth_bonus = if path_depth == 0 && !(official_site && heading_hits > 0) {
+        0.0
+    } else {
+        0.35
+    };
     let heading_coverage = heading_hits as f64 / terms.len() as f64;
     // The snippet is what the agent actually reads. A page whose text talks
     // about the query is a better answer than a page that only mentions it in
@@ -502,9 +560,10 @@ pub(super) fn score_candidate(
     let authority_weight = bounded(options.authority);
     let text = (!terms.is_empty() || text_weight > 0.0)
         .then(|| PreparedText::new(&result.url, &result.title, &result.content));
-    let rel = text
-        .as_ref()
-        .map_or(0.0, |text| prepared_relevance(&result.url, text, terms));
+    let rel = text.as_ref().map_or(0.0, |text| {
+        let official = result.engines.iter().any(|e| e == "official site");
+        prepared_relevance(&result.url, text, terms, official)
+    });
     // Scale existing coverage so a guide with no matches earns nothing.
     let guide_factor = if signals.introductory && text.as_ref().is_some_and(guide_page) {
         1.02
@@ -3015,6 +3074,52 @@ mod tests {
         assert!(!matches_term("https://github.com/org/repo", "git"));
         assert!(matches_term("https://git-scm.com/docs/git-rebase", "git"));
         assert!(!matches_term("https://google.com/", "go"));
+    }
+
+    #[test]
+    fn official_filler_is_not_a_ranking_term() {
+        assert_eq!(query_terms("JAXA 公式サイト"), ["jaxa"]);
+        assert_eq!(query_terms("JAXA official website"), ["jaxa"]);
+        assert_eq!(query_terms("JAXA公式"), ["jaxa"]);
+        assert_eq!(query_terms("鉄 公式"), ["鉄"]);
+        assert!(!query_terms("公式").is_empty());
+        assert!(!query_terms("official site").is_empty());
+        assert!(query_terms("面積の公式").contains(&"公式".to_string()));
+        assert!(query_terms("非公式 wiki").contains(&"公式".to_string()));
+    }
+
+    #[test]
+    fn official_homepage_outscores_third_party_official_roundup() {
+        let query = "JAXA 公式サイト";
+        let score = |url: &str, title: &str, engine: &str| {
+            let hit = SearchResult {
+                url: url.into(),
+                title: title.into(),
+                engines: vec![engine.into()],
+                ..SearchResult::default()
+            };
+            let options = RankingOptions {
+                relevance: 1.0,
+                authority: 1.0,
+                consensus: 1.0,
+                text_match: 1.0,
+            };
+            let signals = RankingSignals::new(query, None);
+            let terms = query_terms(query);
+            score_candidate(&hit, 1.0, &terms, query, &options, &signals, Utc::now()).1
+        };
+        let official = score(
+            "https://www.jaxa.jp/",
+            "JAXA (official website)",
+            "official site",
+        );
+        let roundup = score(
+            "https://example.com/matome/jaxa",
+            "JAXA｜公式サイトまとめ",
+            "bing",
+        );
+        assert!(official.relevance >= roundup.relevance);
+        assert!(official.total() > roundup.total());
     }
 
     #[test]
