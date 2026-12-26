@@ -216,7 +216,10 @@ async fn protect(
         } else {
             (
                 axum::http::StatusCode::UNAUTHORIZED,
-                "Authorization: Bearer <token> is required",
+                [(axum::http::header::WWW_AUTHENTICATE, "Bearer")],
+                axum::Json(serde_json::json!({
+                    "error": "Authorization: Bearer <token> is required"
+                })),
             )
                 .into_response()
         }
@@ -358,6 +361,25 @@ mod tests {
         let before = state.searcher.metrics.snapshot();
         let response = initialize(&app).await;
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            response
+                .headers()
+                .get(axum::http::header::WWW_AUTHENTICATE)
+                .and_then(|value| value.to_str().ok()),
+            Some("Bearer")
+        );
+        assert_eq!(
+            response
+                .headers()
+                .get(axum::http::header::CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok()),
+            Some("application/json")
+        );
+        let body = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert!(json["error"].is_string(), "{json}");
         assert_eq!(
             state.searcher.metrics.snapshot().response_4xx,
             before.response_4xx + 1

@@ -41,7 +41,7 @@ pub struct AppState {
     pub searcher: Arc<Searcher>,
     /// Overrides the settings base URL (used by the tests).
     pub base_url: Option<String>,
-    /// Bot detection / rate limiter (\`server.limiter\`).
+    /// Bot detection / rate limiter (`server.limiter`).
     pub limiter: Arc<limiter::Limiter>,
     /// Turns true when the server starts to stop, so open streams can finish.
     pub shutdown: watch::Receiver<bool>,
@@ -282,9 +282,8 @@ async fn format_extractor_errors(
     request: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
-    // JSON callers get JSON errors: an explicit `format=json`, or a route
-    // that only ever answers JSON (`/scrape`'s POST body parses a JSON
-    // payload, so its rejections must not fall back to plain text).
+    // JSON callers get JSON errors: an explicit `format=json`, a JSON-only
+    // route, or `POST /search` whose extractor rejections have no HTML view.
     let wants_json =
         url::form_urlencoded::parse(request.uri().query().unwrap_or_default().as_bytes())
             .any(|(name, value)| name == "format" && value == "json")
@@ -292,7 +291,8 @@ async fn format_extractor_errors(
             || matches!(
                 request.uri().path(),
                 "/scrape" | "/crawl" | "/map" | "/extract" | "/research" | "/autocompleter"
-            );
+            )
+            || (request.method() == axum::http::Method::POST && request.uri().path() == "/search");
     let response = next.run(request).await;
     if !wants_json {
         return response;
@@ -738,4 +738,75 @@ pub fn category_views(searcher: &Searcher, selected: &[String]) -> Vec<CategoryV
             name,
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+    use tower::ServiceExt as _;
+
+    fn test_app() -> Router {
+        let mut settings = Settings::defaults();
+        settings.search.wikipedia_index_path.clear();
+        settings.search.local_index_path.clear();
+        settings.engines.clear();
+        settings.server.secret_key = "web-test".into();
+        let searcher = Searcher::new(settings).unwrap();
+        router(AppState::new(searcher))
+    }
+
+    #[tokio::test]
+    async fn post_search_extractor_rejections_return_structured_json() {
+        let app = test_app();
+
+        let oversized = axum::http::Request::builder()
+            .method("POST")
+            .uri("/search")
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from(format!(
+                "q={}",
+                "a".repeat(MAX_REQUEST_BODY + 1)
+            )))
+            .unwrap();
+        let resp = app.clone().oneshot(oversized).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(resp.headers()[header::CONTENT_TYPE], "application/json");
+        let body = axum::body::to_bytes(resp.into_body(), 8 * 1024)
+            .await
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["error_kind"], "validation");
+        assert!(json["error"].is_string());
+
+        let wrong_type = axum::http::Request::builder()
+            .method("POST")
+            .uri("/search")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(r#"{"q":"rust"}"#))
+            .unwrap();
+        let resp = app.clone().oneshot(wrong_type).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+        assert_eq!(resp.headers()[header::CONTENT_TYPE], "application/json");
+        let body = axum::body::to_bytes(resp.into_body(), 8 * 1024)
+            .await
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["error_kind"], "validation");
+
+        let bad_form = axum::http::Request::builder()
+            .method("POST")
+            .uri("/search")
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from("q=rust&pageno=abc"))
+            .unwrap();
+        let resp = app.oneshot(bad_form).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(resp.headers()[header::CONTENT_TYPE], "application/json");
+        let body = axum::body::to_bytes(resp.into_body(), 8 * 1024)
+            .await
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["error_kind"], "validation");
+    }
 }

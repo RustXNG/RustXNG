@@ -66,11 +66,34 @@ fn keywords(text: &str) -> String {
     let words: Vec<&str> = text
         .split_whitespace()
         .map(|word| {
-            word.trim_end_matches(['?', '？', '。'])
-                .trim_end_matches("について")
-                .trim_end_matches("とは")
+            let word = word.trim_end_matches(['?', '？', '。', '!', '！']);
+            // Truncate at "について" since Japanese request phrasing follows the topic noun.
+            let word = match word.find("について") {
+                Some(at) => &word[..at],
+                None => word,
+            };
+            let mut trimmed = word;
+            for suffix in ["とは何ですか", "とはなんですか", "とは何か", "とは"]
+            {
+                if let Some(stem) = trimmed.strip_suffix(suffix) {
+                    trimmed = stem;
+                }
+            }
+            trimmed
         })
-        .filter(|word| !matches!(*word, "" | "おすすめ" | "本" | "書籍"))
+        .filter(|word| {
+            !matches!(
+                *word,
+                "" | "おすすめ"
+                    | "本"
+                    | "書籍"
+                    | "調べる"
+                    | "調べて"
+                    | "調べたい"
+                    | "とは"
+                    | "について"
+            )
+        })
         .collect();
     if words.is_empty() {
         text.trim().to_string()
@@ -379,6 +402,11 @@ mod tests {
             request.url,
             format!("{SEARCH_URL}?any=%E6%A9%9F%E6%A2%B0%E5%AD%A6%E7%BF%92&cnt=20")
         );
+        assert_eq!(keywords("夏目漱石について調べる"), "夏目漱石");
+        assert_eq!(keywords("夏目漱石 について調べる"), "夏目漱石");
+        assert_eq!(keywords("夏目漱石について調べる 作品"), "夏目漱石 作品");
+        assert_eq!(keywords("夏目漱石について"), "夏目漱石");
+        assert_eq!(keywords("夏目漱石とは何か？"), "夏目漱石");
     }
 
     #[test]
