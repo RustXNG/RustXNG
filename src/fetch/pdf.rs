@@ -2,6 +2,7 @@
 
 use std::io::{Seek, Write};
 use std::process::Stdio;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use tokio::io::AsyncReadExt;
@@ -11,6 +12,8 @@ const MAX_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
 const DEFAULT_EXTRACT_TIMEOUT_SECS: u64 = 15;
 const MIN_EXTRACT_TIMEOUT_SECS: u64 = 1;
 const MAX_EXTRACT_TIMEOUT_SECS: u64 = 300;
+/// Longer fragments are not words; the cap keeps dehyphenation linear.
+const MAX_WORD_CHARS: usize = 64;
 
 fn extract_timeout() -> Duration {
     parse_extract_timeout(std::env::var("RUSTXNG_PDF_TIMEOUT_SECS").ok().as_deref())
@@ -40,33 +43,51 @@ pub struct PdfDocument {
 }
 
 pub(crate) async fn extract(bytes: Vec<u8>, max_chars: usize) -> Result<String, String> {
-    let document =
-        extract_document_with_command(bytes, usize::MAX, Command::new("pdftotext")).await?;
-    // The legacy reader API is a flat text stream; paragraph structure remains
-    // available through extract_document for structured callers.
-    let text = crate::content::normalise(&document.text);
-    if text.is_empty() {
-        return Err("PDF has no extractable text; scanned documents require OCR".into());
-    }
-    Ok(crate::content::truncate(&text, max_chars))
+    extract_with_command(bytes, max_chars, Command::new("pdftotext")).await
 }
 
 pub async fn extract_document(bytes: Vec<u8>, max_chars: usize) -> Result<PdfDocument, String> {
     extract_document_with_command(bytes, max_chars, Command::new("pdftotext")).await
 }
 
-#[cfg(test)]
 async fn extract_with_command(
     bytes: Vec<u8>,
     max_chars: usize,
     command: Command,
 ) -> Result<String, String> {
-    let document = extract_document_with_command(bytes, usize::MAX, command).await?;
+    let raw = extract_raw_text(bytes, command).await?;
+    post_process(extract_timeout(), move || flat_text(&raw, max_chars)).await
+}
+
+async fn extract_document_with_command(
+    bytes: Vec<u8>,
+    max_chars: usize,
+    command: Command,
+) -> Result<PdfDocument, String> {
+    let raw = extract_raw_text(bytes, command).await?;
+    post_process(extract_timeout(), move || pdf_pages(&raw, max_chars)).await
+}
+
+// The legacy reader API is a flat text stream; paragraph structure remains
+// available through extract_document for structured callers.
+fn flat_text(raw: &str, max_chars: usize) -> Result<String, String> {
+    let document = pdf_pages(raw, usize::MAX)?;
     let text = crate::content::normalise(&document.text);
     if text.is_empty() {
         return Err("PDF has no extractable text; scanned documents require OCR".into());
     }
     Ok(crate::content::truncate(&text, max_chars))
+}
+
+/// Runs CPU-bound text cleanup off the async workers, within `timeout`.
+async fn post_process<T: Send + 'static>(
+    timeout: Duration,
+    work: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tokio::time::timeout(timeout, tokio::task::spawn_blocking(work))
+        .await
+        .map_err(|_| "PDF text post-processing timed out".to_string())?
+        .map_err(|error| format!("PDF text post-processing failed: {error}"))?
 }
 
 pub(super) fn safe_child_env(command: &mut Command) -> &mut Command {
@@ -102,11 +123,7 @@ pub(super) fn safe_child_env(command: &mut Command) -> &mut Command {
     )
 }
 
-async fn extract_document_with_command(
-    bytes: Vec<u8>,
-    max_chars: usize,
-    mut command: Command,
-) -> Result<PdfDocument, String> {
+async fn extract_raw_text(bytes: Vec<u8>, mut command: Command) -> Result<String, String> {
     let input = tokio::task::spawn_blocking(move || {
         let mut input = tempfile::tempfile()?;
         input.write_all(&bytes)?;
@@ -131,8 +148,7 @@ async fn extract_document_with_command(
             }
         })?;
     let bytes = collect_output(&mut child, extract_timeout(), MAX_OUTPUT_BYTES).await?;
-    let text = String::from_utf8(bytes).map_err(|_| "PDF extractor returned invalid UTF-8")?;
-    pdf_pages(&text, max_chars)
+    String::from_utf8(bytes).map_err(|_| "PDF extractor returned invalid UTF-8".to_string())
 }
 
 fn pdf_pages(extracted: &str, max_chars: usize) -> Result<PdfDocument, String> {
@@ -225,22 +241,9 @@ fn join_hyphen_wrap(joined: &mut String, next: &str) -> bool {
     if !before.chars().last().is_some_and(|c| c.is_alphabetic()) {
         return false;
     }
-    let left_start = before
-        .char_indices()
-        .rev()
-        .take_while(|(_, c)| c.is_alphabetic())
-        .last()
-        .map(|(index, _)| index)
-        .unwrap_or(before.len());
-    let right_end = next
-        .char_indices()
-        .take_while(|(_, c)| c.is_alphabetic())
-        .last()
-        .map(|(index, c)| index + c.len_utf8())
-        .unwrap_or(0);
     let remove = hyphen == '\u{ad}'
         || (first.is_alphabetic()
-            && merged_word_evidence(&before[left_start..], &next[..right_end]));
+            && merged_word_evidence(trailing_word(before), leading_word(next)));
     if remove {
         joined.truncate(stem_end);
     }
@@ -248,16 +251,42 @@ fn join_hyphen_wrap(joined: &mut String, next: &str) -> bool {
     true
 }
 
+// One char past the cap is kept so oversized fragments stay detectably long.
+fn trailing_word(text: &str) -> &str {
+    let start = text
+        .char_indices()
+        .rev()
+        .take(MAX_WORD_CHARS + 1)
+        .take_while(|(_, c)| c.is_alphabetic())
+        .last()
+        .map_or(text.len(), |(index, _)| index);
+    &text[start..]
+}
+
+fn leading_word(text: &str) -> &str {
+    let end = text
+        .char_indices()
+        .take(MAX_WORD_CHARS + 1)
+        .take_while(|(_, c)| c.is_alphabetic())
+        .last()
+        .map_or(0, |(index, c)| index + c.len_utf8());
+    &text[..end]
+}
+
 fn merged_word_evidence(left: &str, right: &str) -> bool {
-    if left.chars().count() < 2
-        || right.chars().count() < 2
+    static ENCODING: OnceLock<&tiktoken::CoreBpe> = OnceLock::new();
+    let lengths = 2..=MAX_WORD_CHARS;
+    if !lengths.contains(&left.chars().count())
+        || !lengths.contains(&right.chars().count())
         || !left.chars().all(|c| c.is_lowercase() && c.is_alphabetic())
         || !right.chars().all(|c| c.is_lowercase() && c.is_alphabetic())
     {
         return false;
     }
     let merged = format!("{left}{right}");
-    let encoding = tiktoken::get_encoding("cl100k_base").expect("bundled cl100k_base encoding");
+    let encoding = ENCODING.get_or_init(|| {
+        tiktoken::get_encoding("cl100k_base").expect("bundled cl100k_base encoding")
+    });
     // A true word compresses better as one piece; a compound remains most
     // efficient as its two independent parts.
     encoding.count(&merged) < encoding.count(left) + encoding.count(right)
@@ -324,6 +353,55 @@ mod tests {
         assert_eq!(clean_pdf_page("well-\nknown"), "well-known");
         assert_eq!(clean_pdf_page("long-\nterm"), "long-term");
         assert_eq!(clean_pdf_page("total -\n42"), "total - 42");
+    }
+
+    #[test]
+    fn oversized_fragments_are_not_tokenized_as_words() {
+        let stem = "a".repeat(MAX_WORD_CHARS + 1);
+        assert_eq!(
+            trailing_word(&format!("x {stem}{stem}")).len(),
+            MAX_WORD_CHARS + 1
+        );
+        assert_eq!(leading_word(&stem.repeat(2)).len(), MAX_WORD_CHARS + 1);
+        assert_eq!(
+            clean_pdf_page(&format!("{stem}-\nment")),
+            format!("{stem}-ment")
+        );
+    }
+
+    #[test]
+    fn hyphen_wrapped_text_is_processed_in_linear_time() {
+        // Load the vocabulary outside the timed section.
+        assert_eq!(clean_pdf_page("docu-\nment"), "document");
+        // These runs merge into an ever longer word, quadratic without the cap.
+        let line = format!("{}-\n", "a".repeat(39));
+        let page = format!("{}end", line.repeat(2_000));
+        let started = std::time::Instant::now();
+        let document = pdf_pages(&page, usize::MAX).unwrap();
+        let elapsed = started.elapsed();
+        assert!(document.text.ends_with("end"));
+        assert!(elapsed < Duration::from_millis(250), "took {elapsed:?}");
+    }
+
+    #[tokio::test]
+    async fn post_processing_is_bounded_and_off_the_async_worker() {
+        let worker = std::thread::current().id();
+        let other = post_process(Duration::from_secs(5), move || {
+            Ok(std::thread::current().id())
+        })
+        .await
+        .unwrap();
+        assert_ne!(other, worker);
+
+        let (release, blocked) = std::sync::mpsc::channel::<()>();
+        let error = post_process(Duration::from_millis(20), move || {
+            let _ = blocked.recv_timeout(Duration::from_secs(5));
+            Ok(())
+        })
+        .await
+        .unwrap_err();
+        assert!(error.contains("timed out"), "{error}");
+        drop(release);
     }
 
     #[test]

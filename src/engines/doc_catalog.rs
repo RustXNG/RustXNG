@@ -369,6 +369,7 @@ fn varint_len(value: u32) -> u32 {
 }
 
 /// Writes `value` at `out[at..]` and returns the offset after it.
+#[cfg(test)]
 fn put_varint(out: &mut [u8], mut at: usize, mut value: u32) -> usize {
     while value >= 0x80 {
         out[at] = value as u8 | 0x80;
@@ -677,8 +678,9 @@ fn tokens(text: &str) -> Vec<String> {
         .collect()
 }
 
+static LOADED: OnceLock<Option<Catalog>> = OnceLock::new();
+
 fn catalog() -> Option<&'static Catalog> {
-    static LOADED: OnceLock<Option<Catalog>> = OnceLock::new();
     LOADED.get_or_init(|| load(CATALOG)).as_ref()
 }
 
@@ -688,6 +690,15 @@ fn load(compressed: &[u8]) -> Option<Catalog> {
         .ok()
 }
 
+const CHUNK_CAP: usize = 11;
+
+// Linked varint chunk keeping total size at 16 bytes with zero padding.
+struct PostingChunk {
+    next: u32,
+    len: u8,
+    data: [u8; CHUNK_CAP],
+}
+
 #[derive(Clone, Copy, Default)]
 struct Term {
     start: u32,
@@ -695,6 +706,8 @@ struct Term {
     /// Encoded posting bytes; 0 marks a free slot.
     size: u32,
     last: u32,
+    head: u32,
+    tail: u32,
 }
 
 impl Term {
@@ -703,15 +716,43 @@ impl Term {
     }
 }
 
-// Linear probing keeps all temporary keys in one byte arena.
+// Linear probing keeps all temporary keys and varints in flat arenas.
 #[derive(Default)]
 struct Counts {
     bytes: Vec<u8>,
     slots: Vec<Term>,
+    chunks: Vec<PostingChunk>,
     len: usize,
 }
 
 impl Counts {
+    fn push_varint(&mut self, tail: &mut u32, mut value: u32) {
+        while value >= 0x80 {
+            self.push_byte(tail, value as u8 | 0x80);
+            value >>= 7;
+        }
+        self.push_byte(tail, value as u8);
+    }
+
+    fn push_byte(&mut self, tail: &mut u32, byte: u8) {
+        if usize::from(self.chunks[*tail as usize].len) < CHUNK_CAP {
+            let chunk = &mut self.chunks[*tail as usize];
+            chunk.data[usize::from(chunk.len)] = byte;
+            chunk.len += 1;
+        } else {
+            let next = self.chunks.len() as u32;
+            self.chunks[*tail as usize].next = next;
+            let mut data = [0; CHUNK_CAP];
+            data[0] = byte;
+            self.chunks.push(PostingChunk {
+                next: u32::MAX,
+                len: 1,
+                data,
+            });
+            *tail = next;
+        }
+    }
+
     fn slot(&self, word: &[u8]) -> usize {
         let mut hasher = DefaultHasher::new();
         hasher.write(word);
@@ -735,39 +776,58 @@ impl Counts {
         }
         let start = self.bytes.len() as u32;
         let i = self.slot(word);
-        let slot = &mut self.slots[i];
-        if slot.size == 0 {
-            *slot = Term {
+        let (delta, mut tail) = if self.slots[i].size == 0 {
+            let head = self.chunks.len() as u32;
+            self.chunks.push(PostingChunk {
+                next: u32::MAX,
+                len: 0,
+                data: [0; CHUNK_CAP],
+            });
+            self.slots[i] = Term {
                 start,
                 end: start + word.len() as u32,
                 size: varint_len(value),
                 last: value,
+                head,
+                tail: head,
             };
             self.bytes.extend_from_slice(word);
             self.len += 1;
+            (value, head)
         } else {
-            slot.size += varint_len(value - slot.last);
+            let slot = &mut self.slots[i];
+            let delta = value - slot.last;
+            slot.size += varint_len(delta);
             slot.last = value;
-        }
+            (delta, slot.tail)
+        };
+        self.push_varint(&mut tail, delta);
+        self.slots[i].tail = tail;
     }
 
-    /// Fills the dictionary and returns where each term's postings start.
-    fn finish(mut self, catalog: &mut Catalog) -> Vec<u32> {
+    /// Fills the dictionary and postings in one pass.
+    fn finish(mut self, catalog: &mut Catalog) {
         self.slots.retain(|t| t.size != 0);
         self.slots.sort_unstable_by_key(|t| t.word(&self.bytes));
+        let total: usize = self.slots.iter().map(|t| t.size as usize).sum();
         catalog.terms = Vec::with_capacity(self.bytes.len());
         catalog.term_starts = Vec::with_capacity(self.len + 1);
-        let mut offsets = Vec::with_capacity(self.len + 1);
-        let mut offset = 0;
+        catalog.posting_starts = Vec::with_capacity(self.len + 1);
+        let mut postings = Vec::with_capacity(total);
         for term in self.slots {
             catalog.term_starts.push(catalog.terms.len() as u32);
             catalog.terms.extend_from_slice(term.word(&self.bytes));
-            offsets.push(offset);
-            offset += term.size;
+            catalog.posting_starts.push(postings.len() as u32);
+            let mut cur = term.head;
+            while cur != u32::MAX {
+                let chunk = &self.chunks[cur as usize];
+                postings.extend_from_slice(&chunk.data[..usize::from(chunk.len)]);
+                cur = chunk.next;
+            }
         }
         catalog.term_starts.push(catalog.terms.len() as u32);
-        offsets.push(offset);
-        offsets
+        catalog.posting_starts.push(postings.len() as u32);
+        catalog.postings = postings.into_boxed_slice();
     }
 }
 
@@ -861,6 +921,50 @@ fn entry_key(url: &str, row: u32) -> EntryKey {
     )
 }
 
+struct PendingRow {
+    project: usize,
+    url: String,
+    title: String,
+    flags: u8,
+}
+
+fn flush_blocks(
+    catalog: &mut Catalog,
+    pending: &mut Vec<PendingRow>,
+    block: &mut Vec<u8>,
+    blocks: &mut Vec<u8>,
+    flush_tail: bool,
+) -> io::Result<()> {
+    let mut flushed = 0;
+    while pending.len() - flushed >= BLOCK_ROWS || (flush_tail && flushed < pending.len()) {
+        let count = (pending.len() - flushed).min(BLOCK_ROWS);
+        block.clear();
+        for item in &pending[flushed..flushed + count] {
+            let mut flags = item.flags;
+            let mut suffix = &item.url[catalog.projects[item.project].prefix.len()..];
+            if let Some(short) = suffix.strip_suffix(".html") {
+                flags |= HTML;
+                suffix = short;
+            }
+            catalog.row_flags.push(flags);
+            let offset =
+                u16::try_from(block.len()).map_err(|_| io::Error::other("oversized rows"))?;
+            catalog.block_row_offsets.push(offset);
+            block.extend_from_slice(suffix.as_bytes());
+            block.push(b'\t');
+            block.extend_from_slice(item.title.as_bytes());
+        }
+        let mut encoder =
+            flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(block)?;
+        catalog.block_starts.push(blocks.len() as u32);
+        blocks.extend_from_slice(&encoder.finish()?);
+        flushed += count;
+    }
+    pending.drain(..flushed);
+    Ok(())
+}
+
 fn index<R: BufRead>(reader: impl Fn() -> R) -> io::Result<Catalog> {
     let mut catalog = Catalog::default();
     let mut counts = Counts::default();
@@ -870,8 +974,16 @@ fn index<R: BufRead>(reader: impl Fn() -> R) -> io::Result<Catalog> {
     let mut groups: HashMap<Box<str>, u16> = HashMap::new();
     // Sized once: regrowing load buffers leaves freed pages resident.
     let mut symbols: HashMap<u32, u16> = HashMap::with_capacity(1 << 16);
-    let rows = read_rows(reader(), |row, record| {
+    // Buffer only the active project plus a partial block until its prefix stabilizes.
+    let mut pending: Vec<PendingRow> = Vec::new();
+    let mut block = Vec::new();
+    let mut blocks = Vec::new();
+    read_rows(reader(), |row, record| {
         if row == 0 || current != record.names {
+            if let Some(previous) = catalog.projects.last_mut() {
+                previous.prefix = prefix.as_str().into();
+                flush_blocks(&mut catalog, &mut pending, &mut block, &mut blocks, false)?;
+            }
             current.clear();
             current.push_str(record.names);
             let id = catalog.projects.len();
@@ -882,9 +994,6 @@ fn index<R: BufRead>(reader: impl Fn() -> R) -> io::Result<Catalog> {
                 catalog.groups.push(record.names.into());
                 (catalog.groups.len() - 1) as u16
             });
-            if let Some(previous) = catalog.projects.last_mut() {
-                previous.prefix = prefix.as_str().into();
-            }
             prefix.clear();
             prefix.push_str(record.url);
             catalog.projects.push(Project {
@@ -894,6 +1003,7 @@ fn index<R: BufRead>(reader: impl Fn() -> R) -> io::Result<Catalog> {
             });
             entry_keys.push([None, None]);
         }
+        let project_id = catalog.projects.len() - 1;
         let project = catalog.projects.last_mut().unwrap();
         project.end = row + 1;
         if !record.url.starts_with(&prefix) {
@@ -918,68 +1028,31 @@ fn index<R: BufRead>(reader: impl Fn() -> R) -> io::Result<Catalog> {
         for (start, word) in record.tokens.iter() {
             counts.add(word, (row << 1) | u32::from(start < record.title_end));
         }
+        let mut flags = record.title_count.min(TOKEN_MASK as usize) as u8;
+        if record.japanese {
+            flags |= JAPANESE;
+        }
+        pending.push(PendingRow {
+            project: project_id,
+            url: record.url.to_owned(),
+            title: record.title.to_owned(),
+            flags,
+        });
         Ok(())
     })?;
     if let Some(last) = catalog.projects.last_mut() {
         last.prefix = prefix.as_str().into();
+        flush_blocks(&mut catalog, &mut pending, &mut block, &mut blocks, true)?;
     }
+    catalog.block_starts.push(blocks.len() as u32);
+    catalog.blocks = blocks.into_boxed_slice();
     let mut unique: Vec<(u32, u16)> = symbols
         .into_iter()
         .filter(|&(_, group)| group != AMBIGUOUS)
         .collect();
     unique.sort_unstable();
     (catalog.symbol_hashes, catalog.symbol_groups) = unique.into_iter().unzip();
-    catalog.posting_starts = counts.finish(&mut catalog);
-    let size = catalog.posting_starts.last().copied().unwrap_or_default();
-    let mut postings = vec![0; size as usize].into_boxed_slice();
-    let terms = catalog.posting_starts.len() - 1;
-    let mut cursors = catalog.posting_starts.clone();
-    let mut previous = vec![0; terms];
-    catalog.row_flags = Vec::with_capacity(rows);
-    catalog.block_row_offsets = Vec::with_capacity(rows);
-    catalog.block_starts = Vec::with_capacity(rows.div_ceil(BLOCK_ROWS) + 1);
-    let mut blocks = Vec::with_capacity(rows * 20);
-    let mut block = Vec::new();
-    let mut project = 0;
-    read_rows(reader(), |row, record| {
-        if row == catalog.projects[project].end {
-            project += 1;
-        }
-        for (start, word) in record.tokens.iter() {
-            let id = catalog.term_id(word).unwrap();
-            let value = (row << 1) | u32::from(start < record.title_end);
-            let end = put_varint(&mut postings, cursors[id] as usize, value - previous[id]);
-            cursors[id] = end as u32;
-            previous[id] = value;
-        }
-        let mut flags = record.title_count.min(TOKEN_MASK as usize) as u8;
-        if record.japanese {
-            flags |= JAPANESE;
-        }
-        let mut suffix = &record.url[catalog.projects[project].prefix.len()..];
-        if let Some(short) = suffix.strip_suffix(".html") {
-            flags |= HTML;
-            suffix = short;
-        }
-        catalog.row_flags.push(flags);
-        let offset = u16::try_from(block.len()).map_err(|_| io::Error::other("oversized rows"))?;
-        catalog.block_row_offsets.push(offset);
-        block.extend_from_slice(suffix.as_bytes());
-        block.push(b'\t');
-        block.extend_from_slice(record.title.as_bytes());
-        if catalog.row_flags.len() % BLOCK_ROWS == 0 || catalog.row_flags.len() == rows {
-            let mut encoder =
-                flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
-            encoder.write_all(&block)?;
-            catalog.block_starts.push(blocks.len() as u32);
-            blocks.extend_from_slice(&encoder.finish()?);
-            block.clear();
-        }
-        Ok(())
-    })?;
-    catalog.block_starts.push(blocks.len() as u32);
-    catalog.blocks = blocks.into_boxed_slice();
-    catalog.postings = postings;
+    counts.finish(&mut catalog);
     Ok(catalog)
 }
 
@@ -1721,6 +1794,20 @@ impl DocCatalog {
     }
 }
 
+fn is_applicable_in(loaded: Option<&Option<Catalog>>, query: &Query) -> bool {
+    // Keep uninitialized catalogs off async workers; they enter spawn_blocking instead.
+    let Some(loaded) = loaded else {
+        return true;
+    };
+    loaded.as_ref().is_some_and(|catalog| {
+        let text = query.query_text();
+        !catalog
+            .route(&text, text.chars().any(is_cjk), |_| {})
+            .projects
+            .is_empty()
+    })
+}
+
 impl Engine for DocCatalog {
     fn meta(&self) -> &EngineMeta {
         &self.meta
@@ -1741,13 +1828,7 @@ impl Engine for DocCatalog {
     }
 
     fn is_applicable(&self, query: &Query) -> bool {
-        catalog().is_some_and(|catalog| {
-            let text = query.query_text();
-            !catalog
-                .route(&text, text.chars().any(is_cjk), |_| {})
-                .projects
-                .is_empty()
-        })
+        is_applicable_in(LOADED.get(), query)
     }
 
     fn is_offline(&self) -> bool {
@@ -2426,5 +2507,40 @@ acme\ten\thttps://docs.acme.test/docs/current/index.html\tDocumentation\t
             checked += 1;
         }
         assert!(checked > 20);
+    }
+
+    #[test]
+    fn is_applicable_never_forces_catalog_load_when_uninitialized() {
+        let cell: OnceLock<Option<Catalog>> = OnceLock::new();
+        let registry = crate::engine::EngineRegistry::default();
+        let unrelated = Query::parse("quarterly weather forecast", &registry, &[]);
+        let matching = Query::parse("acme window functions", &registry, &[]);
+
+        assert!(is_applicable_in(cell.get(), &unrelated));
+        assert!(cell.get().is_none());
+
+        let sample = index(|| SAMPLE.as_bytes()).unwrap();
+        let _ = cell.set(Some(sample));
+        assert!(is_applicable_in(cell.get(), &matching));
+        assert!(!is_applicable_in(cell.get(), &unrelated));
+
+        let failed: OnceLock<Option<Catalog>> = OnceLock::new();
+        let _ = failed.set(None);
+        assert!(!is_applicable_in(failed.get(), &matching));
+    }
+
+    #[test]
+    fn index_reads_input_in_a_single_pass() {
+        let calls = std::cell::Cell::new(0);
+        let catalog = index(|| {
+            calls.set(calls.get() + 1);
+            SAMPLE.as_bytes()
+        })
+        .unwrap();
+        assert_eq!(calls.get(), 1);
+        assert_eq!(
+            catalog.search("acme create index")[0].url,
+            "https://docs.acme.test/sql-createindex.html"
+        );
     }
 }

@@ -1648,6 +1648,20 @@ fn classify_intent(
     (best, best_score)
 }
 
+// Strictly PRC-simplified characters absent from Japanese JIS X 0208/0213
+// (retaining `么` from the baseline set for phrases like "为什么").
+const SIMPLIFIED_ZH_CHARS: &str = concat!(
+    "这们说为还过进对问现产经动么样让给吗",
+    "优库语编发页电视频图书习华东车马风龙飞长门间时实统软计设录览资讯户标选择测试错误导载备维络终处块节传输协议认证权钥码锁链",
+    "储盘驱显键译释调报监压缩归删创辑读查询检滤联务练预评损词义类识别仅层团头变办卖员场尔岁岛带应张强归怀态总恶战换摆晓暂术杀杂",
+    "杨栋栏树桥樱欢汉汤济浓涨渐满滥灭灿炼烂热烦烧爱牵牺狮狱猎环疗疯睁砸稳穷竞篮签简紧纠红纤约级纪纯纲纳纵纷纸纹纺纽线组绅细织",
+    "绍结绕绘绝继绩绪续绵综绿缀缘缚缝缴罗罚罢翘职聪肠胜脏脑脸腾舰艳艺苍苏药莲获营萧萨蓝虾蚁蚂虽裤见观规觉订讨训记讲许论访诉诗",
+    "诚话诞该详请诸课谁谈谅谋谓谜谢谨谱贝贞负贡财责贤败货质贪购贯贱贴贵贷贸费贺贼贾贿赋赌赏赐赔赖赚赛赞赢趋躲轨军轩轻较辅辆辈",
+    "辉辩农远违连迟逊递遗邓邮邻郑鉴针钉钙钟钢钦钩钮钱钻铁铃铅铆铜铝银销锋锡锦镁镇镜闪闭闲闷闸闹闻阀阁阅阵阶际陆陈险隐难雾顶项",
+    "顺须顽顾顿颁颂领颇颈颗题额颜颠飘饥饭饮饰饱饼饵饿馆驴驶驻驼驾骂骄验鱼鲁鲜鲤鲸鸟鸡鸣鸭鸿鹅鹰齐齿龄龟卫诊护债润审币汇惩师奖",
+    "毕业硕单乐专剧戏浇墙砖",
+);
+
 /// The language a query's script implies: Japanese kana/CJK, Korean hangul,
 /// or English for everything else. Used when neither the request nor the UI
 /// chose a language.
@@ -1655,29 +1669,7 @@ pub(crate) fn query_language(query: &str) -> &'static str {
     let has_kana = query
         .chars()
         .any(|c| matches!(c as u32, 0x3040..=0x30ff | 0xff61..=0xff9f));
-    let has_simplified_zh = !has_kana
-        && query.chars().any(|c| {
-            matches!(
-                c,
-                '这' | '们'
-                    | '说'
-                    | '为'
-                    | '还'
-                    | '过'
-                    | '进'
-                    | '对'
-                    | '问'
-                    | '现'
-                    | '产'
-                    | '经'
-                    | '动'
-                    | '么'
-                    | '样'
-                    | '让'
-                    | '给'
-                    | '吗'
-            )
-        });
+    let has_simplified_zh = !has_kana && query.chars().any(|c| SIMPLIFIED_ZH_CHARS.contains(c));
     // 没 is also Japanese ("沈没"), so it needs a Chinese phrase around it.
     let has_simplified_zh = has_simplified_zh
         || (!has_kana && ["没有", "没什", "没关"].iter().any(|p| query.contains(p)));
@@ -2443,8 +2435,18 @@ mod tests {
         assert_eq!(query_language("気象庁"), "ja");
         assert_eq!(query_language("什么是向量检索"), "zh");
         assert_eq!(query_language("为什么需要索引"), "zh");
+        assert_eq!(query_language("数据库 索引 优化"), "zh");
+        assert_eq!(query_language("编程语言 教程"), "zh");
         assert_eq!(query_language("これは何ですか"), "ja");
         assert_eq!(query_language("한국어 검색"), "ko");
+        for query in [
+            "東京大学 図書館",
+            "沈没船 引揚",
+            "確定申告 必要書類",
+            "気象庁 天気予報",
+        ] {
+            assert_eq!(query_language(query), "ja", "{query}");
+        }
     }
 
     #[test]

@@ -3,11 +3,12 @@
 # Apply order: the settings Secret first, then this file with service.yaml,
 # pdb.yaml and networkpolicy.yaml.
 #
-# The Secret `rustxng-settings` must contain settings.toml under the key
-# `settings.toml`, including server.secret_key and mcp.auth_token:
-#   kubectl create secret generic rustxng-settings --from-file=settings.toml=settings.toml
+# The Secret `rustxng-settings` must hold a minimal overrides `settings.toml`
+# (do not copy the full default file, or `--profile` defaults are clobbered):
+#   kubectl create secret generic rustxng-settings --from-file=settings.toml=overrides.toml
 # Never commit that file. Internet-facing setup: see deploy/README.md.
-# Set [search].local_index_path = "/var/lib/rustxng/index-docs" in settings.toml.
+# Include [server].secret_key, [mcp].auth_token (if mcp.http = true), and
+# [search].local_index_path = "/var/lib/rustxng/index-docs".
 #
 # The index PVC `rustxng-index` must allow writes by uid/gid 10001 (the
 # image's `searxng` user); set fsGroup: 10001 below so Kubernetes handles it.
@@ -19,14 +20,11 @@ metadata:
   labels:
     app: rustxng
 spec:
-  # MCP HTTP sessions are pod-local: scale out only with mcp.http = false
-  # or an ingress that holds each client on one pod.
+  # MCP HTTP sessions are pod-local and the index PVC is typically ReadWriteOnce.
+  # Recreate avoids multi-attach deadlocks during rollouts.
   replicas: 1
   strategy:
-    type: RollingUpdate
-    rollingUpdate:
-      maxSurge: 1
-      maxUnavailable: 0
+    type: Recreate
   selector:
     matchLabels:
       app: rustxng
@@ -44,8 +42,8 @@ spec:
           type: RuntimeDefault
       containers:
         - name: rustxng
-          # Pin a release or ghcr.io/rustxng/rustxng@sha256:<digest>; RC tags look like :1.4.0-rc.1
-          image: ghcr.io/rustxng/rustxng:1.4.0
+          # Pin a release or ghcr.io/rustxng/rustxng@sha256:<digest>; RC tags look like :1.6.0-rc.1
+          image: ghcr.io/rustxng/rustxng:1.6.0
           # IfNotPresent suits immutable tags and digests; use Always for a tag that can move.
           imagePullPolicy: IfNotPresent
           args: ["--bind", "0.0.0.0", "--port", "29483", "--config", "/app/settings.toml"]
@@ -106,3 +104,4 @@ spec:
         - name: tmp
           emptyDir:
             medium: Memory
+            sizeLimit: 64Mi

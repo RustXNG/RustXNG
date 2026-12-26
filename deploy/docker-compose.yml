@@ -5,21 +5,21 @@
 #
 # Prepare once before `docker compose up`:
 #
-#   cp settings.toml deploy/settings.toml   # then edit deploy/settings.toml
-#   install -d -o 10001 -g 10001 deploy/data  # writable index volume on the host
-#
-# In deploy/settings.toml point the local index at the writable volume:
-#
+#   cat <<'EOF' > deploy/settings.toml
 #   [search]
 #   local_index_path = "/var/lib/rustxng/index-docs"
+#   EOF
+#   install -d -o 10001 -g 10001 deploy/data  # writable index volume on the host
 #
-# Internet-facing instances need the settings listed in deploy/README.md.
+# Put only your overrides in deploy/settings.toml so built-in defaults and
+# `--profile` selection are preserved. Internet-facing instances need the
+# settings listed in deploy/README.md.
 
 services:
   rustxng:
     # Pin a release, never `latest`. Digest form: ghcr.io/rustxng/rustxng@sha256:<digest>
-    # Release candidates use their version tag, e.g. :1.0.0-rc.4
-    image: ghcr.io/rustxng/rustxng:1.4.0
+    # Release candidates use their version tag, e.g. :1.6.0-rc.1
+    image: ghcr.io/rustxng/rustxng:1.6.0
     container_name: rustxng
     restart: unless-stopped
     user: "10001:10001"

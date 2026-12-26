@@ -56,24 +56,32 @@ to `mcp.allowed_hosts`.
 ## Image versions
 
 Pin an immutable release instead of `latest`. The examples use
-`ghcr.io/rustxng/rustxng:1.4.0`; replace it with the release you deploy. For a
+`ghcr.io/rustxng/rustxng:1.6.0`; replace it with the release you deploy. For a
 byte-exact pin use `ghcr.io/rustxng/rustxng@sha256:<digest>`, printed by
-`docker buildx imagetools inspect ghcr.io/rustxng/rustxng:1.4.0`. A release
-candidate is published under its version tag only, for example `:1.4.0-rc.1`,
+`docker buildx imagetools inspect ghcr.io/rustxng/rustxng:1.6.0`. A release
+candidate is published under its version tag only, for example `:1.6.0-rc.1`,
 and never moves `latest`.
 
 ## Docker Compose
 
-Copy the settings with `search.local_index_path` set to the mounted volume.
-Set `secret_key` and review the enabled engines before starting Compose. The
-copy holds secrets; `deploy/.gitignore` keeps it and `data/` out of Git. To
+Defaults and `--profile` provider sets are built into the binary, so put only
+the values you override in `deploy/settings.toml` instead of copying the full
+repository `settings.toml` (which would clobber `--profile` defaults). The
+file holds secrets; `deploy/.gitignore` keeps it and `data/` out of Git. To
 find the proxy address for `trusted_proxies`, run
 `docker network inspect deploy_default` after the first start, read the
 network's gateway, then restart the service.
 
 ```bash
-sed 's|^local_index_path = .*|local_index_path = "/var/lib/rustxng/index-docs"|' \
-  settings.toml > deploy/settings.toml
+cat <<'EOF' > deploy/settings.toml
+[server]
+base_url = "https://search.example.org/"
+secret_key = "replace-with-openssl-rand-hex-32"
+limiter = true
+
+[search]
+local_index_path = "/var/lib/rustxng/index-docs"
+EOF
 install -d -o 10001 -g 10001 deploy/data      # writable index volume (uid of the image user)
 docker compose -f deploy/docker-compose.yml up -d
 docker compose -f deploy/docker-compose.yml ps   # "healthy" once /healthz answers
@@ -89,8 +97,9 @@ resources to 512 MiB / 2 CPUs. The healthcheck runs
 
 ## Docker / Podman single container
 
-In `settings.toml`, set `local_index_path = "/var/lib/rustxng/index-docs"`
-under `[search]` to use the mounted data directory.
+Create a minimal `overrides.toml` setting `local_index_path = "/var/lib/rustxng/index-docs"`
+under `[search]` (and any `[server]` / `[mcp]` overrides) to use the mounted
+data directory without replacing built-in defaults.
 
 ```bash
 install -d -o 10001 -g 10001 ./rustxng-data
@@ -99,11 +108,11 @@ docker run -d --name rustxng \
   --security-opt no-new-privileges:true \
   --cap-drop ALL --read-only --tmpfs /tmp \
   -p 127.0.0.1:29483:29483 \
-  -v "$PWD/settings.toml:/app/settings.toml:ro" \
+  -v "$PWD/overrides.toml:/app/settings.toml:ro" \
   -v "$PWD/rustxng-data:/var/lib/rustxng" \
   -e SEARXNG_SETTINGS_PATH=/app/settings.toml \
   --memory 512m --cpus 2 \
-  ghcr.io/rustxng/rustxng:1.4.0 --bind 0.0.0.0 --port 29483
+  ghcr.io/rustxng/rustxng:1.6.0 --bind 0.0.0.0 --port 29483
 ```
 
 ## systemd
@@ -111,7 +120,7 @@ docker run -d --name rustxng \
 ```bash
 sudo install -m 0644 deploy/systemd/rustxng.service /etc/systemd/system/
 sudo install -d -m 0750 /etc/rustxng
-sudo install -m 0640 settings.toml /etc/rustxng/settings.toml
+sudo install -m 0640 overrides.toml /etc/rustxng/settings.toml
 sudo systemctl daemon-reload && sudo systemctl enable --now rustxng
 ```
 
@@ -124,15 +133,23 @@ in-flight requests to drain, and caps memory at 512 MiB.
 
 ## Kubernetes
 
-All replicas read one `settings.toml` from the Secret `rustxng-settings`, which
-carries `server.secret_key` and `mcp.auth_token`. Prepare a private copy outside
-Git with `search.local_index_path` pointing at the mounted PVC, edit the
-settings listed above, then create the Secret. `mcp.auth_token` has no
-environment variable, so it must be in this file.
+All replicas read one overrides `settings.toml` from the Secret `rustxng-settings`,
+which carries `server.secret_key` and `mcp.auth_token` (if `mcp.http = true`).
+Prepare a minimal private overrides file outside Git with only the keys you
+change (do not copy the entire default `settings.toml`, or `--profile` defaults
+are clobbered). `mcp.auth_token` has no environment variable, so it must be in
+this file.
 
 ```bash
-(umask 077; sed 's|^local_index_path = .*|local_index_path = "/var/lib/rustxng/index-docs"|' \
-  settings.toml > "$HOME/rustxng-k8s.toml")
+(umask 077; cat <<'EOF' > "$HOME/rustxng-k8s.toml"
+[server]
+base_url = "https://search.example.org/"
+secret_key = "replace-with-openssl-rand-hex-32"
+
+[search]
+local_index_path = "/var/lib/rustxng/index-docs"
+EOF
+)
 # edit $HOME/rustxng-k8s.toml
 kubectl create secret generic rustxng-settings \
   --from-file=settings.toml="$HOME/rustxng-k8s.toml"
@@ -159,10 +176,11 @@ Limiter counters are also per pod.
 
 Never publish the port directly. Terminate TLS in front:
 
-- [nginx](proxy/nginx.conf): `proxy_buffering off` for `/research` SSE
-  streaming, forwarded `X-Real-IP` / `X-Forwarded-For` / `X-Forwarded-Proto`
-  headers, and `limit_req` zones (10 r/s API, 5 r/s UI) as a first layer; the
-  server-side `server.limiter` stays on as the second.
+- [nginx](proxy/nginx.conf): `proxy_buffering off` for `/research` and
+  `/mcp` Streamable HTTP/SSE streaming (`proxy_request_buffering off` on `/mcp`),
+  `X-Real-IP` / `X-Forwarded-For` pinned to `$remote_addr`, and `limit_req` zones
+  (10 r/s API, 5 r/s UI) as a first layer; the server-side `server.limiter` stays
+  on as the second.
 - [Caddy](proxy/Caddyfile): `reverse_proxy` with `flush_interval -1` so SSE
   frames stream unbuffered; rate-limit guidance in comments.
 

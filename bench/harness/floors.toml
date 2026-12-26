@@ -7,17 +7,17 @@
 # Metric paths resolve into the run.py JSON report.
 
 [floors]
-"quality.overall.ndcg_at_10" = { min = 0.30 }
-"quality.overall.mrr_at_10" = { min = 0.40 }
+"quality.overall.ndcg_at_10" = { min = 0.85 }
+"quality.overall.mrr_at_10" = { min = 0.85 }
 "quality.overall.precision_at_10" = { min = 0.10 }
 "quality.overall.recall_at_10" = { min = 0.50 }
 "quality.by_lang.en.ndcg_at_10" = { min = 0.30 }
 "quality.by_lang.ja.ndcg_at_10" = { min = 0.30 }
 "quality.by_lang.ko.ndcg_at_10" = { min = 0.30 }
-"dedup.precision" = { min = 0.75 }
-"dedup.recall" = { min = 0.60 }
-"extraction.retention" = { min = 0.60 }
-"extraction.noise_ratio" = { max = 0.20 }
+"dedup.precision" = { min = 0.90 }
+"dedup.recall" = { min = 0.90 }
+"extraction.retention" = { min = 0.90 }
+"extraction.noise_ratio" = { max = 0.10 }
 "citation.accuracy" = { min = 0.75 }
 "citation.conflict_accuracy" = { min = 0.66 }
 "extraction.pages" = { min = 8 }

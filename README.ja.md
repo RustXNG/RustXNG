@@ -174,6 +174,8 @@ stdio の設定例:
 | `scrape_page` | `search` が返した URL から Markdown・メタデータ・リンク・レコード・フィンガープリントを取得。 |
 | `research` | 複数クエリ検索とページ読解・重複除去を行い、`depth >= 2` で根拠を含める。 |
 
+MCP の `initialize` の `instructions` は、有効なプロファイルと実際に回答できる検索元で始まります（例: `Profile: clean. External engines: not used (local-only); local indexes: none.`）。
+
 <details>
 <summary>HTTP トランスポート・トークン予算・安全制限</summary>
 

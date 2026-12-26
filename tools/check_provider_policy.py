@@ -175,7 +175,16 @@ def main() -> None:
     errors = validate(settings, policy, {})
     for profile in ("clean", "full"):
         overlay = tomllib.loads((ROOT / f"settings.{profile}.toml").read_text(encoding="utf-8"))
-        errors.extend(validate(profile_settings(settings, overlay), policy, {}, profile))
+        merged = profile_settings(settings, overlay)
+        errors.extend(validate(merged, policy, {}, profile))
+        if profile == "clean":
+            if merged.get("search", {}).get("mode") != "local_only":
+                errors.append("clean: settings.clean.toml must enforce search.mode = 'local_only'")
+            if any(
+                not e.get("inactive", False) and not e.get("disabled", False)
+                for e in merged["engines"]
+            ):
+                errors.append("clean: settings.clean.toml must enable zero external engines")
     if errors:
         raise SystemExit("\n".join(errors))
     print("Standard, Clean and Full policy checks passed: every enabled entry has a recorded conditional review.")

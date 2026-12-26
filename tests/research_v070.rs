@@ -657,10 +657,21 @@ async fn a_local_only_instance_sends_no_request() {
 #[tokio::test]
 async fn an_engine_free_instance_sends_no_request() {
     let fixture = Fixture::start().await;
+    let mut settings = fixture.settings();
+    settings.engines.clear();
+    settings.search.autocomplete.clear();
+    settings.search.official_sites = false;
+    assert_eq!(settings.search.default_mode(), SearchMode::Hybrid);
+    assert_stays_local(&fixture, settings).await;
+}
+
+#[tokio::test]
+async fn clean_profile_sends_no_request() {
+    let fixture = Fixture::start().await;
     let mut settings = Settings::load_profile(None, Profile::Clean).unwrap();
     settings.search.wikipedia_index_path = String::new();
     settings.server.secret_key = "test".into();
-    assert_eq!(settings.search.default_mode(), SearchMode::Hybrid);
+    assert_eq!(settings.search.default_mode(), SearchMode::LocalOnly);
     assert_stays_local(&fixture, settings).await;
 }
 

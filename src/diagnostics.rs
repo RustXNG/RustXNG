@@ -71,7 +71,7 @@ impl Readiness {
             .filter(|path| !path.is_empty())
             .any(|path| std::path::Path::new(path).join("meta.json").is_file())
         };
-        let local_only = settings.search.mode == Some(SearchMode::LocalOnly);
+        let local_only = settings.search.default_mode() == SearchMode::LocalOnly;
         let local_index = index_open.unwrap_or_else(|| !local_only && configured());
         let ready = local_index || (!local_only && engines > 0);
         let reasons = if ready {

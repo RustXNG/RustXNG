@@ -20,6 +20,7 @@ instance_name = "RustXNG (clean)"
 
 [search]
 # No external search runs: the local indexes are the only sources.
+mode = "local_only"
 autocomplete = ""
 official_sites = false
 local_index_path = "index-docs"

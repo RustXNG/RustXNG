@@ -346,7 +346,7 @@ pub fn verify_inline_citations(
                         });
                         terms
                             .iter()
-                            .filter(|term| text.contains(term.as_str()))
+                            .filter(|term| crate::results::rank::matches_term(text, term.as_str()))
                             .cloned()
                             .collect()
                     })
@@ -615,5 +615,33 @@ mod tests {
             locate_quotes_in_sources("café über", &paragraphs, &timestamps, &sources_by_id, 2);
         assert_eq!(accented.len(), 1);
         assert_eq!(accented[0].quote, "A café über alles guide.");
+    }
+
+    #[test]
+    fn verify_inline_citations_uses_word_boundaries_and_inflections() {
+        let sources = vec![
+            doc(
+                "s1",
+                "https://example.com/blog",
+                "Blogging about Google search rankings.",
+            ),
+            doc(
+                "s2",
+                "https://example.com/rust",
+                "Rust lifetimes prevent dangling references.",
+            ),
+        ];
+        // "log" must not match inside "blogging"; "lifetime" must match "lifetimes".
+        let report = "Log entries record Go events [1]. Rust lifetime safety [2].";
+        let checks = verify_inline_citations(report, &sources);
+        assert_eq!(checks.len(), 2);
+        assert!(
+            !checks[0].matched_terms.iter().any(|t| t == "log"),
+            "unexpected substring match: {:?}",
+            checks[0]
+        );
+        assert!(!checks[0].supported, "unexpected match: {:?}", checks[0]);
+        assert!(checks[1].matched_terms.iter().any(|t| t == "lifetime"));
+        assert!(checks[1].supported);
     }
 }

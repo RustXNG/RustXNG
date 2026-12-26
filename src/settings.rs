@@ -1296,6 +1296,13 @@ impl Settings {
         };
         settings.profile = profile;
         settings.apply_env();
+        if profile == Profile::Clean {
+            // Keep `--profile clean` fail-closed even when `--config` overlays `settings.toml`.
+            settings.engines.clear();
+            settings.search.mode = Some(SearchMode::LocalOnly);
+            settings.search.autocomplete.clear();
+            settings.search.official_sites = false;
+        }
         settings.validate()?;
         Ok(settings)
     }
@@ -3151,6 +3158,54 @@ engines:
                 .enabled_engines()
                 .any(|engine| engine.name == "wikipedia")
         );
+    }
+
+    #[test]
+    fn clean_profile_stays_local_only_even_with_full_config_overlay() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.toml");
+        std::fs::write(
+            &path,
+            r#"
+use_default_settings = true
+
+[server]
+port = 18888
+
+[search]
+mode = "hybrid"
+autocomplete = "wikipedia"
+official_sites = true
+local_index_path = "/custom/docs"
+wikipedia_index_path = "/custom/wiki"
+
+[mcp]
+auth_token = "operator-token"
+
+[[engines]]
+name = "wikipedia"
+disabled = false
+
+[[engines]]
+name = "custom_external"
+engine = "duckduckgo"
+disabled = false
+"#,
+        )
+        .unwrap();
+
+        let settings = Settings::load_profile(Some(&path), Profile::Clean).unwrap();
+        assert_eq!(settings.profile, Profile::Clean);
+        assert!(settings.engines.is_empty());
+        assert_eq!(settings.enabled_engines().count(), 0);
+        assert_eq!(settings.search.mode, Some(SearchMode::LocalOnly));
+        assert_eq!(settings.search.default_mode(), SearchMode::LocalOnly);
+        assert!(settings.search.autocomplete.is_empty());
+        assert!(!settings.search.official_sites);
+        assert_eq!(settings.server.port, 18888);
+        assert_eq!(settings.search.local_index_path, "/custom/docs");
+        assert_eq!(settings.search.wikipedia_index_path, "/custom/wiki");
+        assert_eq!(settings.mcp.auth_token, "operator-token");
     }
 
     #[test]

@@ -94,3 +94,51 @@ fn config_check_reports_the_schema_version_and_redacts_parse_errors() {
     assert!(error.contains("invalid settings file"));
     assert!(!error.contains("private-fixture-secret"));
 }
+
+#[test]
+fn clean_profile_remains_local_only_with_full_settings_overlay() {
+    let empty_workdir = tempfile::tempdir().unwrap();
+    let full_settings = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("settings.toml");
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_rustxng"))
+        .current_dir(empty_workdir.path())
+        .args(["--profile", "clean", "--config"])
+        .arg(&full_settings)
+        .arg("--check-config")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["profile"], "clean");
+    assert_eq!(report["engines"], 0);
+    assert_eq!(report["ready"], false);
+}
+
+#[test]
+fn full_profile_notice_prints_once_on_startup() {
+    let empty_workdir = tempfile::tempdir().unwrap();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_rustxng"))
+        .current_dir(empty_workdir.path())
+        .args(["mcp", "--profile", "full"])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!stderr.contains("panicked"), "{stderr}");
+    assert_eq!(
+        stderr.matches("NOTICE: the `full` profile").count(),
+        1,
+        "{stderr}"
+    );
+    for key in [
+        "EXA_API_KEY",
+        "TAVILY_API_KEY",
+        "SERPER_API_KEY",
+        "FIRECRAWL_API_KEY",
+    ] {
+        assert!(stderr.contains(key), "missing {key} in {stderr}");
+    }
+}

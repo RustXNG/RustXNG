@@ -69,12 +69,13 @@ const SECURITY_WORDS: &[&str] = &[
     "vulnerabilities",
     "vulnerability",
     "脆弱性",
+    "보안",
     "취약점",
 ];
 
 /// Words that may sit around a package name without naming another one.
 const FILLER_WORDS: &[&str] = &[
-    "a", "any", "for", "in", "known", "of", "package", "security", "the", "情報", "の",
+    "a", "any", "for", "in", "known", "of", "package", "security", "the", "情報", "の", "의",
 ];
 
 #[derive(Debug, PartialEq)]
@@ -139,14 +140,19 @@ fn package_lookup(text: &str) -> Option<Lookup> {
     let mut rest = Vec::new();
     for word in text.split_whitespace() {
         let word = word.trim_matches(|c: char| ",.?!()\"'、。？".contains(c));
-        // Japanese writes "の脆弱性" without spaces after the package.
-        let word = match word.find("の脆弱性").or_else(|| word.find("脆弱性")) {
-            Some(at) => {
+        // Japanese and Korean often attach possessive/security suffixes directly to the package.
+        let word = ["の脆弱性", "脆弱性", "의취약점", "취약점", "의보안", "보안"]
+            .into_iter()
+            .find_map(|suffix| word.find(suffix))
+            .map(|at| {
                 security = true;
                 &word[..at]
-            }
-            None => word,
-        };
+            })
+            .unwrap_or(word);
+        let word = word
+            .strip_suffix('의')
+            .or_else(|| word.strip_suffix('の'))
+            .unwrap_or(word);
         let lower = word.to_lowercase();
         if word.is_empty() || FILLER_WORDS.contains(&lower.as_str()) {
             security |= lower == "security";
@@ -402,6 +408,17 @@ mod tests {
             lookup("crate tokioの脆弱性"),
             package("crates.io", "tokio", None)
         );
+        assert_eq!(
+            lookup("npm lodash의 취약점"),
+            package("npm", "lodash", None)
+        );
+        assert_eq!(
+            lookup("pypi:django 취약점"),
+            package("PyPI", "django", None)
+        );
+        assert_eq!(lookup("npm lodash의 보안"), package("npm", "lodash", None));
+        assert_eq!(lookup("npm lodash의취약점"), package("npm", "lodash", None));
+        assert_eq!(lookup("npm lodash의"), None);
     }
 
     #[test]

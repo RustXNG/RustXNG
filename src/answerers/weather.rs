@@ -114,16 +114,66 @@ impl Answerer for Weather {
     }
 }
 
-/// Extracts a place name from `"weather <place>"` or Japanese `"<place> 天気(予報)"` queries.
+/// Extracts a place name from English or Japanese weather queries.
 pub fn extract_place(query: &str) -> Option<String> {
     let trimmed = query.trim();
     if trimmed.is_empty() {
         return None;
     }
+    const EN_NON_PLACE: &[&str] = &[
+        "report",
+        "wiki",
+        "wikipedia",
+        "meaning",
+        "definition",
+        "app",
+        "apps",
+        "api",
+        "site",
+        "website",
+        "map",
+        "radar",
+        "widget",
+        "icon",
+        "symbol",
+        "channel",
+        "service",
+        "code",
+        "what",
+        "why",
+        "how",
+        "is",
+        "are",
+    ];
+    const EN_ONLY_FILLER: &[&str] = &["the", "a", "an", "today", "tomorrow", "current", "local"];
+    let valid_en_place = |parts: &[&str]| -> Option<String> {
+        if parts.is_empty() || parts.len() > 4 {
+            return None;
+        }
+        if parts
+            .iter()
+            .any(|w| EN_NON_PLACE.contains(&w.to_ascii_lowercase().as_str()))
+        {
+            return None;
+        }
+        if parts.len() == 1 && EN_ONLY_FILLER.contains(&parts[0].to_ascii_lowercase().as_str()) {
+            return None;
+        }
+        Some(parts.join(" "))
+    };
     let words: Vec<&str> = trimmed.split_whitespace().collect();
-    if words.first().copied() == Some("weather") {
-        let place = words[1..].join(" ");
-        return (!place.is_empty()).then_some(place);
+    if words
+        .first()
+        .is_some_and(|word| word.eq_ignore_ascii_case("weather"))
+    {
+        return valid_en_place(&words[1..]);
+    }
+    if words.len() >= 2
+        && words
+            .last()
+            .is_some_and(|word| word.eq_ignore_ascii_case("weather"))
+    {
+        return valid_en_place(&words[..words.len() - 1]);
     }
     const JA_TRIGGERS: &[&str] = &["天気予報", "天気"];
     const JA_NON_PLACE: &[&str] = &[
@@ -555,6 +605,16 @@ mod tests {
     #[test]
     fn extract_place_supports_english_and_japanese_weather_queries() {
         assert_eq!(extract_place("weather Tokyo"), Some("Tokyo".into()));
+        assert_eq!(extract_place("Weather Tokyo"), Some("Tokyo".into()));
+        assert_eq!(extract_place("WEATHER New York"), Some("New York".into()));
+        assert_eq!(extract_place("Tokyo weather"), Some("Tokyo".into()));
+        assert_eq!(extract_place("New York Weather"), Some("New York".into()));
+        assert_eq!(extract_place("weather report wiki"), None);
+        assert_eq!(extract_place("Tokyo weather wikipedia"), None);
+        assert_eq!(extract_place("whether Tokyo"), None);
+        assert_eq!(extract_place("whether"), None);
+        assert_eq!(extract_place("the weather"), None);
+        assert_eq!(extract_place("what is weather"), None);
         assert_eq!(extract_place("東京 天気"), Some("東京".into()));
         assert_eq!(extract_place("大阪 天気予報"), Some("大阪".into()));
         assert_eq!(extract_place("天気 札幌"), Some("札幌".into()));
@@ -563,7 +623,11 @@ mod tests {
         assert_eq!(extract_place("天気"), None);
         assert_eq!(extract_place("天気予報とは"), None);
         assert_eq!(extract_place("東京 天気 wikipedia"), None);
+        assert!(Weather.matches("Weather Tokyo"));
+        assert!(Weather.matches("Tokyo weather"));
         assert!(Weather.matches("東京 天気"));
+        assert!(!Weather.matches("weather report wiki"));
+        assert!(!Weather.matches("whether"));
         assert!(!Weather.matches("天気予報 仕組み"));
     }
 }

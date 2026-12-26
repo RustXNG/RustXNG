@@ -445,6 +445,9 @@ components:
             - closed
             - open
             - half_open
+          description: >-
+            JSON uses snake_case (`half_open`); human-readable `/stats` and
+            unresponsive-engine reasons render `half-open`.
         circuit_open_for:
           type: number
           minimum: 0
@@ -484,6 +487,9 @@ components:
             - closed
             - open
             - half_open
+          description: >-
+            JSON uses snake_case (`half_open`); human-readable `/stats` and
+            unresponsive-engine reasons render `half-open`.
     Readiness:
       type: object
       required:
@@ -1793,6 +1799,43 @@ components:
         maxLength: 2048
       description: The query. Empty is a 400. Over 2048 characters is a 400.
 paths:
+  /:
+    get:
+      operationId: getIndex
+      summary: Search form or search
+      description: >-
+        Serves the HTML search form when `q` is absent or blank. When `q` is
+        non-empty, delegates directly to the same search handler as `GET
+        /search` (HTML by default, or `format=json`/`csv`/`rss`).
+      parameters:
+        - name: q
+          in: query
+          required: false
+          schema:
+            type: string
+            maxLength: 2048
+          description: Optional search query; omitted or blank renders the form.
+        - name: mode
+          in: query
+          required: false
+          allowEmptyValue: true
+          schema:
+            anyOf:
+              - $ref: '#/components/schemas/SearchMode'
+              - type: string
+                enum:
+                  - ''
+          description: Optional search mode hint for the form or delegated search.
+      responses:
+        '200':
+          description: Search form HTML, or search results when `q` is set.
+          content:
+            text/html:
+              schema:
+                type: string
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SearchResponse'
   /search:
     get:
       operationId: getSearch
@@ -2256,6 +2299,15 @@ paths:
             minimum: 1
             maximum: 200
           description: Upper bound on returned records (default 200)
+        - name: text_limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200000
+          description: >-
+            Maximum prose characters kept in the `document` fallback record
+            (clamped to 1..=200000).
         - name: accept_language
           in: query
           schema:
@@ -2404,8 +2456,27 @@ paths:
                 $ref: '#/components/schemas/Error'
         '429':
           description: Limiter
+        '500':
+          description: Response serialization or blocking task failure
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         '502':
           description: Fetch failure
+        '503':
+          description: >-
+            The scrape concurrency limit is reached ("the server is too busy")
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '504':
+          description: The scrape did not finish within the 60s deadline
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
     post:
       operationId: postScrape
       summary: Batch fetch of several pages
@@ -2416,7 +2487,13 @@ paths:
         seconds. Duplicate entries for the same URL share one fetch and the
         results are
 
-        duplicated in request order.
+        duplicated in request order. Combined `markdown` and `raw` output across
+        the batch
+
+        is capped at 16 MiB (`MAX_BATCH_OUTPUT_BYTES`), truncating on UTF-8
+        boundaries and
+
+        setting `truncated` / `truncated_by_budget` when cut.
 
         A single failure only marks that URL `status: "error"`; the batch does
         not fail.
@@ -2983,7 +3060,16 @@ paths:
         an
 
         `Mcp-Session-Id` header that every later request of that session must
-        replay.
+        replay. At most 64 concurrent sessions are kept (`MAX_SESSIONS`). Under
+        stateless
+
+        MCP `2026-07-28`, each HTTP request builds a fresh server sharing a
+        bounded
+
+        `stateless_seen` URL ring across stateless requests only; sessionful
+        clients stay
+
+        isolated. Configure `mcp.auth_token` in multi-user deployments.
 
         Responses are `application/json` or `text/event-stream`; notifications
         answer 202

@@ -247,6 +247,7 @@ class OpenApiContractTests(unittest.TestCase):
     def test_parameters_match_the_handler_structs(self) -> None:
         for path, name, source in (
             ("/autocompleter", "AutocompleteParams", "web/handlers.rs"),
+            ("/extract", "ExtractParams", "web/extract_api.rs"),
             ("/scrape", "ScrapeParams", "web/scrape_api.rs"),
             ("/crawl", "CrawlParams", "web/crawl_api.rs"),
             ("/research", "ResearchParams", "web/handlers.rs"),
@@ -254,6 +255,30 @@ class OpenApiContractTests(unittest.TestCase):
             self.assertEqual(set(documented_params(path)), set(struct_fields(name, source)), path)
         batch = struct_fields("BatchRequest", "web/scrape_api.rs")
         self.assertEqual(set(json_body("/scrape")["properties"]), set(batch))
+
+    def test_audit_contract_additions_match_code(self) -> None:
+        scrape_responses = SPEC["paths"]["/scrape"]["get"]["responses"]
+        for status in ("500", "503", "504"):
+            self.assertEqual(
+                scrape_responses[status]["content"]["application/json"]["schema"],
+                {"$ref": "#/components/schemas/Error"},
+                status,
+            )
+        text_limit = constant("MAX_EXTRACT_TEXT_LIMIT", "web/extract_api.rs")
+        self.assertEqual(documented_params("/extract")["text_limit"]["schema"]["maximum"], text_limit)
+        self.assertIn("MAX_BATCH_OUTPUT_BYTES", SPEC["paths"]["/scrape"]["post"]["description"])
+        mcp_desc = SPEC["paths"]["/mcp"]["post"]["description"]
+        self.assertIn("MAX_SESSIONS", mcp_desc)
+        self.assertIn("2026-07-28", mcp_desc)
+        self.assertIn("/", SPEC["paths"])
+        self.assertEqual(
+            SCHEMAS["EngineSnapshot"]["properties"]["circuit"]["enum"],
+            ["closed", "open", "half_open"],
+        )
+        self.assertEqual(
+            SCHEMAS["EngineReadiness"]["properties"]["circuit"]["enum"],
+            ["closed", "open", "half_open"],
+        )
 
     def test_response_schemas_match_the_serialized_structs(self) -> None:
         for source, names in (

@@ -32,6 +32,9 @@ pub enum ClientError {
     /// string or fragment.
     #[error("invalid base URL {0:?}")]
     InvalidBaseUrl(String),
+    /// A configured default header name or value is invalid.
+    #[error("invalid header: {0}")]
+    InvalidHeader(String),
     /// The HTTP transport failed (DNS, connect, read, ...).
     #[error("HTTP transport error: {0}")]
     Http(#[from] reqwest::Error),
@@ -94,6 +97,7 @@ pub struct ClientBuilder {
     base_url: String,
     timeout: Option<Duration>,
     headers: HeaderMap,
+    header_error: Option<String>,
     http: Option<reqwest::Client>,
     max_response_bytes: usize,
 }
@@ -106,31 +110,49 @@ impl ClientBuilder {
         self
     }
 
-    /// Adds a default header sent with every request. Panics on an invalid
-    /// name or value, like `reqwest`'s own builder — both are static input.
+    fn record_header_error(&mut self, error: String) {
+        if self.header_error.is_none() {
+            self.header_error = Some(error);
+        }
+    }
+
+    /// Adds a default header sent with every request; invalid names or values
+    /// fail [`ClientBuilder::build`].
     pub fn header(mut self, name: &str, value: &str) -> Self {
-        let name = HeaderName::from_bytes(name.as_bytes()).expect("invalid header name");
-        let value = HeaderValue::from_str(value).expect("invalid header value");
-        self.headers.append(name, value);
+        match (
+            HeaderName::from_bytes(name.as_bytes()),
+            HeaderValue::from_str(value),
+        ) {
+            (Ok(name), Ok(value)) => {
+                self.headers.append(name, value);
+            }
+            (Err(err), _) => self.record_header_error(format!("invalid header name: {err}")),
+            (_, Err(err)) => self.record_header_error(format!("invalid header value: {err}")),
+        }
         self
     }
 
     /// Sends `Authorization: Bearer <token>` with every request.
     pub fn bearer_token(mut self, token: &str) -> Self {
-        let mut value =
-            HeaderValue::from_str(&format!("Bearer {token}")).expect("invalid bearer token");
-        // Keeps the token out of `Debug` output.
-        value.set_sensitive(true);
-        self.headers.insert(AUTHORIZATION, value);
+        match HeaderValue::from_str(&format!("Bearer {token}")) {
+            Ok(mut value) => {
+                // Keeps the token out of `Debug` output.
+                value.set_sensitive(true);
+                self.headers.insert(AUTHORIZATION, value);
+            }
+            Err(err) => self.record_header_error(format!("invalid bearer token: {err}")),
+        }
         self
     }
 
     /// Overrides the `User-Agent` sent with every request.
     pub fn user_agent(mut self, user_agent: &str) -> Self {
-        self.headers.insert(
-            USER_AGENT,
-            HeaderValue::from_str(user_agent).expect("invalid user agent"),
-        );
+        match HeaderValue::from_str(user_agent) {
+            Ok(value) => {
+                self.headers.insert(USER_AGENT, value);
+            }
+            Err(err) => self.record_header_error(format!("invalid user agent: {err}")),
+        }
         self
     }
 
@@ -154,8 +176,11 @@ impl ClientBuilder {
         self
     }
 
-    /// Validates the base URL and builds the client.
+    /// Validates the base URL and headers, then builds the client.
     pub fn build(self) -> Result<RustXngClient, ClientError> {
+        if let Some(error) = self.header_error {
+            return Err(ClientError::InvalidHeader(error));
+        }
         let mut base_url = url::Url::parse(&self.base_url)
             .map_err(|error| ClientError::InvalidBaseUrl(format!("{}: {error}", self.base_url)))?;
         if !matches!(base_url.scheme(), "http" | "https") {
@@ -209,6 +234,7 @@ impl RustXngClient {
             base_url: base_url.as_ref().to_string(),
             timeout: None,
             headers: HeaderMap::new(),
+            header_error: None,
             http: None,
             max_response_bytes: DEFAULT_MAX_RESPONSE_BYTES,
         }
@@ -1601,5 +1627,31 @@ mod tests {
         assert_eq!(pairs["enabled_plugins"], "d,e");
         assert_eq!(pairs["disabled_plugins"], "f");
         assert_eq!(query.pairs(&SearchOverrides::default()).len(), 2);
+    }
+
+    #[test]
+    fn builder_rejects_invalid_headers_without_panicking() {
+        let bad_name = RustXngClient::builder("http://127.0.0.1:29483")
+            .header("bad\r\nname", "ok")
+            .build();
+        assert!(matches!(bad_name, Err(ClientError::InvalidHeader(_))));
+
+        let bad_value = RustXngClient::builder("http://127.0.0.1:29483")
+            .header("x-test", "bad\r\nvalue")
+            .build();
+        assert!(matches!(bad_value, Err(ClientError::InvalidHeader(_))));
+
+        let bad_token = RustXngClient::builder("http://127.0.0.1:29483")
+            .bearer_token("secret\r\ninjected")
+            .build();
+        assert!(
+            matches!(bad_token, Err(ClientError::InvalidHeader(ref msg)) if !msg.contains("secret")),
+            "{bad_token:?}"
+        );
+
+        let bad_ua = RustXngClient::builder("http://127.0.0.1:29483")
+            .user_agent("agent\nline")
+            .build();
+        assert!(matches!(bad_ua, Err(ClientError::InvalidHeader(_))));
     }
 }

@@ -55,6 +55,28 @@ fn joined(value: Option<&serde_json::Value>) -> String {
     }
 }
 
+/// Summarizes NuGet's `deprecation` object when present.
+fn deprecation_summary(deprecation: &serde_json::Value) -> String {
+    let mut parts = Vec::new();
+    let reasons = joined(deprecation.get("reasons"));
+    if !reasons.is_empty() {
+        parts.push(reasons);
+    }
+    let message = json_str(deprecation, "message");
+    if !message.is_empty() {
+        parts.push(message);
+    }
+    let alt = json_str(deprecation, "alternatePackage.id");
+    if !alt.is_empty() {
+        parts.push(format!("use {alt}"));
+    }
+    if parts.is_empty() {
+        "deprecated".to_string()
+    } else {
+        parts.join(": ")
+    }
+}
+
 impl Engine for NuGet {
     fn meta(&self) -> &EngineMeta {
         &self.meta
@@ -85,7 +107,8 @@ impl Engine for NuGet {
         let Some(items) = json.get("data").and_then(serde_json::Value::as_array) else {
             return Ok(Vec::new());
         };
-        let mut results = Vec::new();
+        let mut active = Vec::new();
+        let mut deprecated = Vec::new();
         for item in items {
             let id = json_str(item, "id");
             if id.is_empty()
@@ -97,12 +120,13 @@ impl Engine for NuGet {
             }
             let version = json_str(item, "version");
             let downloads = json_str(item, "totalDownloads");
+            let deprecation = item.get("deprecation").filter(|v| !v.is_null());
             let mut content = Vec::new();
             let description = json_str(item, "description");
             if !description.is_empty() {
                 content.push(description);
             }
-            if item.get("deprecation").is_some_and(|v| !v.is_null()) {
+            if deprecation.is_some() {
                 content.push("deprecated".to_string());
             }
             if !version.is_empty() {
@@ -113,35 +137,48 @@ impl Engine for NuGet {
             }
             let project = json_str(item, "projectUrl");
             let license = json_str(item, "licenseUrl");
-            results.push(
-                ResultBuilder::new(format!("{PAGE_URL}{id}"), id.clone())
-                    .content(content.join(" | "))
-                    .template(Template::Packages)
-                    .author(joined(item.get("authors")))
-                    .metadata("package_name", id)
-                    .metadata("version", version)
-                    .metadata("downloads", downloads)
-                    .metadata(
-                        "homepage",
-                        if is_http_url(&project) {
-                            project
-                        } else {
-                            String::new()
-                        },
-                    )
-                    .metadata(
-                        "license_url",
-                        if is_http_url(&license) {
-                            license
-                        } else {
-                            String::new()
-                        },
-                    )
-                    .metadata("tags", joined(item.get("tags")))
-                    .build(),
-            );
+            let built = ResultBuilder::new(format!("{PAGE_URL}{id}"), id.clone())
+                .content(content.join(" | "))
+                .template(Template::Packages)
+                .author(joined(item.get("authors")))
+                .metadata("package_name", id)
+                .metadata("version", version)
+                .metadata("downloads", downloads)
+                .metadata(
+                    "deprecated",
+                    if deprecation.is_some() { "true" } else { "" },
+                )
+                .metadata(
+                    "deprecation",
+                    deprecation.map(deprecation_summary).unwrap_or_default(),
+                )
+                .metadata(
+                    "homepage",
+                    if is_http_url(&project) {
+                        project
+                    } else {
+                        String::new()
+                    },
+                )
+                .metadata(
+                    "license_url",
+                    if is_http_url(&license) {
+                        license
+                    } else {
+                        String::new()
+                    },
+                )
+                .metadata("tags", joined(item.get("tags")))
+                .build();
+            if deprecation.is_some() {
+                deprecated.push(built);
+            } else {
+                active.push(built);
+            }
         }
-        Ok(results)
+        // Keep non-deprecated packages above deprecated ones while preserving relative order.
+        active.extend(deprecated);
+        Ok(active)
     }
 }
 
@@ -196,7 +233,53 @@ mod tests {
         );
         assert_eq!(second.author.as_deref(), Some("someone"));
         assert_eq!(second.content, "deprecated | version 1.0.0");
+        assert_eq!(second.metadata["deprecated"], "true");
+        assert_eq!(second.metadata["deprecation"], "Legacy");
         assert!(!second.metadata.contains_key("homepage"));
+    }
+
+    #[test]
+    fn deprecated_packages_are_demoted_preserving_relative_order_and_metadata() {
+        let body = r#"{"totalHits":4,"data":[
+          {"id":"Old.First","version":"1.0.0","deprecation":{
+            "reasons":["Legacy","CriticalBugs"],
+            "message":"Unmaintained",
+            "alternatePackage":{"id":"New.First","range":"[2.0.0, )"}
+          }},
+          {"id":"Active.First","version":"2.0.0"},
+          {"id":"Old.Second","version":"1.1.0","deprecation":{}},
+          {"id":"Active.Second","version":"3.0.0"}
+        ]}"#;
+        let response = EngineResponse::new(200, SEARCH_URL, body.as_bytes().to_vec());
+        let items = engine().parse(&response, &query("first")).unwrap();
+        let names: Vec<_> = items
+            .iter()
+            .map(|item| match item {
+                EngineItem::Result(r) => r.title.as_str(),
+                _ => panic!("expected result"),
+            })
+            .collect();
+        assert_eq!(
+            names,
+            ["Active.First", "Active.Second", "Old.First", "Old.Second"]
+        );
+        let EngineItem::Result(active) = &items[0] else {
+            panic!();
+        };
+        assert!(!active.metadata.contains_key("deprecated"));
+        let EngineItem::Result(old_first) = &items[2] else {
+            panic!();
+        };
+        assert_eq!(old_first.metadata["deprecated"], "true");
+        assert_eq!(
+            old_first.metadata["deprecation"],
+            "Legacy, CriticalBugs: Unmaintained: use New.First"
+        );
+        let EngineItem::Result(old_second) = &items[3] else {
+            panic!();
+        };
+        assert_eq!(old_second.metadata["deprecated"], "true");
+        assert_eq!(old_second.metadata["deprecation"], "deprecated");
     }
 
     #[test]

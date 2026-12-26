@@ -35,7 +35,8 @@ rustxng mcp [--profile NAME] [--config FILE]     serve MCP tools on stdin/stdout
 | `-h`, `--help` | print help |
 
 Pass the listen address as `--bind 127.0.0.1`. `--config`, `--profile`,
-and `--port` also accept the `--flag=value` form.
+`--bind`, `--port`, `--query`, and `--timeout` also accept the `--flag=value`
+form.
 
 ### Profiles
 
@@ -58,8 +59,8 @@ and `--port` also accept the `--flag=value` form.
 | `SEARXNG_BASE_URL` | public base URL |
 | `SEARXNG_DEBUG` | debug logging |
 | `SEARXNG_ENABLE_METRICS` | `general.enable_metrics` |
-| `SEARXNG_SEARCH_DEFAULT_LANG` | default search language |
-| `RUSTXNG_IDLE_TIMEOUT` | exit after this many idle seconds (0 = never) |
+| `SEARXNG_SEARCH_DEFAULT_LANG` | default search language (accepted by settings loader; not listed in `--help`) |
+| `RUSTXNG_IDLE_TIMEOUT` | exit after this many idle seconds (0 = never; accepted at runtime, not listed in `--help`) |
 | `RUST_LOG` | tracing filter |
 
 ### Exit codes (rustxng)
