@@ -67,26 +67,30 @@ impl Engine for Imdb {
         let mut results = Vec::new();
         for entry in entries {
             let entry_id = json_str(entry, "id");
-            let title = json_str(entry, "l");
+            let mut title = json_str(entry, "l");
             if entry_id.is_empty() || title.is_empty() {
                 continue;
             }
             let Some(category) = search_category(&entry_id) else {
                 continue;
             };
-            let mut title = title;
             let qualifier = json_str(entry, "q");
             if !qualifier.is_empty() {
-                title = format!("{title} ({qualifier})");
+                title.push_str(" (");
+                title.push_str(&qualifier);
+                title.push(')');
             }
             let mut content = String::new();
             let rank = json_str(entry, "rank");
             if !rank.is_empty() {
-                content.push_str(&format!("({rank}) "));
+                content.push('(');
+                content.push_str(&rank);
+                content.push_str(") ");
             }
             let year = json_str(entry, "y");
             if !year.is_empty() {
-                content.push_str(&format!("{year} - "));
+                content.push_str(&year);
+                content.push_str(" - ");
             }
             content.push_str(&json_str(entry, "s"));
             let thumbnail = thumbnail(json_str(entry, "i.imageUrl"));
