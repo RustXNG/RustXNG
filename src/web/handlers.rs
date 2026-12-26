@@ -705,7 +705,7 @@ pub async fn autocompleter(
     if let Some(response) = limiter_response(
         &state,
         "json",
-        state.limiter.check(peer.0, &headers, "html"),
+        state.limiter.check(peer.0, &headers, "json"),
     ) {
         return response;
     }
@@ -1749,6 +1749,32 @@ mod tests {
                 .and_then(|value| value.to_str().ok()),
             Some("42")
         );
+    }
+
+    #[tokio::test]
+    async fn autocompleter_is_counted_in_the_api_window() {
+        let mut state = AppState::new(Searcher::new(Settings::defaults()).expect("searcher"));
+        state.limiter = std::sync::Arc::new(super::super::limiter::Limiter::new(
+            true,
+            std::time::Duration::from_secs(60),
+            1,
+        ));
+        let call = || {
+            autocompleter(
+                State(state.clone()),
+                Query(AutocompleteParams::default()),
+                ClientAddr(Some("203.0.113.7".parse().unwrap())),
+                HeaderMap::new(),
+            )
+        };
+        assert_eq!(call().await.status(), StatusCode::OK);
+        let refused = call().await;
+        assert_eq!(refused.status(), StatusCode::TOO_MANY_REQUESTS);
+        let body = axum::body::to_bytes(refused.into_body(), 4096)
+            .await
+            .unwrap();
+        let body = String::from_utf8_lossy(&body);
+        assert!(body.contains("API_WINDOW"), "{body}");
     }
 
     #[test]

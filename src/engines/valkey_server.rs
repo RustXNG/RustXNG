@@ -32,6 +32,29 @@ use super::postgresql::async_db_runtime;
 /// never passes for a complete one.
 const SCAN_PAGE_BUDGET: usize = 32;
 
+/// Heap one search may keep across all replies; per-reply caps do not add up.
+const MAX_RESULT_BYTES: usize = 4 * 1024 * 1024;
+/// Charged per field so that many tiny values are bounded too.
+const FIELD_OVERHEAD_BYTES: usize = 64;
+
+struct ResultBudget(usize);
+
+impl ResultBudget {
+    /// Charges a whole row, or refuses it when it does not fit.
+    fn admit(&mut self, row: &BTreeMap<String, String>) -> bool {
+        let cost = row
+            .iter()
+            .map(|(name, value)| name.len() + value.len() + FIELD_OVERHEAD_BYTES)
+            .sum();
+        let Some(remaining) = self.0.checked_sub(cost) else {
+            tracing::warn!("valkey: results truncated at {MAX_RESULT_BYTES} bytes");
+            return false;
+        };
+        self.0 = remaining;
+        true
+    }
+}
+
 const DEFAULTS: EngineDefaults = EngineDefaults {
     categories: &["general"],
     shortcut: "",
@@ -155,7 +178,8 @@ impl ValkeyServer {
         let mut seen = HashSet::new();
         let mut cursor = "0".to_string();
         let mut complete = false;
-        for _ in 0..SCAN_PAGE_BUDGET {
+        let mut budget = ResultBudget(MAX_RESULT_BYTES);
+        'pages: for _ in 0..SCAN_PAGE_BUDGET {
             let reply =
                 connection.command(&["SCAN", &cursor, "MATCH", &pattern, "COUNT", "100"])?;
             let Some((next, keys)) = cursor_page(reply) else {
@@ -198,6 +222,11 @@ impl ValkeyServer {
                 }
                 if !map.is_empty() {
                     map.insert("valkey_key".to_string(), key.clone());
+                    // A full budget is a deliberate cut, not an unfinished scan.
+                    if !budget.admit(&map) {
+                        complete = true;
+                        break 'pages;
+                    }
                     rows.push(map);
                 }
             }
@@ -253,6 +282,7 @@ impl Engine for ValkeyServer {
             return Ok(rows_to_items(self.search_keys(&mut connection, &text)?));
         }
         let mut rows = Vec::new();
+        let mut budget = ResultBudget(MAX_RESULT_BYTES);
         if let Reply::Array(pairs) = connection.command(&["HGETALL", &text])? {
             let mut map = BTreeMap::new();
             for chunk in pairs.chunks(2) {
@@ -260,7 +290,7 @@ impl Engine for ValkeyServer {
                     map.insert(name.clone(), value.clone());
                 }
             }
-            if !map.is_empty() {
+            if !map.is_empty() && budget.admit(&map) {
                 rows.push(map);
             }
         }
@@ -270,7 +300,7 @@ impl Engine for ValkeyServer {
                 let mut seen = HashSet::new();
                 let mut cursor = "0".to_string();
                 let mut complete = false;
-                for _ in 0..SCAN_PAGE_BUDGET {
+                'pages: for _ in 0..SCAN_PAGE_BUDGET {
                     let reply = connection.command(&["HSCAN", set, &cursor, "MATCH", &pattern])?;
                     let Some((next, pairs)) = cursor_page(reply) else {
                         break;
@@ -282,6 +312,10 @@ impl Engine for ValkeyServer {
                             }
                             let mut map = BTreeMap::new();
                             map.insert(name.clone(), value.clone());
+                            if !budget.admit(&map) {
+                                complete = true;
+                                break 'pages;
+                            }
                             rows.push(map);
                         }
                     }
@@ -736,6 +770,58 @@ mod tests {
             .search_offline(&parsed("people ada"), 1)
             .expect("search");
         assert_eq!(items.len(), 1);
+    }
+
+    fn hash_reply(value_bytes: usize) -> &'static str {
+        let value = "x".repeat(value_bytes);
+        Box::leak(format!("*2\r\n$4\r\nname\r\n${value_bytes}\r\n{value}\r\n").into_boxed_str())
+    }
+
+    #[test]
+    fn scan_stops_reading_keys_at_the_result_byte_cap() {
+        let big = hash_reply(MAX_RESULT_BYTES * 3 / 4);
+        let (port, requests) = stub(vec![
+            "*2\r\n$1\r\n7\r\n*3\r\n$6\r\nuser:1\r\n$6\r\nuser:2\r\n$6\r\nuser:3\r\n",
+            "+hash\r\n",
+            big,
+            "+hash\r\n",
+            big,
+        ]);
+        let engine = engine_at(port, "", false);
+        let items = engine.search_offline(&parsed("user"), 1).expect("search");
+        assert_eq!(items.len(), 1);
+        assert_eq!(
+            requests.lock().expect("lock").len(),
+            5,
+            "neither the third key nor the next page is read"
+        );
+    }
+
+    #[test]
+    fn hscan_stops_paging_at_the_result_byte_cap() {
+        let value = "x".repeat(MAX_RESULT_BYTES * 3 / 4);
+        let page: &'static str = Box::leak(
+            format!(
+                "*2\r\n$1\r\n3\r\n*4\r\n$1\r\na\r\n${length}\r\n{value}\r\n$1\r\nb\r\n${length}\r\n{value}\r\n",
+                length = value.len()
+            )
+            .into_boxed_str(),
+        );
+        let (port, requests) = stub(vec!["*0\r\n", page]);
+        let engine = engine_at(port, "", true);
+        let items = engine
+            .search_offline(&parsed("people ada"), 1)
+            .expect("search");
+        assert_eq!(items.len(), 1);
+        assert_eq!(requests.lock().expect("lock").len(), 2);
+    }
+
+    #[test]
+    fn many_tiny_fields_are_charged_against_the_cap() {
+        let row: BTreeMap<String, String> = (0..MAX_RESULT_BYTES / FIELD_OVERHEAD_BYTES)
+            .map(|index| (index.to_string(), String::new()))
+            .collect();
+        assert!(!ResultBudget(MAX_RESULT_BYTES).admit(&row));
     }
 
     #[test]

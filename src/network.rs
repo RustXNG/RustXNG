@@ -93,6 +93,31 @@ enum FetchMode<'a> {
 }
 
 type HostSlot = Arc<tokio::sync::Mutex<tokio::time::Instant>>;
+type HostSlots = std::collections::HashMap<String, HostSlot>;
+
+/// Hosts whose spacing is remembered; result URLs make the host set open-ended.
+const MAX_HOST_SLOTS: usize = 4096;
+
+/// Makes room for one more host without dropping a slot that is in use.
+fn evict_host_slots(slots: &mut HostSlots, now: tokio::time::Instant) {
+    if slots.len() < MAX_HOST_SLOTS {
+        return;
+    }
+    slots.retain(|_, slot| {
+        Arc::strong_count(slot) > 1 || !slot.try_lock().is_ok_and(|next| *next <= now)
+    });
+    while slots.len() >= MAX_HOST_SLOTS {
+        let oldest = slots
+            .iter()
+            .filter(|(_, slot)| Arc::strong_count(slot) == 1)
+            .filter_map(|(host, slot)| slot.try_lock().ok().map(|next| (*next, host)))
+            .min_by_key(|(next, _)| *next)
+            .map(|(_, host)| host.clone());
+        // Only in-flight requests can push the map past the cap.
+        let Some(host) = oldest else { break };
+        slots.remove(&host);
+    }
+}
 
 /// The HTTP client used by every engine.
 pub struct Network {
@@ -117,7 +142,7 @@ pub struct Network {
     /// Per-domain exceptions to `host_spacing` (domain, pause).
     host_spacing_overrides: Vec<(String, Duration)>,
     /// Earliest start of the next request per host.
-    host_slots: std::sync::Mutex<std::collections::HashMap<String, HostSlot>>,
+    host_slots: std::sync::Mutex<HostSlots>,
     /// Concurrent media reads (`fetch_image`).
     media_slots: Arc<tokio::sync::Semaphore>,
     /// Snapshot of reqwest's environment rules, including NO_PROXY.
@@ -557,6 +582,9 @@ impl Network {
         let deadline = now + budget;
         let slot = {
             let mut slots = self.host_slots.lock().unwrap_or_else(|p| p.into_inner());
+            if !slots.contains_key(&host) {
+                evict_host_slots(&mut slots, now);
+            }
             Arc::clone(
                 slots
                     .entry(host)
@@ -1329,6 +1357,45 @@ mod tests {
             read_capped_body(&mut split_response(), 3).await,
             Err(CappedReadError::TooLarge)
         ));
+    }
+
+    #[tokio::test]
+    async fn host_slots_stay_bounded_and_keep_slots_in_use() {
+        let mut settings = Settings::defaults();
+        settings.outgoing.host_spacing_ms = 60_000;
+        let network = Network::from_settings(&settings).unwrap();
+        let budget = Duration::from_secs(1);
+        network
+            .wait_for_host_slot("http://held.example/", budget)
+            .await
+            .unwrap();
+        let held = Arc::clone(&network.host_slots.lock().unwrap()["held.example"]);
+        for index in 0..MAX_HOST_SLOTS + 100 {
+            network
+                .wait_for_host_slot(&format!("http://h{index}.example/"), budget)
+                .await
+                .unwrap();
+        }
+        let slots = network.host_slots.lock().unwrap();
+        assert_eq!(slots.len(), MAX_HOST_SLOTS);
+        assert!(Arc::ptr_eq(&held, &slots["held.example"]));
+        let newest = format!("h{}.example", MAX_HOST_SLOTS + 99);
+        assert!(slots.contains_key(&newest));
+    }
+
+    #[test]
+    fn expired_host_slots_are_pruned_together() {
+        let now = tokio::time::Instant::now();
+        let mut slots: HostSlots = (0..MAX_HOST_SLOTS)
+            .map(|index| {
+                let slot = Arc::new(tokio::sync::Mutex::new(now));
+                (index.to_string(), slot)
+            })
+            .collect();
+        let pending = Arc::new(tokio::sync::Mutex::new(now + Duration::from_secs(60)));
+        slots.insert("0".into(), pending);
+        evict_host_slots(&mut slots, now);
+        assert_eq!(slots.keys().collect::<Vec<_>>(), ["0"]);
     }
 
     fn network_for_test_engine(url: &str) -> Network {

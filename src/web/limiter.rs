@@ -61,6 +61,8 @@ const TOKEN_LIVE_TIME: Duration = Duration::from_secs(600);
 const TOKEN_COOKIE: &str = "limiter_token";
 
 const MAX_COUNTERS: usize = 16_384;
+/// Slots freed per eviction pass, so a key flood pays one scan per batch.
+const EVICTION_BATCH: usize = MAX_COUNTERS / 16;
 const COUNTER_CLEANUP_INTERVAL: Duration = Duration::from_secs(30);
 
 /// `100::/128` from :rfc:`6666`, used when no client address can be determined.
@@ -375,43 +377,40 @@ impl Limiter {
         let peer = peer.map(normalize_ip);
         let trusted = peer.is_some_and(|ip| self.is_trusted_proxy(ip));
 
-        let forwarded = trusted
-            .then(|| {
-                let mut hops = Vec::new();
-                for value in headers.get_all("x-forwarded-for").iter() {
-                    for part in value.to_str().ok()?.split(',') {
-                        hops.push(normalize_ip(part.trim().parse().ok()?));
-                    }
-                }
-                Some(hops)
-            })
-            .flatten()
-            .unwrap_or_default();
+        if !trusted {
+            return peer.unwrap_or(BLACK_HOLE);
+        }
 
-        let x_real_ip = headers
+        // Walk from the direct peer towards the client. An unparseable hop ends
+        // the walk: nothing left of it is vouched for by a trusted proxy.
+        let hops = headers
+            .get_all("x-forwarded-for")
+            .iter()
+            .rev()
+            .flat_map(|value| value.as_bytes().rsplit(|byte| *byte == b','))
+            .map_while(|part| {
+                let part = std::str::from_utf8(part).ok()?;
+                part.trim().parse().ok().map(normalize_ip)
+            });
+        let mut client = None;
+        for address in hops {
+            client = Some(address);
+            if !self.is_trusted_proxy(address) {
+                break;
+            }
+        }
+        // Every hop trusted: upstream falls back to the first one.
+        if let Some(address) = client {
+            return address;
+        }
+
+        headers
             .get("x-real-ip")
             .and_then(|value| value.to_str().ok())
             .and_then(|value| value.trim().parse::<IpAddr>().ok())
-            .map(normalize_ip);
-
-        if trusted {
-            if !forwarded.is_empty() {
-                // Walk from the direct peer towards the client: the first
-                // address that is not a trusted proxy is the client.
-                for address in forwarded.iter().rev() {
-                    if !self.is_trusted_proxy(*address) {
-                        return *address;
-                    }
-                }
-                // Every hop is a trusted proxy; upstream falls back to the first.
-                return forwarded[0];
-            }
-            if let Some(address) = x_real_ip {
-                return address;
-            }
-        }
-
-        peer.unwrap_or(BLACK_HOLE)
+            .map(normalize_ip)
+            .or(peer)
+            .unwrap_or(BLACK_HOLE)
     }
 
     /// Check a request against the limiter methods.
@@ -426,7 +425,11 @@ impl Limiter {
         let real_ip = self.real_ip(peer, headers);
 
         // ip_limit / filter_request: link-local networks are not monitored.
-        if !self.rules.filter_link_local && is_link_local(real_ip) {
+        // Only a direct peer qualifies; forwarding headers must not grant it.
+        if !self.rules.filter_link_local
+            && is_link_local(real_ip)
+            && peer.map(normalize_ip) == Some(real_ip)
+        {
             tracing::debug!(%real_ip, "network is link-local, not monitored by the limiter");
             return self.allow();
         }
@@ -706,10 +709,8 @@ fn bump(
     let window = kind.window(rules);
     let key = CounterKey::new(network, kind);
     if !state.counters.contains_key(&key) {
-        if state.counters.len() == MAX_COUNTERS
-            && let Some(oldest) = state.counter_order.pop_front()
-        {
-            state.counters.remove(&oldest);
+        if state.counters.len() >= MAX_COUNTERS {
+            state.make_room(rules, now);
         }
         state.counter_order.push_back(key.clone());
     }
@@ -753,6 +754,10 @@ impl LimiterState {
             return;
         }
         self.last_cleanup = Some(now);
+        self.prune(rules, now);
+    }
+
+    fn prune(&mut self, rules: &Rules, now: Instant) {
         self.counters.retain(|key, queue| {
             queue
                 .back()
@@ -761,6 +766,45 @@ impl LimiterState {
         self.counter_order
             .retain(|key| self.counters.contains_key(key));
     }
+
+    /// Drops expired windows, then the least valuable ones, oldest first.
+    fn make_room(&mut self, rules: &Rules, now: Instant) {
+        self.prune(rules, now);
+        let mut excess = self
+            .counters
+            .len()
+            .saturating_sub(MAX_COUNTERS - EVICTION_BATCH);
+        for rank in 0..EVICTION_RANKS {
+            if excess == 0 {
+                break;
+            }
+            self.counter_order.retain(|key| {
+                let evict = excess > 0
+                    && self
+                        .counters
+                        .get(key)
+                        .is_some_and(|queue| eviction_rank(key.kind, queue, rules, now) == rank);
+                if evict {
+                    self.counters.remove(key);
+                    excess -= 1;
+                }
+                !evict
+            });
+        }
+    }
+}
+
+const EVICTION_RANKS: u8 = 4;
+
+/// Lower ranks are evicted first: idle short windows, then idle long-lived
+/// ones, and windows currently over their limit only as a last resort.
+fn eviction_rank(kind: CounterKind, queue: &VecDeque<Instant>, rules: &Rules, now: Instant) -> u8 {
+    let over_limit = queue.len() > kind.limit(rules) as usize
+        && queue
+            .front()
+            .is_some_and(|front| now.duration_since(*front) <= kind.window(rules));
+    let long_lived = !matches!(kind, CounterKind::Burst | CounterKind::SuspiciousBurst);
+    u8::from(over_limit) * 2 + u8::from(long_lived)
 }
 
 fn cookie_token(headers: &HeaderMap) -> Option<String> {
@@ -1050,8 +1094,8 @@ mod tests {
                 now,
             );
         }
-        assert_eq!(state.counters.len(), MAX_COUNTERS);
-        assert_eq!(state.counter_order.len(), MAX_COUNTERS);
+        assert_eq!(state.counters.len(), MAX_COUNTERS - EVICTION_BATCH + 2);
+        assert_eq!(state.counter_order.len(), state.counters.len());
         assert!(
             !state
                 .counters
@@ -1060,6 +1104,110 @@ mod tests {
         state.cleanup(now + COUNTER_CLEANUP_INTERVAL, &rules);
         assert!(state.counters.is_empty());
         assert!(state.counter_order.is_empty());
+    }
+
+    #[test]
+    fn active_offender_counters_survive_a_key_flood() {
+        let mut state = LimiterState::default();
+        let rules = Rules::default();
+        let now = Instant::now();
+        let banned = [CounterKind::Api, CounterKind::Suspicious];
+        for kind in banned {
+            for _ in 0..=kind.limit(&rules) {
+                bump(&mut state, "banned", kind, &rules, now);
+            }
+        }
+        bump(&mut state, "seen", CounterKind::Suspicious, &rules, now);
+
+        for index in 0..MAX_COUNTERS * 3 {
+            let network = index.to_string();
+            bump(&mut state, &network, CounterKind::Burst, &rules, now);
+        }
+        assert!(state.counters.len() <= MAX_COUNTERS);
+        assert!(
+            state
+                .counters
+                .contains_key(&CounterKey::new("seen", CounterKind::Suspicious))
+        );
+
+        // Single-hit long-lived keys must not push out the windows over limit.
+        for index in 0..MAX_COUNTERS * 3 {
+            let network = format!("api-{index}");
+            bump(&mut state, &network, CounterKind::Api, &rules, now);
+        }
+        assert!(state.counters.len() <= MAX_COUNTERS);
+        assert_eq!(state.counter_order.len(), state.counters.len());
+        for kind in banned {
+            let (count, _) = bump(&mut state, "banned", kind, &rules, now);
+            assert!(count > kind.limit(&rules), "{kind:?} ban was evicted");
+        }
+    }
+
+    #[test]
+    fn expired_windows_are_pruned_before_live_ones_are_evicted() {
+        let mut state = LimiterState::default();
+        let rules = Rules::default();
+        let start = Instant::now();
+        for index in 0..MAX_COUNTERS - 1 {
+            let network = index.to_string();
+            bump(&mut state, &network, CounterKind::Burst, &rules, start);
+        }
+        let later = start + rules.burst_window + Duration::from_secs(1);
+        bump(&mut state, "live", CounterKind::Burst, &rules, later);
+        bump(&mut state, "new", CounterKind::Burst, &rules, later);
+        assert_eq!(state.counters.len(), 2);
+        assert_eq!(state.counter_order.len(), 2);
+    }
+
+    #[test]
+    fn a_junk_forwarded_token_does_not_discard_the_proxy_hop() {
+        let mut rules = rules();
+        rules.filter_link_local = false;
+        let limiter = test_limiter(rules, &["10.0.0.0/8"]);
+        let peer = Some(ip("10.1.2.3"));
+        let forged = headers(&[
+            ("x-forwarded-for", "junk, 203.0.113.9"),
+            ("x-real-ip", "169.254.1.1"),
+        ]);
+        assert_eq!(limiter.real_ip(peer, &forged), ip("203.0.113.9"));
+        assert!(limiter.check(peer, &forged, "html").is_allowed());
+        assert!(limiter.check(peer, &forged, "html").is_allowed());
+        assert!(!limiter.check(peer, &forged, "html").is_allowed());
+
+        // Nothing left of an unparseable hop is trusted.
+        let broken = headers(&[("x-forwarded-for", "203.0.113.9, junk")]);
+        assert_eq!(limiter.real_ip(peer, &broken), ip("10.1.2.3"));
+
+        let mut opaque = HeaderMap::new();
+        opaque.insert(
+            "x-forwarded-for",
+            HeaderValue::from_bytes(b"\xff, 203.0.113.9, 10.9.9.9").unwrap(),
+        );
+        assert_eq!(limiter.real_ip(peer, &opaque), ip("203.0.113.9"));
+    }
+
+    #[test]
+    fn only_a_direct_link_local_peer_is_exempt() {
+        let mut rules = rules();
+        rules.filter_link_local = false;
+        let limiter = test_limiter(rules, &["10.0.0.0/8"]);
+        let proxy = Some(ip("10.1.2.3"));
+        for name in ["x-real-ip", "x-forwarded-for"] {
+            let spoofed = headers(&[(name, "169.254.1.1")]);
+            assert_eq!(limiter.real_ip(proxy, &spoofed), ip("169.254.1.1"));
+            let verdicts: Vec<_> = (0..3)
+                .map(|_| limiter.check(proxy, &spoofed, "html").is_allowed())
+                .collect();
+            assert!(!verdicts[2], "{name}: {verdicts:?}");
+        }
+        for _ in 0..5 {
+            let direct = Some(ip("169.254.1.1"));
+            assert!(
+                limiter
+                    .check(direct, &HeaderMap::new(), "html")
+                    .is_allowed()
+            );
+        }
     }
 
     #[test]
