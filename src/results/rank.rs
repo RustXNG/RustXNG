@@ -364,7 +364,7 @@ fn term_ranges(text: &str, term: &str, limit: usize) -> Vec<(usize, usize)> {
     ranges
 }
 
-fn matches_term(text: &str, term: &str) -> bool {
+pub(crate) fn matches_term(text: &str, term: &str) -> bool {
     !term_ranges(text, term, 1).is_empty()
 }
 

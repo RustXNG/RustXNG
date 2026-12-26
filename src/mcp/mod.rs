@@ -1245,7 +1245,7 @@ fn relevant_passages(text: &str, query: &str) -> Vec<String> {
             let lower = passage.to_lowercase();
             let score = terms
                 .iter()
-                .filter(|term| crate::query::contains_concept(&lower, term.as_str()))
+                .filter(|term| crate::results::rank::matches_term(&lower, term.as_str()))
                 .count();
             (score > 0).then_some((score, index, truncate_chars(&passage, 500).0))
         })

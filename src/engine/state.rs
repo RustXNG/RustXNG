@@ -528,7 +528,28 @@ impl EngineStates {
     ) {
         let trial = trial.map(Self::consume);
         self.with_state(engine, |state| {
-            if generation <= state.last_report || generation > state.last_admitted {
+            if generation > state.last_admitted {
+                return;
+            }
+            if generation <= state.last_report {
+                // Keep request and error counters accurate even when a newer completion already
+                // updated suspension/circuit state.
+                match outcome {
+                    Ok(count) => {
+                        state.stats.requests += 1;
+                        state.stats.results += count as u64;
+                        state.stats.total_time += elapsed.as_secs_f64();
+                    }
+                    Err(kind) => {
+                        state.stats.errors += 1;
+                        if kind == FailureKind::Timeout {
+                            state.stats.timeouts += 1;
+                        }
+                        if kind == FailureKind::Http {
+                            state.stats.http_errors += 1;
+                        }
+                    }
+                }
                 return;
             }
             state.last_report = generation;

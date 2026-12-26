@@ -98,6 +98,7 @@ fn parse_records(xml: &str) -> Result<Vec<Record>, EngineError> {
     let mut records = Vec::new();
     let mut record: Option<Record> = None;
     let mut field: Option<String> = None;
+    let mut field_depth: usize = 0;
     let mut isbn = false;
     let mut captured = String::new();
     let mut saw_channel = false;
@@ -113,13 +114,22 @@ fn parse_records(xml: &str) -> Result<Vec<Record>, EngineError> {
                     saw_channel = true;
                 } else if name == "item" {
                     record = Some(Record::default());
-                } else if record.is_some() {
-                    isbn = start
-                        .attributes()
-                        .flatten()
-                        .any(|attribute| attribute.value.as_ref() == "dcndl:ISBN");
-                    field = Some(name.to_string());
+                    field = None;
+                    field_depth = 0;
+                    isbn = false;
                     captured.clear();
+                } else if record.is_some() {
+                    if field.is_none() {
+                        isbn = start
+                            .attributes()
+                            .flatten()
+                            .any(|attribute| attribute.value.as_ref() == "dcndl:ISBN");
+                        field = Some(name.to_string());
+                        field_depth = 1;
+                        captured.clear();
+                    } else {
+                        field_depth += 1;
+                    }
                 }
             }
             Event::Text(text) if field.is_some() => {
@@ -134,6 +144,12 @@ fn parse_records(xml: &str) -> Result<Vec<Record>, EngineError> {
                 let name: &str = name.as_ref();
                 if name == "item" {
                     records.extend(record.take());
+                    field = None;
+                    field_depth = 0;
+                    isbn = false;
+                    captured.clear();
+                } else if field_depth > 1 {
+                    field_depth -= 1;
                 } else if let (Some(record), Some(open)) = (record.as_mut(), field.as_deref())
                     && name == open
                 {
@@ -156,6 +172,9 @@ fn parse_records(xml: &str) -> Result<Vec<Record>, EngineError> {
                         _ => {}
                     }
                     field = None;
+                    field_depth = 0;
+                    isbn = false;
+                    captured.clear();
                 }
             }
             Event::Eof => break,

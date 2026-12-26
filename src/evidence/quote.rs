@@ -123,7 +123,7 @@ fn locate_quotes_with_sources(
             let lower = sentence.text.to_lowercase();
             let matched: Vec<&String> = terms
                 .iter()
-                .filter(|term| crate::query::contains_concept(&lower, term.as_str()))
+                .filter(|term| crate::results::rank::matches_term(&lower, term.as_str()))
                 .collect();
             if matched.len() > best.as_ref().map_or(0, |(_, terms)| terms.len()) {
                 best = Some((sentence, matched));
@@ -379,7 +379,7 @@ fn citation_regex() -> &'static Regex {
 fn query_terms(query: &str) -> Vec<String> {
     let lower = char_prefix(query, MAX_QUERY_CHARS).to_lowercase();
     let mut set: BTreeSet<String> = BTreeSet::new();
-    for word in lower.split(|c: char| !c.is_ascii_alphanumeric()) {
+    for word in lower.split(|c: char| !c.is_alphanumeric()) {
         if word.chars().count() >= 2 && !QUERY_STOP_WORDS.binary_search(&word).is_ok() {
             set.insert(word.to_string());
         }
@@ -593,5 +593,27 @@ mod tests {
         assert!(!token_set("猫 犬").contains("猫犬"));
         assert!(!token_set("猫と犬").contains("猫犬"));
         assert!(token_set("猫と犬").contains("猫と"));
+    }
+
+    #[test]
+    fn locate_quotes_matches_plurals_and_accented_words() {
+        let source = doc(
+            "s1",
+            "https://example.com/",
+            "Rust lifetimes keep references valid.\n\nA café über alles guide.",
+        );
+        let paragraphs = crate::evidence::extract_paragraphs(&source);
+        let timestamps = HashMap::from([("s1".to_string(), source.timestamps.clone())]);
+        let sources_by_id = HashMap::from([("s1", source.text.as_str())]);
+
+        let plural =
+            locate_quotes_in_sources("lifetime", &paragraphs, &timestamps, &sources_by_id, 2);
+        assert_eq!(plural.len(), 1);
+        assert_eq!(plural[0].quote, "Rust lifetimes keep references valid.");
+
+        let accented =
+            locate_quotes_in_sources("café über", &paragraphs, &timestamps, &sources_by_id, 2);
+        assert_eq!(accented.len(), 1);
+        assert_eq!(accented[0].quote, "A café über alles guide.");
     }
 }

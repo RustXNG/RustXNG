@@ -110,9 +110,9 @@ fn parse_names(response: &EngineResponse) -> Result<Vec<String>, EngineError> {
 fn query_words(text: &str) -> Vec<String> {
     text.to_lowercase()
         .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '.'))
+        .map(|word| word.trim_matches('.'))
         .filter(|word| word.len() >= 2 && !FILLER_WORDS.contains(word))
-        .map(|word| word.trim_matches('.').to_owned())
-        .filter(|word| !word.is_empty())
+        .map(str::to_owned)
         .collect()
 }
 

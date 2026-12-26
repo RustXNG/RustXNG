@@ -156,15 +156,21 @@ fn package_lookup(text: &str) -> Option<Lookup> {
             && let Some(found) = ecosystem(prefix)
             && !name.is_empty()
         {
+            if prefixed.is_some() {
+                return None;
+            }
             prefixed = Some((found, name));
         } else if let Some(found) = ecosystem(word) {
+            if named.is_some() {
+                return None;
+            }
             named = Some(found);
         } else {
             rest.push(word);
         }
     }
     let (ecosystem, token) = match (prefixed, named, rest.as_slice()) {
-        (Some(found), _, []) => found,
+        (Some(found), None, []) => found,
         (None, Some(found), [token]) => (found, *token),
         _ => return None,
     };

@@ -2755,7 +2755,7 @@ paths:
                 type: string
                 description: One event per line
         '400':
-          description: q empty or too long, bad depth/max_tokens/tokenizer/stream_format
+          description: q empty or too long, bad depth/max_tokens/tokenizer/stream_format/accept_language
           content:
             application/json:
               schema:
@@ -2801,7 +2801,8 @@ paths:
                 description: One event per line
         '400':
           description: >-
-            question empty or too long, bad depth/max_tokens/tokenizer, wrong
+            question empty or too long, bad
+            depth/max_tokens/tokenizer/stream_format/accept_language, wrong
             field types
           content:
             application/json:

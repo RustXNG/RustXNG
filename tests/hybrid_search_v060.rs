@@ -342,7 +342,7 @@ async fn local_first_falls_back_when_cross_host_reprints_distill_to_one_result()
             .add(&Page {
                 url: &format!("https://publisher{number}.example/needle"),
                 title: "Needle reference",
-                body: "All five publishers reprinted the same needle reference.",
+                body: "All five publishers reprinted the same needle reference, which lists every needle size, material and recommended fabric.",
                 lang: "en",
                 snippet: "",
             })

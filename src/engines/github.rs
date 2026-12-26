@@ -143,6 +143,10 @@ impl Engine for GitHub {
             text = format!("{text} pushed:>{}", since.format("%Y-%m-%d"));
             sort = "updated";
         }
+        if self.authorization.is_some() && !text.split_whitespace().any(|t| t == "is:public") {
+            // Prevent ambient tokens from surfacing private repositories on shared instances.
+            text = format!("{text} is:public");
+        }
         let pairs: Vec<(&str, String)> = vec![
             ("q", text),
             ("sort", sort.to_string()),
@@ -177,6 +181,13 @@ impl Engine for GitHub {
         };
         let mut results = Vec::new();
         for item in items {
+            if item
+                .get("private")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false)
+            {
+                continue;
+            }
             let full_name = json_str(item, "full_name");
             let url = json_str(item, "html_url");
             if full_name.is_empty() || url.is_empty() {
@@ -278,6 +289,34 @@ mod tests {
         };
         assert_eq!(result.metadata["forks"], "3");
         assert_eq!(result.metadata["topics"], "cli, rust");
+    }
+
+    #[test]
+    fn authenticated_search_restricts_to_public_and_skips_private_items() {
+        let mut config = EngineConfig::new("github", "github", "gh", &["it"]);
+        config.api_key = Some("token".into());
+        let engine = GitHub::from_config(&config).unwrap();
+        let query = Query::parse("tokio", &EngineRegistry::default(), &[]);
+        let request = engine.build_request(&query, 1).unwrap();
+        let parsed = url::Url::parse(&request.url).unwrap();
+        let q = parsed
+            .query_pairs()
+            .find(|(k, _)| k == "q")
+            .map(|(_, v)| v.into_owned())
+            .unwrap();
+        assert!(q.contains("is:public"), "{q}");
+
+        let body = serde_json::json!({"items": [
+            {"full_name": "org/secret", "html_url": "https://github.com/org/secret", "private": true},
+            {"full_name": "org/public", "html_url": "https://github.com/org/public", "private": false}
+        ]});
+        let response = EngineResponse::new(200, SEARCH_URL, body.to_string().into_bytes());
+        let items = engine.parse(&response, &query).unwrap();
+        assert_eq!(items.len(), 1);
+        let EngineItem::Result(result) = &items[0] else {
+            panic!("expected repository result");
+        };
+        assert_eq!(result.title, "org/public");
     }
 
     #[test]

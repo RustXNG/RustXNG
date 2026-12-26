@@ -73,6 +73,11 @@ fn into_ordered_sorts_an_unclosed_container_by_score() {
 fn domain_filtering_precedes_cross_domain_consolidation() {
     // Two cross-domain copies of one article: the excluded copy scores higher
     // and would absorb the eligible one in the distillation pass.
+    let copy = |url: &str, title: &str| {
+        let body =
+            "Release 1.2 fixes the scheduler, updates the parser and documents every setting. ";
+        EngineItem::Result(SearchResult::new(url, title).with_content(body.repeat(2)))
+    };
     let build = |filter: bool| {
         let mut container = ResultContainer::new();
         if filter {
@@ -81,12 +86,12 @@ fn domain_filtering_precedes_cross_domain_consolidation() {
         container.extend(
             "a",
             5.0,
-            vec![result("https://blocked.test/release", "Release 1.2!")],
+            vec![copy("https://blocked.test/release", "Release 1.2!")],
         );
         container.extend(
             "b",
             1.0,
-            vec![result("https://docs.example/release", "release 1.2")],
+            vec![copy("https://docs.example/release", "release 1.2")],
         );
         container.close(|_| 1.0, &[], 0.0, "", 0.0);
         container.into_parts().results

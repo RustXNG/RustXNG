@@ -365,7 +365,7 @@
       "access_method": "Documented REST API (unauthenticated, or with an operator GITHUB_TOKEN)",
       "terms_url": "https://docs.github.com/en/site-policy/github-terms/github-terms-of-service",
       "documentation_url": "https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api",
-      "review_date": "2026-11-05",
+      "review_date": "2026-12-26",
       "status": "reviewed_allowed_for_scope",
       "standard_allowed": true,
       "decision": "api_terms_allow_data_collection_within_rate_limits",
@@ -377,7 +377,7 @@
       ],
       "access_scope": "documented_api_with_rate_limits",
       "review_scope": "Documented search/metadata retrieval and bounded operational caching; operator quotas, content licences and deployment-specific restrictions remain conditions. No blanket storage, commercial-reuse or training licence.",
-      "source_sha256": "c2d00e21719c98332d856e908c910dee9e6ac18e03bb4c0ef1d0b155e8dff8f2"
+      "source_sha256": "a25cb8a72e9b3d585aabde17e00f1bd53e8c5928da69349868e7b89ed63cad2a"
     },
     "stackexchange": {
       "request_url": "https://api.stackexchange.com/2.3/search/advanced",
@@ -1709,12 +1709,12 @@
       "access_method": "Pure local deterministic parsing; no network request at search time",
       "terms_url": "https://www.rfc-editor.org/rfc/rfc9309",
       "documentation_url": "https://www.rfc-editor.org/",
-      "review_date": "2026-12-24",
+      "review_date": "2026-12-26",
       "status": "reviewed_allowed_for_scope",
       "standard_allowed": true,
       "decision": "canonical_identifier_urls_only_no_requests",
       "conditions": [
-        "Makes no outbound HTTP request; constructs canonical URLs for RFC, PEP, arXiv ID, DOI, GitHub owner/repo, docs.rs crate, and pkg.go.dev module queries only",
+        "Makes no outbound HTTP request; constructs canonical URLs for RFC, CVE, GHSA, RustSec, PYSEC/OSV, CWE, Rust error code, HTTP status, PEP, arXiv ID, DOI, GitHub owner/repo, docs.rs crate, pkg.go.dev module, and explicit registry prefixes (pypi, npm, gem, nuget, pub) only",
         "No permission to fetch, store, or redistribute linked destination pages is implied"
       ],
       "access_scope": "local_data",
@@ -1757,7 +1757,7 @@
       ],
       "review_scope": "Documented search/metadata retrieval and bounded operational caching; operator quotas, content licences and deployment-specific restrictions remain conditions. No blanket storage, commercial-reuse or training licence.",
       "access_scope": "documented_api",
-      "source_sha256": "561129e7cd44311ea3dea79b493c11c5ca89115069c3eb0f4b0bcd4fa568db66"
+      "source_sha256": "802b99d7a2c7a700f2a8456e42add8972749aead1ec5841b85c4e13249123947"
     },
     "nuget": {
       "request_url": "https://azuresearch-usnc.nuget.org/query",
@@ -1798,7 +1798,7 @@
       "minimum_spacing_ms": 500,
       "rate_limit_host": "pub.dev",
       "access_scope": "documented_api_with_conditions",
-      "source_sha256": "b9236f539780db77e837c9681ee8bc44619e57779d259e8107d5938668a91502"
+      "source_sha256": "f70777696cfd313a425cb3a2bf85dfa3a86db0f7b4857dcc2afc61c7f608b1ce"
     },
     "ndl_search": {
       "request_url": "https://ndlsearch.ndl.go.jp/api/opensearch",
@@ -1819,7 +1819,7 @@
       "minimum_spacing_ms": 1000,
       "rate_limit_host": "ndlsearch.ndl.go.jp",
       "access_scope": "documented_api_with_conditions",
-      "source_sha256": "1a133b432282efba286e6bce22b5a72691f7c38bfebfbd0ac8b4099e082a36f9"
+      "source_sha256": "b406ee628a5c7501e2dd8954aede854e9ce52abf31e7e759eda28ffa2d4622cd"
     },
     "tavily": {
       "review_date": "2026-12-26",

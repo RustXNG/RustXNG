@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::engine::EngineItem;
 
-mod rank;
+pub(crate) mod rank;
 
 pub use rank::{
     ScoreBreakdown, canonical_host_for_query, diversify_by_host, page_language, query_terms,

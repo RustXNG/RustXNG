@@ -45,7 +45,12 @@ async fn assert_scoped(text: &str, engines: &[&str], status: StatusCode) {
     let mut request = SearchRequest::new(query);
     request.engines = engines.iter().map(|name| name.to_string()).collect();
     let response = searcher.search(request).await;
-    assert_eq!(chosen.load(Ordering::Relaxed), 1);
+    let expected_calls = if status == StatusCode::BAD_GATEWAY {
+        2
+    } else {
+        1
+    };
+    assert_eq!(chosen.load(Ordering::Relaxed), expected_calls);
     assert!(response.results.is_empty());
     if status.is_success() {
         assert!(response.unresponsive_engines.is_empty());

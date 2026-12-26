@@ -1926,6 +1926,46 @@ impl Searcher {
 
         let started = Instant::now();
 
+        // Ensure engines cancelled at the search deadline still record their timeout.
+        struct FinishOnDrop<'a> {
+            states: &'a EngineStates,
+            metrics: &'a Metrics,
+            settings: &'a crate::settings::Search,
+            name: &'a str,
+            generation: u64,
+            permit: Option<crate::engine::state::TrialPermit>,
+            started: Instant,
+            deadline: Instant,
+            disarmed: bool,
+        }
+        impl Drop for FinishOnDrop<'_> {
+            fn drop(&mut self) {
+                if !self.disarmed && Instant::now() >= self.deadline {
+                    Metrics::incr(&self.metrics.engine_errors, 1);
+                    Metrics::incr(&self.metrics.engine_timeouts, 1);
+                    self.states.finish(
+                        self.name,
+                        self.generation,
+                        self.permit.take(),
+                        Err(FailureKind::Timeout),
+                        self.started.elapsed(),
+                        self.settings,
+                    );
+                }
+            }
+        }
+        let mut guard = FinishOnDrop {
+            states: &self.states,
+            metrics: &self.metrics,
+            settings: &self.settings.search,
+            name: &name,
+            generation,
+            permit,
+            started,
+            deadline,
+            disarmed: false,
+        };
+
         Metrics::incr(&self.metrics.engine_requests, 1);
         use futures::FutureExt;
         let mut cached = false;
@@ -1934,7 +1974,7 @@ impl Searcher {
             request,
             timeout,
             deadline,
-            permit.is_some(),
+            guard.permit.is_some(),
             &mut cached,
         );
         let (items, reason) = match std::panic::AssertUnwindSafe(invocation)
@@ -1948,6 +1988,9 @@ impl Searcher {
             }
         };
         let elapsed = started.elapsed();
+        guard.disarmed = true;
+        let permit = guard.permit.take();
+        drop(guard);
 
         if let Err(kind) = &items {
             Metrics::incr(&self.metrics.engine_errors, 1);

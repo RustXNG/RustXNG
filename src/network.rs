@@ -944,7 +944,9 @@ impl Network {
                             return Ok(finish(cached_response(stale), false).0);
                         }
                     }
-                    let transient = matches!(response.status, 502..=504);
+                    // Only retry idempotent GET requests on 502..=504 to avoid double-billing POST APIs.
+                    let transient =
+                        request.method == Method::Get && matches!(response.status, 502..=504);
                     if (response.status == 429 || transient) && attempt == 1 && self.retries > 0 {
                         let default = if transient { 250 } else { 700 };
                         let backoff = parse_retry_after(&response.headers)

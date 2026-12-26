@@ -291,6 +291,7 @@ impl<'a> Run<'a> {
         let language = self.options.accept_language.clone();
         let mut pending_searches = FuturesUnordered::new();
         let mut pending_reads = FuturesUnordered::new();
+        let mut reads_started = 0usize;
         let mut all_searches_scheduled = true;
         // Reserve budget for all stage queries before pipelined reads start.
         for query in planner::distinct_queries(queries, usize::MAX) {
@@ -334,13 +335,14 @@ impl<'a> Run<'a> {
                 }
             }
             if !self.local_only && read_limit > 0 && self.budget.stopped().is_none() {
-                while pending_reads.len() < READ_CONCURRENCY {
+                while pending_reads.len() < READ_CONCURRENCY && reads_started < read_limit {
                     let Some(index) = self.next_pipeline_read_candidate(read_limit) else {
                         break;
                     };
                     if !self.budget.try_consume_request() {
                         break;
                     }
+                    reads_started += 1;
                     let candidate = &mut self.candidates[index];
                     candidate.read_attempted = true;
                     let (url, boundary) = (candidate.url.clone(), candidate.boundary.clone());
@@ -510,6 +512,10 @@ impl<'a> Run<'a> {
 
     /// Stores one read page, or keeps the snippet when the read failed.
     async fn settle(&mut self, index: usize, page: Result<PageRead, String>) {
+        // Another concurrent read may have already populated this candidate via redirect.
+        if self.candidates[index].fetched {
+            return;
+        }
         let page = match page {
             Ok(page) => page,
             Err(error) => {

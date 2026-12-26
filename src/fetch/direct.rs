@@ -630,9 +630,9 @@ fn served_page_from_body(body: &PageBody, fetched_at: String) -> Option<ServedPa
 
 fn check_extraction(
     active: &tokio::sync::oneshot::Sender<()>,
-    deadline: Instant,
+    deadline: Option<Instant>,
 ) -> Result<(), String> {
-    if active.is_closed() || Instant::now() >= deadline {
+    if active.is_closed() || deadline.is_some_and(|at| Instant::now() >= at) {
         return Err("the page took too long to load".into());
     }
     Ok(())
@@ -886,8 +886,7 @@ impl PageReader {
         max_chars: usize,
         language: &AcceptLanguage,
     ) -> Result<PageContent, String> {
-        self.read_before(url, max_chars, language, Instant::now() + FETCH_TIMEOUT)
-            .await
+        self.read_inner(url, max_chars, language, None).await
     }
 
     pub(crate) async fn read_before(
@@ -897,14 +896,12 @@ impl PageReader {
         language: &AcceptLanguage,
         deadline: Instant,
     ) -> Result<PageContent, String> {
-        let now = Instant::now();
-        if now >= deadline {
+        if Instant::now() >= deadline {
             return Err("the page took too long to load".into());
         }
-        let deadline = deadline.min(now + FETCH_TIMEOUT);
         tokio::time::timeout_at(
             deadline.into(),
-            self.read_inner(url, max_chars, language, deadline),
+            self.read_inner(url, max_chars, language, Some(deadline)),
         )
         .await
         .map_err(|_| "the page took too long to load".to_string())?
@@ -915,7 +912,7 @@ impl PageReader {
         url: &str,
         max_chars: usize,
         language: &AcceptLanguage,
-        deadline: Instant,
+        deadline: Option<Instant>,
     ) -> Result<PageContent, String> {
         if self.source.is_some() && language.as_str().is_some() {
             return Err("accept_language requires the direct page fetch provider".into());
@@ -940,31 +937,59 @@ impl PageReader {
             self.store_extracted(key, max_chars, &page, Validity::External { expires_at });
             return Ok(page);
         }
-        if let Some((page, metadata)) = self.page_cache.lookup(&key, true)
-            && matches_cached_url(&parsed, &page)
-            && let Some(content) = self.extracted_page(&key, max_chars, Some(&metadata.generation))
-        {
-            self.check_cached_body(&page, &metadata, false)?;
-            if !self.robots_allow(&parsed).await {
-                return Err(
-                    "the site's robots.txt asks automated tools not to read this page".into(),
-                );
-            }
-            if self
-                .page_cache
-                .lookup(&key, true)
-                .is_some_and(|(_, current)| Arc::ptr_eq(&current.generation, &metadata.generation))
+        // Bound direct network/robots/redirect fetches by FETCH_TIMEOUT without truncating
+        // external providers, JS rendering, or PDF extraction.
+        let direct_fetch = async {
+            if let Some((page, metadata)) = self.page_cache.lookup(&key, true)
+                && matches_cached_url(&parsed, &page)
+                && let Some(content) =
+                    self.extracted_page(&key, max_chars, Some(&metadata.generation))
             {
-                return Ok(PageContent {
-                    fetched_at: Some(crate::evidence::normalize_timestamp(&page.fetched_at)),
-                    ..content
-                });
+                self.check_cached_body(&page, &metadata, false)?;
+                if !self.robots_allow(&parsed).await {
+                    return Err(
+                        "the site's robots.txt asks automated tools not to read this page".into(),
+                    );
+                }
+                if self
+                    .page_cache
+                    .lookup(&key, true)
+                    .is_some_and(|(_, current)| {
+                        Arc::ptr_eq(&current.generation, &metadata.generation)
+                    })
+                {
+                    return Ok(Either::Ready(PageContent {
+                        fetched_at: Some(crate::evidence::normalize_timestamp(&page.fetched_at)),
+                        ..content
+                    }));
+                }
             }
+            if let Some(page) = self.permitted_redirected_page(&key, max_chars).await? {
+                return Ok(Either::Ready(page));
+            }
+            let mut permit = None;
+            let fetched = self
+                .fetch_cached(
+                    parsed,
+                    language,
+                    false,
+                    None,
+                    &ConditionalHeaders::NONE,
+                    &mut permit,
+                )
+                .await?;
+            Ok(Either::Fetched(Box::new(fetched)))
+        };
+        enum Either {
+            Ready(PageContent),
+            Fetched(Box<Fetched>),
         }
-        if let Some(page) = self.permitted_redirected_page(&key, max_chars).await? {
-            return Ok(page);
-        }
-        let mut permit = None;
+        let fetched = match tokio::time::timeout(FETCH_TIMEOUT, direct_fetch).await {
+            Ok(Ok(Either::Ready(page))) => return Ok(page),
+            Ok(Ok(Either::Fetched(fetched))) => *fetched,
+            Ok(Err(error)) => return Err(error),
+            Err(_) => return Err("the page took too long to load".into()),
+        };
         let Fetched {
             body,
             hops,
@@ -973,16 +998,7 @@ impl PageReader {
             fetched_at,
             generation,
             epoch,
-        } = self
-            .fetch_cached(
-                parsed,
-                language,
-                false,
-                None,
-                &ConditionalHeaders::NONE,
-                &mut permit,
-            )
-            .await?;
+        } = fetched;
         let fetched_at = Some(crate::evidence::normalize_timestamp(&fetched_at));
         if let Some(generation) = &generation
             && let Some(page) = self.extracted_page(&key, max_chars, Some(generation))
@@ -2283,10 +2299,11 @@ mod tests {
     fn abandoned_or_expired_reads_do_not_start_extraction() {
         let (active, reader) = tokio::sync::oneshot::channel();
         let later = Instant::now() + Duration::from_secs(5);
-        assert!(check_extraction(&active, later).is_ok());
-        assert!(check_extraction(&active, Instant::now()).is_err());
+        assert!(check_extraction(&active, None).is_ok());
+        assert!(check_extraction(&active, Some(later)).is_ok());
+        assert!(check_extraction(&active, Some(Instant::now())).is_err());
         drop(reader);
-        assert!(check_extraction(&active, later).is_err());
+        assert!(check_extraction(&active, Some(later)).is_err());
     }
 
     #[tokio::test]

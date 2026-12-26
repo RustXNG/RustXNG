@@ -666,9 +666,8 @@ pub fn engine_views(searcher: &Searcher) -> Vec<EngineView> {
 pub fn suspended_engine_views(searcher: &Searcher) -> Vec<SuspendedEngineView> {
     searcher
         .states
-        .snapshot()
+        .suspended_snapshot()
         .into_iter()
-        .filter(|state| state.suspended)
         .map(|state| SuspendedEngineView {
             engine: state.engine,
             reason: state

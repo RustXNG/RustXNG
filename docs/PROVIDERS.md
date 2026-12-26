@@ -143,7 +143,6 @@ Hacker News（Algolia）と Europe PMC も、自動利用についての規定�
 | `marginalia`（要 `api_key`） | 商用従量キーは商用利用可。無料/非商用キーはCC BY-NC-SA 4.0。開発用 `public` キーは本番・ベンチ不可 |
 | `perplexity`（要 `PERPLEXITY_API_KEY` または `api_key`） | 従量課金の公式 Search API（`POST api.perplexity.ai/search`、既定 `fast` 約$1/1,000回、`web` 約$5/1,000回）。自動取得時の規約ページは403のため、運用者自身で利用条件と第三者コンテンツの権利を確認のこと |
 | `linkup`（要 `LINKUP_API_KEY` または `api_key`） | 従量課金の公式 Search API（`POST api.linkup.so/v1/search`、既定 `standard` 約$5/1,000回）。利用規約ページ未取得のため、運用者自身で利用条件と第三者コンテンツの権利を確認のこと |
-
 | `tavily`（要 `TAVILY_API_KEY` または `api_key`） | クレジット課金の公式 Search API（`basic` 1、`advanced` 2クレジット/回）。規約6.5条で入力と出力がモデルの学習・改善に使われ得る。APIは利用者自身の利用に限られ、再販・共有は不可 |
 | `serper`（要 `SERPER_API_KEY` または `api_key`） | クレジット課金のGoogle検索API。上限回避、複数アカウント、そのままのミラーは不可。規約はキャッシュとAI利用に触れていないため、第三者コンテンツの扱いは運用者負担 |
 | `firecrawl`（要 `FIRECRAWL_API_KEY` または `api_key`） | クレジット課金の公式 Search API（`POST api.firecrawl.dev/v2/search`）。v1は2026-12-17に停止済み。商用利用は明示的に認められた範囲に限られる |
