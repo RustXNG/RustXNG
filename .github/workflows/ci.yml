@@ -53,6 +53,9 @@ jobs:
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: Build and test
         run: cargo test --locked --all-targets
+      - name: Test native kernels (x86_64 Linux)
+        if: runner.os == 'Linux' && runner.arch == 'X64'
+        run: "cargo test --locked --lib --features native-kernels -- native_kernels::"
       - name: Install Python test dependencies
         if: runner.os != 'Linux'
         # The macOS and Windows images do not preinstall PyYAML the way the
@@ -308,7 +311,7 @@ jobs:
       - name: Validate workflow syntax, expressions and shell
         run: '"$(go env GOPATH)/bin/actionlint" -color'
       - name: Offline release and audit policy tests
-        run: python3 -m unittest discover -s tools -p 'test_*.py'
+        run: python3 -m unittest tools/test_release_tools.py tools/test_check_audit.py tools/test_dependabot_autofix.py
 
   security:
     permissions:

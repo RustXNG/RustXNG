@@ -336,15 +336,43 @@ def base_url(spec: dict) -> str:
 # ---------------------------------------------------------------------------
 
 
-def python_type(schema: dict, spec: dict) -> str:
+def python_type(schema: dict, spec: dict, *, literal_enum: bool = False) -> str:
     schema = schema or {}
     named = component_name(schema, spec)
     if named:
         return named
+    for combinator in ("anyOf", "oneOf"):
+        variants = schema.get(combinator)
+        if isinstance(variants, list) and variants:
+            nullable = False
+            members: list[str] = []
+            for variant in variants:
+                resolved = deref(variant, spec)
+                if schema_type_names(resolved) == ["null"]:
+                    nullable = True
+                    continue
+                if isinstance(resolved, dict) and is_nullable(resolved):
+                    nullable = True
+                mapped = python_type(variant, spec, literal_enum=True)
+                if mapped.startswith("Optional[") and mapped.endswith("]"):
+                    nullable = True
+                    mapped = mapped[len("Optional[") : -1]
+                if mapped not in members:
+                    members.append(mapped)
+            if not members:
+                return "None"
+            inner = members[0] if len(members) == 1 else f"Union[{', '.join(members)}]"
+            return f"Optional[{inner}]" if nullable else inner
+    if schema_type_names(schema) == ["null"]:
+        return "None"
     if is_nullable(schema):
-        return f"Optional[{python_type(non_null_schema(schema), spec)}]"
+        return f"Optional[{python_type(non_null_schema(schema), spec, literal_enum=literal_enum)}]"
     names = schema_type_names(schema)
     kind = names[0] if names else None
+    values = schema.get("enum")
+    if literal_enum and isinstance(values, list) and values and kind in ("string", "integer", "boolean"):
+        literals = ", ".join(repr(value) for value in values)
+        return f"Literal[{literals}]"
     if kind == "array":
         return f"List[{python_type(schema.get('items') or {}, spec)}]"
     if kind == "object" or "properties" in schema or "additionalProperties" in schema:
@@ -418,7 +446,7 @@ def render_python(spec: dict) -> str:
         "import urllib.parse",
         "import urllib.request",
         "from dataclasses import dataclass",
-        "from typing import Any, Dict, Iterator, List, Optional",
+        "from typing import Any, Dict, Iterator, List, Literal, Optional, Union",
         "",
         f'DEFAULT_BASE_URL = "{base_url(spec)}"',
         f"STREAM_MEDIA_TYPES = {STREAM_MEDIA_TYPES!r}",
@@ -479,6 +507,7 @@ def render_python(spec: dict) -> str:
         "        body: Any,",
         "        accept: str,",
         "        content_type: str = 'application/json',",
+        "        extra_headers: Optional[Dict[str, Any]] = None,",
         "    ) -> urllib.request.Request:",
         "        pairs = [(key, value) for key, value in (query or {}).items() if value is not None]",
         "        url = self.base_url + path",
@@ -486,6 +515,9 @@ def render_python(spec: dict) -> str:
         "            url += '?' + urllib.parse.urlencode(pairs, doseq=True)",
         "        data = None",
         "        headers = {'accept': accept}",
+        "        for key, value in (extra_headers or {}).items():",
+        "            if value is not None:",
+        "                headers[key] = str(value)",
         "        if body is not None:",
         "            if content_type == 'application/x-www-form-urlencoded':",
         "                data = urllib.parse.urlencode(body, doseq=True).encode('utf-8')",
@@ -502,13 +534,14 @@ def render_python(spec: dict) -> str:
         "        body: Any = None,",
         "        content_type: str = 'application/json',",
         "        accepted: Optional[List[int]] = None,",
+        "        headers: Optional[Dict[str, Any]] = None,",
         "    ) -> Any:",
         '        """Send one request; non-2xx raises urllib.error.HTTPError.',
         "",
         "        A status in `accepted` answers with the same schema as the 2xx",
         "        one, so its body is decoded like a regular answer instead.",
         '"""',
-        "        request = self._prepare(method, path, query, body, 'application/json', content_type)",
+        "        request = self._prepare(method, path, query, body, 'application/json', content_type, headers)",
         "        try:",
         "            with urllib.request.urlopen(request, timeout=self.timeout) as response:",
         "                payload = response.read()",
@@ -531,13 +564,14 @@ def render_python(spec: dict) -> str:
         "        path: str,",
         "        query: Optional[Dict[str, Any]] = None,",
         "        body: Any = None,",
+        "        headers: Optional[Dict[str, Any]] = None,",
         "    ) -> Iterator[Dict[str, Any]]:",
         '        """Yield the parsed events of an SSE or NDJSON answer.',
         "",
         "        `timeout` bounds the wait for each read, not the whole stream, and",
         "        closing the iterator closes the connection.",
         '        """',
-        "        request = self._prepare(method, path, query, body, ', '.join(STREAM_MEDIA_TYPES))",
+        "        request = self._prepare(method, path, query, body, ', '.join(STREAM_MEDIA_TYPES), extra_headers=headers)",
         "        with urllib.request.urlopen(request, timeout=self.timeout) as response:",
         "            response_type = response.headers.get('content-type', '')",
         "            if not any(kind in response_type for kind in STREAM_MEDIA_TYPES):",
@@ -571,12 +605,14 @@ def render_python_operation(item: dict, spec: dict, streaming: bool = False) -> 
     params = parameters(item["operation"], spec)
     body = request_body(item["operation"], spec)
     path_params = [param for param in params if param["location"] == "path"]
-    query_params = [param for param in params if param["location"] != "path"]
+    query_params = [param for param in params if param["location"] == "query"]
+    header_params = [param for param in params if param["location"] == "header"]
     splits = streams(item["operation"], spec)
     query_controls = [param["name"] for param in query_params if param["name"] in STREAM_CONTROLS]
     if splits:
         hidden = ("stream",) if streaming else STREAM_CONTROLS
         query_params = [param for param in query_params if param["name"] not in hidden]
+    kw_params = query_params + header_params
     format_default = json_format_default(item["operation"], spec)
     accepted = accepted_error_statuses(item["operation"], spec)
     summary = first_line(item["operation"].get("summary", ""))
@@ -590,9 +626,9 @@ def render_python_operation(item: dict, spec: dict, streaming: bool = False) -> 
         if not body["required"]:
             body_type = f"Optional[{body_type}]"
         signature.append(f"        body: {body_type}{required},")
-    if query_params:
+    if kw_params:
         signature.append("        *,")
-    for param in query_params:
+    for param in kw_params:
         annotation = python_type(param["schema"], spec)
         if param["required"]:
             signature.append(f"        {safe_python(param['name'])}: {annotation},")
@@ -609,7 +645,7 @@ def render_python_operation(item: dict, spec: dict, streaming: bool = False) -> 
         lines.append("        Yields each event as a dict whose `type` names its kind.")
     elif splits:
         lines.append(f"        Answers once, as JSON; {name}_stream yields events instead.")
-    for param in query_params:
+    for param in kw_params:
         note = enum_note(param["schema"]) or first_line(param["description"])
         if note:
             lines.append(f"        {param['name']}: {note}")
@@ -649,10 +685,19 @@ def render_python_operation(item: dict, spec: dict, streaming: bool = False) -> 
         query_expression = "query"
     else:
         query_expression = "None"
+    if header_params:
+        lines.append("        headers = {")
+        for param in header_params:
+            lines.append(f"            {param['name']!r}: {safe_python(param['name'])},")
+        lines.append("        }")
     arguments = [repr(item["method"].upper()), path_expression, query_expression]
     if streaming:
         if body is not None:
             arguments.append("{**(body or {}), 'stream': True}" if "stream" in body_controls else "body")
+        elif header_params:
+            arguments.append("None")
+        if header_params:
+            arguments.append("headers=headers")
         lines.append(f"        return self._stream({', '.join(arguments)})")
         return lines
     if body is not None:
@@ -663,6 +708,8 @@ def render_python_operation(item: dict, spec: dict, streaming: bool = False) -> 
         arguments.append("None")
     if accepted:
         arguments.append(f"accepted={accepted}")
+    if header_params:
+        arguments.append("headers=headers")
     lines.append(f"        payload = self._request({', '.join(arguments)})")
     lines.append(f"        return {python_return_expr(item['operation'], spec)}")
     return lines
@@ -684,6 +731,17 @@ def typescript_type(schema: dict, spec: dict) -> str:
     named = component_name(schema, spec)
     if named:
         return typescript_type_name(named)
+    for combinator in ("anyOf", "oneOf"):
+        variants = schema.get(combinator)
+        if isinstance(variants, list) and variants:
+            members: list[str] = []
+            for variant in variants:
+                part = typescript_type(variant, spec)
+                if part not in members:
+                    members.append(part)
+            return " | ".join(members) if members else "unknown"
+    if schema_type_names(schema) == ["null"]:
+        return "null"
     if is_nullable(schema):
         return f"{typescript_type(non_null_schema(schema), spec)} | null"
     names = schema_type_names(schema)
@@ -692,8 +750,19 @@ def typescript_type(schema: dict, spec: dict) -> str:
     if kind == "array":
         return f"Array<{typescript_type(schema.get('items') or {}, spec)}>"
     if kind == "object" or "properties" in schema or "additionalProperties" in schema:
+        props = schema.get("properties")
         extra = schema.get("additionalProperties")
-        if not schema.get("properties") and isinstance(extra, dict):
+        if isinstance(props, dict) and props:
+            required = set(schema.get("required", []))
+            fields = [
+                f"{typescript_property(key)}{'' if key in required else '?'}: {typescript_type(prop_schema, spec)}"
+                for key, prop_schema in props.items()
+            ]
+            if extra is not False:
+                extra_type = typescript_type(extra, spec) if isinstance(extra, dict) else "unknown"
+                fields.append(f"[key: string]: {extra_type}")
+            return "{ " + "; ".join(fields) + " }"
+        if isinstance(extra, dict):
             return f"Record<string, {typescript_type(extra, spec)}>"
         return "Record<string, unknown>"
     if isinstance(values, list) and values and kind in ("string", "integer", "number"):
@@ -765,14 +834,24 @@ def render_typescript(spec: dict) -> str:
         lines += ["}", ""]
 
     for item in operations(spec):
-        params = [param for param in parameters(item["operation"], spec) if param["location"] != "path"]
-        path_params = [param for param in parameters(item["operation"], spec) if param["location"] == "path"]
+        all_params = parameters(item["operation"], spec)
+        params = [param for param in all_params if param["location"] == "query"]
+        header_params = [param for param in all_params if param["location"] == "header"]
+        path_params = [param for param in all_params if param["location"] == "path"]
         body = request_body(item["operation"], spec)
         if path_params:
             lines.append(f"export interface {pascal(item['name'])}PathParams {{")
             for param in path_params:
                 lines.append(
                     f"  {typescript_property(param['name'])}: {typescript_type(param['schema'], spec)};"
+                )
+            lines += ["}", ""]
+        if header_params:
+            lines.append(f"export interface {pascal(item['name'])}Headers {{")
+            for param in header_params:
+                marker = "" if param["required"] else "?"
+                lines.append(
+                    f"  {typescript_property(param['name'])}{marker}: {typescript_type(param['schema'], spec)};"
                 )
             lines += ["}", ""]
         splits = streams(item["operation"], spec)
@@ -813,7 +892,7 @@ def render_typescript(spec: dict) -> str:
         "    params: object,",
         "    body: unknown,",
         "    signal: AbortSignal,",
-        "    options: { contentType?: string; accepted?: number[]; accept?: string } = {},",
+        "    options: { contentType?: string; accepted?: number[]; accept?: string; headers?: object } = {},",
         "  ): Promise<Response> {",
         "    const url = new URL(this.baseUrl + path);",
         "    for (const [key, value] of Object.entries(params)) {",
@@ -824,12 +903,17 @@ def render_typescript(spec: dict) -> str:
         "        url.searchParams.set(key, String(value));",
         "      }",
         "    }",
+        "    const extraHeaders: Record<string, string> = {};",
+        "    for (const [key, value] of Object.entries(options.headers ?? {})) {",
+        "      if (value !== undefined && value !== null) extraHeaders[key] = String(value);",
+        "    }",
         "    const headers: Record<string, string> = {",
         '      accept: "application/json",',
         "      ...(body === undefined",
         "        ? {}",
         '        : { "content-type": options.contentType ?? "application/json" }),',
         "      ...(this.options.headers ?? {}),",
+        "      ...extraHeaders,",
         "      ...(options.accept ? { accept: options.accept } : {}),",
         "    };",
         "    let encodedBody: string | undefined;",
@@ -862,7 +946,7 @@ def render_typescript(spec: dict) -> str:
         "    path: string,",
         "    params: object = {},",
         "    body?: unknown,",
-        "    options: { contentType?: string; accepted?: number[] } = {},",
+        "    options: { contentType?: string; accepted?: number[]; headers?: object } = {},",
         "  ): Promise<T> {",
         "    const signal = AbortSignal.timeout(this.options.timeoutMs ?? 30000);",
         "    const response = await this.send(method, path, params, body, signal, options);",
@@ -886,12 +970,14 @@ def render_typescript(spec: dict) -> str:
         "    path: string,",
         "    params: object,",
         "    body?: unknown,",
+        "    extraHeaders?: object,",
         "  ): AsyncGenerator<RustxngStreamEvent, void, undefined> {",
         "    const abort = new AbortController();",
         "    const timer = setTimeout(() => abort.abort(), this.options.timeoutMs ?? 30000);",
         "    try {",
         "      const response = await this.send(method, path, params, body, abort.signal, {",
         '        accept: STREAM_MEDIA_TYPES.join(", "),',
+        "        headers: extraHeaders,",
         "      });",
         "      clearTimeout(timer);",
         '      const contentType = response.headers.get("content-type") ?? "";',
@@ -939,8 +1025,10 @@ def render_typescript(spec: dict) -> str:
 def render_typescript_operation(item: dict, spec: dict, streaming: bool = False) -> list[str]:
     """One client method, or with `streaming` its variant that yields events."""
     path = item["path"]
-    params = [param for param in parameters(item["operation"], spec) if param["location"] != "path"]
-    path_params = [param for param in parameters(item["operation"], spec) if param["location"] == "path"]
+    all_params = parameters(item["operation"], spec)
+    params = [param for param in all_params if param["location"] == "query"]
+    header_params = [param for param in all_params if param["location"] == "header"]
+    path_params = [param for param in all_params if param["location"] == "path"]
     body = request_body(item["operation"], spec)
     format_default = json_format_default(item["operation"], spec)
     accepted = accepted_error_statuses(item["operation"], spec)
@@ -958,6 +1046,9 @@ def render_typescript_operation(item: dict, spec: dict, streaming: bool = False)
     if body is not None:
         marker = "" if body["required"] else "?"
         args.append(f"body{marker}: {pascal(item['name'])}{suffix}Body")
+    if header_params:
+        has_required = any(param["required"] for param in header_params)
+        args.append(f"headers: {pascal(item['name'])}Headers{'' if has_required else ' = {}'}")
     returned = typescript_response_type(item["operation"], spec)
     target = path
     for param in path_params:
@@ -968,12 +1059,18 @@ def render_typescript_operation(item: dict, spec: dict, streaming: bool = False)
         forced = any(param["name"] == "stream" for param in params)
         query = '{ ...params, stream: "1" }' if forced else "params" if params else "{}"
         sent = "{ ...body, stream: true }" if "stream" in body_controls else "body"
+        stream_args = [f'"{method}"', path_expression, query]
+        if body is not None:
+            stream_args.append(sent)
+        elif header_params:
+            stream_args.append("undefined")
+        if header_params:
+            stream_args.append("headers")
         return [
             "",
             "  /** Like the method without the suffix, yielding events as they arrive. */",
             f"  {name}({', '.join(args)}): AsyncGenerator<RustxngStreamEvent, void, undefined> {{",
-            f'    return this.stream("{method}", {path_expression}, {query}'
-            + (f", {sent});" if body is not None else ");"),
+            f"    return this.stream({', '.join(stream_args)});",
             "  }",
         ]
     lines = ["", f"  async {name}({', '.join(args)}): Promise<{returned}> {{"]
@@ -996,6 +1093,8 @@ def render_typescript_operation(item: dict, spec: dict, streaming: bool = False)
         call_options.append(f'contentType: "{body["media_type"]}"')
     if accepted:
         call_options.append(f"accepted: {accepted}")
+    if header_params:
+        call_options.append("headers")
     options_expression = f"{{ {', '.join(call_options)} }}" if call_options else "{}"
     body_expression = "body" if body is not None else "undefined"
     lines.append(

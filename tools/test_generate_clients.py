@@ -341,11 +341,47 @@ class PythonClientTests(unittest.TestCase):
         )
         # GET /readyz decodes the documented 503 instead of raising.
         self.assertIn("accepted=[503]", PYTHON_CLIENT)
+        # /mcp header parameters travel as HTTP headers, never query strings.
+        module = exec_module(PYTHON_CLIENT, "header_client")
+        client = module.RustxngClient("http://127.0.0.1:29483")
+        request = client._prepare(
+            "POST",
+            "/mcp",
+            None,
+            {"jsonrpc": "2.0"},
+            "application/json",
+            extra_headers={"Mcp-Session-Id": "sess-123"},
+        )
+        self.assertNotIn("Mcp-Session-Id", request.full_url)
+        self.assertEqual(request.get_header("Mcp-session-id"), "sess-123")
         # Nested answers are typed instances, not lying dict annotations.
         self.assertIn("return SearchResponse.from_dict(payload)", PYTHON_CLIENT)
         self.assertIn(
             "return [EngineSnapshot.from_dict(item) for item in (payload or [])]", PYTHON_CLIENT
         )
+
+    def test_mcp_header_params_are_emitted_as_headers_not_query(self) -> None:
+        self.assertNotIn("query = {\n            'Mcp-Session-Id'", PYTHON_CLIENT)
+        self.assertIn("headers = {\n            'Mcp-Session-Id': Mcp_Session_Id,", PYTHON_CLIENT)
+        self.assertIn("headers=headers", PYTHON_CLIENT)
+        self.assertIn("headers: GetMcpHeaders", TYPESCRIPT_CLIENT)
+        self.assertIn("headers: PostMcpHeaders = {}", TYPESCRIPT_CLIENT)
+        self.assertIn("headers: DeleteMcpHeaders", TYPESCRIPT_CLIENT)
+        self.assertNotIn("export interface GetMcpParams", TYPESCRIPT_CLIENT)
+        self.assertNotIn("export interface PostMcpParams", TYPESCRIPT_CLIENT)
+        self.assertNotIn("export interface DeleteMcpParams", TYPESCRIPT_CLIENT)
+        self.assertIn(
+            'export interface GetMcpHeaders {\n  "Mcp-Session-Id": string;\n  "Last-Event-ID"?: string;\n}',
+            TYPESCRIPT_CLIENT,
+        )
+
+    def test_anyof_and_oneof_schemas_keep_union_fidelity(self) -> None:
+        self.assertIn("mode: Optional[Union[SearchMode, Literal['']]] = None", PYTHON_CLIENT)
+        self.assertIn(
+            "freshness: Union[Literal['any', 'recent'], Dict[str, Any]]", PYTHON_CLIENT
+        )
+        self.assertIn('mode?: SearchMode | "";', TYPESCRIPT_CLIENT)
+        self.assertIn('freshness: "any" | "recent" | { year: number };', TYPESCRIPT_CLIENT)
 
     def test_hostile_identifiers_still_compile_and_round_trip(self) -> None:
         self.assertEqual(generate_clients.check_python(HOSTILE_PYTHON), [])
@@ -440,6 +476,24 @@ class SchemaMappingTests(unittest.TestCase):
         self.assertEqual(
             generate_clients.typescript_type(schema, {"components": {"schemas": {}}}),
             "string | null",
+        )
+
+    def test_anyof_oneof_nullable_mapping(self) -> None:
+        empty = {"components": {"schemas": {}}}
+        schema = {
+            "anyOf": [
+                {"type": "string", "enum": ["a", "b"]},
+                {"type": "integer"},
+                {"type": "null"},
+            ]
+        }
+        self.assertEqual(
+            generate_clients.python_type(schema, empty),
+            "Optional[Union[Literal['a', 'b'], int]]",
+        )
+        self.assertEqual(
+            generate_clients.typescript_type(schema, empty),
+            '"a" | "b" | number | null',
         )
 
     def test_reserved_type_names_get_a_prefix(self) -> None:

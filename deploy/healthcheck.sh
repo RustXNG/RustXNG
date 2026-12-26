@@ -4,14 +4,16 @@
 # the debian-slim runtime image.
 set -euo pipefail
 
-host=127.0.0.1
-port=29483
+host="${HEALTHCHECK_HOST:-127.0.0.1}"
+port="${SEARXNG_PORT:-29483}"
 
 request() {
-  exec 3<>"/dev/tcp/$host/$port"
-  printf 'GET /%s HTTP/1.0\r\nHost: %s\r\n\r\n' "$1" "$host" >&3
-  head -n 1 <&3
-  exec 3<&- 3>&-
+  timeout 4 bash -c '
+    exec 3<>"/dev/tcp/$1/$2"
+    printf "GET /%s HTTP/1.0\r\nHost: %s\r\n\r\n" "$3" "$1" >&3
+    head -n 1 <&3
+    exec 3<&- 3>&-
+  ' _ "$host" "$port" "$1"
 }
 
 status=$(request healthz)

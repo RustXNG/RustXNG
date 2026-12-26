@@ -15,6 +15,12 @@ SSRF gaps, unsafe result URL schemes, response-size limits, cache identity and r
 Read that report and the current fixes before exposing the service or enabling untrusted page fetching.
 
 Bind local-agent services to loopback; publish container ports with an explicit host IP.
+`/mcp` validates both `Host` (via `mcp.allowed_hosts`, defaulting to loopback authorities) and
+`Origin` to block DNS-rebinding attacks from browsers. Non-MCP HTTP endpoints (`/search`,
+`/scrape`, `/crawl`, `/map`, `/extract`, `/research`, `/config`, `/stats`, `/metrics`, etc.)
+do **not** enforce `Host` or `Origin` allowlisting by themselves; rely on loopback binding
+for local use, and configure your reverse proxy to allowlist expected `Host` headers (and reject
+unexpected origins or untrusted `X-Forwarded-For` headers) for any networked deployment.
 The engine timeout and suspension mechanisms are availability controls, not complete SSRF or memory-exhaustion defenses.
 An authenticated proxy is not automatically a safe resolver for untrusted destinations.
 

@@ -174,6 +174,8 @@ stdio 설정 예:
 | `scrape_page` | `search`가 반환한 URL의 Markdown, 메타데이터, 링크, 레코드, 핑거프린트 반환. |
 | `research` | 다중 쿼리 검색, 본문 읽기, 중복 제거를 수행하며 `depth >= 2`에서 근거 포함. |
 
+MCP `initialize`의 `instructions`는 활성 프로필과 실제로 응답 가능한 검색원으로 시작합니다(예: `Profile: clean. External engines: not used (local-only); local indexes: none.`).
+
 <details>
 <summary>HTTP 전송, 토큰 예산, 안전 제한</summary>
 

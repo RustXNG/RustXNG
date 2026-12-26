@@ -10,13 +10,20 @@ score = (position + relevance + agreement + text_match + freshness - spam_penalt
         * 0.5^deep_page + authority + language + embedding + site_promotion
 ```
 
-- 通常の優先度では、エンジン重みの積に順位の個数と順位の逆数の総和を掛けて
-  `position` を求める。高優先度では各順位の逆数を 1、低優先度では 0 とする。
+- 通常の優先度では、エンジン重み `w` と順位 `p` の逆数 `w / p` を各エンジンで求め、
+  `fused_position` で有界に融合する。高優先度では `w`、低優先度では `0` とする。
+  有限かつ正の投票のみを数え、合計に `1 + 2 * consensus(有効件数)` を掛ける
+  （2 件目のエンジンは 2 倍まで、3 件目以降はどれだけ増えてもさらに 2 倍未満に収まり、
+  エンジン数の二乗では増えない）。
 - `relevance` は URL・タイトル・スニペットなどから求めた関連度に
   `relevance_weight` を掛けた値である。言語補正にも同じ重みを使う。
+  解析済みかつ 2 語以上のクエリでは、`body_weight` を 0.25、`depth_weight` を 0.2 とし、
+  さらに `0.1 * tightness + 0.1 * title_precision`（近接度とタイトル長正規化）を加える。
   `authority` は公式サイトの評価から 0.5 を引き、`authority_weight` を掛けた値である。
 - `embedding` は埋め込み再順位付け、`site_promotion` はサイト内再検索による補正で、
   統合後に加える。どちらも実行しなければ 0 である。
+- 最終的な並び順（`order_results`）は `score` 降順のみ（`NaN` は `-∞` として末尾、
+  同点は収集順を維持）で、カテゴリやサムネイル有無で順位を動かさない。
 - 単一エンジン指定では、集約処理が関連度、権威度、複数ソース一致、
   テキスト一致の重みをすべて 0 にする。
 
@@ -34,23 +41,33 @@ agreement = consensus_weight * consensus * normalized_rrf
 既定の重みは 0.5。たとえば 2 エンジンがともに 1 位で返すと 0.25 点、
 ともに 5 位で返すと約 0.235 点を加える。重みを 0 にすると無効になる。
 
-## テキスト一致と公開日（`search.text_match_weight`）
+## テキスト一致・IDF 重み・近接度・公開日（`search.text_match_weight`）
+
+語の一致判定（`matches_term` / `word_ranges`）はラテン語に対して単語境界を用いた
+完全一致を行い、部分文字列の誤一致を防ぐ（`c++` / `c#` / `f#` / `.net` は
+`cpp` / `csharp` / `fsharp` / `dotnet` の表記ゆれにも対応する）。
+
+解析済みかつ 2 語以上のクエリでは、`RankingSignals::weigh_terms` が結果プール
+（5 件以上）から BM25 形式の IDF を算出し、最希少語を 1.0、最頻語でも下限 0.5 の
+範囲で語ごとの重みを付ける。
 
 語ごとにタイトルに含まれれば 0.7、スニペットの先頭 600 文字に含まれれば
-0.3 を加える。語の集合ごとの平均を `coverage` とし、空集合では 0 とする。
+0.3 を加え、IDF 重み付きの平均を `base` とする。
 `terms` は `query_terms` が抽出した語、`focus` は解析で重要度が 0.7 以上の語と
 エンティティを合わせ、重複を除いた集合である。
 
 ```text
-text_match = text_match_weight * (coverage(terms) + 0.2 * focus_coverage + 0.15 * expansion + 0.15 * balance)
+text_match = text_match_weight * (base + 0.2 * focus_coverage + 0.15 * expansion + 0.15 * balance + 0.15 * phrase)
 freshness = text_match * recency_weight * 2^(-age_days / 30)
 spam_penalty = text_match_weight * (content_flag + 0.5 * domain_flag)
 ```
 
-- 既定の重みは 0.1 で、テキスト一致だけで最大 0.15 点を加える
-  （`coverage(terms)` 最大 1.0、`0.2 * focus_coverage` 最大 0.2、
-  `0.15 * expansion` 最大 0.15、`0.15 * balance` 最大 0.15）。
-  重みを 0 にすると、この 3 項がすべて 0 になる。
+- 既定の重みは 0.1 で、各補助項の上限は `0.2 * focus_coverage` 最大 0.2、
+  `0.15 * expansion` 最大 0.15、`0.15 * balance` 最大 0.15、
+  `0.15 * phrase`（`0.7 * proximity(title) + 0.3 * proximity(snippet)`）最大 0.15 である。
+  重みを 0 にすると、`text_match` / `freshness` / `spam_penalty` の 3 項がすべて 0 になる。
+- `proximity` は一致した語が最短で並ぶスパンと並置長を比較し、0.0〜1.0 に収める
+  （2 語未満の一致では 0）。
 - `focus_coverage` は `focus` の平均だが、`ranking_hints` の対訳概念に含まれる
   2 文字のラテン語略語（`ai` や `ml` など）には部分文字列一致を使わず、
   `contains_concept`（英数字・`_` の境界判定）で `email` や `html` への誤一致を防ぐ。
@@ -90,9 +107,11 @@ spam_penalty = text_match_weight * (content_flag + 0.5 * domain_flag)
 - URL のコピーマーカー: 末尾の `/amp`・`/print` セグメント（ページが前に
   ある場合のみ）、`.amp.html` / `.print.html` 接尾辞、`amp=1` / `print=1` /
   `output=amp` などのクエリ。`/amp/settings` のような実ページは変更しない。
-- 近接重複の統合: 次のすべてを満たす場合だけ 1 件にする。
-  - ホストが同じ（`www.` / `m.` / `mobile.` / `amp.` の接頭辞を除いて比較）
+- 近接重複の統合（`merge_copies`）: 同一ホスト（`same_site = true`）のパスに続き、
+  異ホスト間（`same_site = false`）の転載・ミラーに対しても、本文を根拠に次の
+  すべてを満たす場合だけ 1 件にする。
   - 正規化タイトルが完全一致
+  - タイトル中の数値（バージョン、CVE 番号など `title_numbers`）が完全一致
   - 両方のスニペットが正規化後 80 文字以上
   - 文字 4-gram の Dice 係数が 0.9 以上
 - 統合時はスコアの高い結果を代表にし、`merged_sources` に元の
@@ -196,7 +215,16 @@ HTTP の `format=json&explain=1` と MCP `search` の `explain: true` は、各�
 全体と各言語で Hit@1、Hit@5、MRR@10 が基準を下回らないことを検査する。
 MRR@10 の比較では 1e-9 までの誤差を許容する。
 
-クエリ解析を有効にして再測定した結果は次のとおり。矢印は基準側から現行側への変化を示す。
+v1.6.0（`src/results/quality.rs` の `SHIPPED_FLOORS`）における現行デフォルト構成の
+オフライン回帰フロアは次のとおり（基準再生 `REPLAY` は `49 / 57 / 0.5842`）。
+
+| 対象 | Hit@1 フロア | Hit@5 フロア | MRR@10 フロア |
+| --- | ---: | ---: | ---: |
+| 全体（91 問） | 52 | 60 | 0.6117 |
+| 英語（60 問） | 36 | 43 | 0.6528 |
+| 日本語（31 問） | 16 | 17 | 0.5322 |
+
+クエリ解析を最初に有効化して再測定した当時の記録は次のとおり。矢印は基準側から現行側への変化を示す。
 
 | 対象 | Hit@1 | Hit@5 | MRR@10 |
 | --- | ---: | ---: | ---: |
