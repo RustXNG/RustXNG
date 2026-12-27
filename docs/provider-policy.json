@@ -39,7 +39,7 @@
       "documentation_url": "https://docs.perplexity.ai/api-reference/search-post",
       "status": "reviewed_allowed_with_operator_key",
       "decision": "allowed_in_full_with_operator_key_and_reviewed_conditions",
-      "source_sha256": "c2b6fbde218945b3fcd9adcec36728ec10d0c20c42cfc159a5f42e38d1813039",
+      "source_sha256": "a03ac2aa175fb8774c48c339ef90d38e2be5911da958c0f826e1cad8a7ab1b4e",
       "conditions": [
         "Requires an operator-provided PERPLEXITY_API_KEY or api_key. Automated retrieval of the API terms returned HTTP 403. Operators must review and accept applicable terms before use",
         "Estimated cost per 1,000 requests is $1 for fast (default) or $5 for web. Confirm current pricing and account limits",
