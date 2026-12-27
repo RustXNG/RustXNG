@@ -96,6 +96,16 @@ impl Engine for Perplexity {
             .header("Accept", "application/json")
             .header("Content-Type", "application/json")
             .json_body(body);
+        if reqwest::Url::parse(&request.url)
+            .ok()
+            .and_then(|url| {
+                url.host_str()
+                    .map(|host| host.eq_ignore_ascii_case("api.perplexity.ai"))
+            })
+            .unwrap_or(false)
+        {
+            request = request.header("X-Pplx-Integration", "rustxng");
+        }
         request
             .headers
             .insert(AUTHORIZATION, self.authorization.clone());
