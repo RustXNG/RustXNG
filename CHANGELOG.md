@@ -3,6 +3,13 @@
 
 このファイルの形式は [Keep a Changelog](https://keepachangelog.com/ja/1.1.0/) に従います。バージョニング方針は本文末尾の「セマンティックバージョニング」を参照してください。
 
+## [1.6.1](https://github.com/RustXNG/RustXNG/compare/v1.6.0...v1.6.1) (2026-12-27)
+
+
+### Bug Fixes
+
+* harden PDF DoS, clean profile isolation, limiter, doc_catalog, ranking, and CI ([#248](https://github.com/RustXNG/RustXNG/issues/248)) ([dcf03d0](https://github.com/RustXNG/RustXNG/commit/dcf03d0afaabcf760b845b3661c0b1cdc48e5225))
+
 ## [1.6.0](https://github.com/RustXNG/RustXNG/compare/v1.5.0...v1.6.0) (2026-12-26)
 
 
