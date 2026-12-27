@@ -10,9 +10,9 @@
     "start": "node server.mjs"
   },
   "dependencies": {
-    "@astrojs/react": "7.1.10",
-    "astro": "7.5.2",
-    "lucide-react": "1.93.0",
+    "@astrojs/react": "7.1.11",
+    "astro": "7.5.3",
+    "lucide-react": "1.96.0",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "topojson-client": "3.1.0",
@@ -25,7 +25,7 @@
     "@types/topojson-client": "^3.1.5",
     "@types/topojson-specification": "^1.0.5",
     "tailwindcss": "4.3.5",
-    "typescript": "7.0.2"
+    "typescript": "7.1.2"
   },
   "overrides": {
     "css-select": "^7.0.0",
