@@ -218,9 +218,12 @@ const DNS_CACHE_TTL: Duration = Duration::from_secs(300);
 /// Upper bound on cached hostnames to keep memory predictable.
 const DNS_CACHE_MAX_ENTRIES: usize = 512;
 
+/// Expiry and addresses per lowercase hostname.
+type DnsCacheMap = HashMap<String, (Instant, Arc<[SocketAddr]>)>;
+
 /// Thread-safe, bounded TTL cache in front of DNS resolution.
 pub struct CachedDnsResolver {
-    cache: Arc<RwLock<HashMap<String, (Instant, Arc<[SocketAddr]>)>>>,
+    cache: Arc<RwLock<DnsCacheMap>>,
     inner: Option<Arc<dyn Resolve>>,
 }
 
@@ -239,11 +242,7 @@ impl CachedDnsResolver {
         }
     }
 
-    fn insert_into(
-        cache: &RwLock<HashMap<String, (Instant, Arc<[SocketAddr]>)>>,
-        host: String,
-        addresses: Arc<[SocketAddr]>,
-    ) {
+    fn insert_into(cache: &RwLock<DnsCacheMap>, host: String, addresses: Arc<[SocketAddr]>) {
         let now = Instant::now();
         let expires_at = now + DNS_CACHE_TTL;
         let mut cache = cache.write().unwrap_or_else(|error| error.into_inner());

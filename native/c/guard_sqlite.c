@@ -619,6 +619,7 @@ int rxng_guard_get_session(rxng_guard_t *g, const char *engine, const char *kind
 void rxng_guard_set_session(rxng_guard_t *g, const char *engine, const char *kind,
                             const char *value, size_t value_len, uint32_t ttl_secs) {
     if (!g || !engine || !kind || !value) return;
+    if (value_len > INT_MAX) return;
     int64_t now = now_ms();
     pthread_mutex_lock(&g->mu);
     sqlite3_stmt *st = prep(g->db,
@@ -703,6 +704,7 @@ void rxng_guard_cache_put(rxng_guard_t *g, const char *key,
                           const uint8_t *payload, size_t payload_len,
                           uint32_t ttl_secs) {
     if (!g || !key || !payload) return;
+    if (payload_len > INT_MAX) return;
     int64_t now = now_ms();
     pthread_mutex_lock(&g->mu);
     sqlite3_stmt *st = prep(g->db,
@@ -765,6 +767,7 @@ int rxng_guard_relay_get(rxng_guard_t *g, const char *key,
 void rxng_guard_relay_put(rxng_guard_t *g, const char *key,
                           const char *url, size_t url_len, uint32_t ttl_secs) {
     if (!g || !key || !url) return;
+    if (url_len > INT_MAX) return;
     int64_t now = now_ms();
     pthread_mutex_lock(&g->mu);
     sqlite3_stmt *st = prep(g->db,

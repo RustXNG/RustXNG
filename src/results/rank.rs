@@ -382,6 +382,8 @@ fn word_ranges(text: &str, root: &str, endings: &[&str], limit: usize) -> Vec<(u
 }
 
 /// Checks one candidate position; returns whether a range was recorded.
+// Precomputed root traits stay separate arguments on this hot path.
+#[allow(clippy::too_many_arguments)]
 fn push_word_range(
     text: &str,
     root: &str,

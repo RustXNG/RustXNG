@@ -18,6 +18,16 @@
 #include <sys/socket.h>
 #include <time.h>
 
+/* curl.h declares the *_STR protocol options and CURLUE_NO_ZONEID as enum
+ * constants, which #ifdef cannot see; alias them when the header has them. */
+#if LIBCURL_VERSION_NUM >= 0x075500 && !defined(CURLOPT_PROTOCOLS_STR)
+#define CURLOPT_PROTOCOLS_STR CURLOPT_PROTOCOLS_STR
+#define CURLOPT_REDIR_PROTOCOLS_STR CURLOPT_REDIR_PROTOCOLS_STR
+#endif
+#if LIBCURL_VERSION_NUM >= 0x076500 && !defined(CURLUE_NO_ZONEID)
+#define CURLUE_NO_ZONEID CURLUE_NO_ZONEID
+#endif
+
 enum {
     MAX_IDLE_HANDLES = 64,
     DEFAULT_IDLE_HANDLES = 24,
@@ -27,13 +37,16 @@ enum {
     BODY_SLAB_MAX_CAP = 64 * 1024,
     MAX_REDIRECTS = 5,
     MAX_POLL_MS = 50,
+    /* Fixed cap so a newer dlopen'd runtime libcurl cannot index past the
+     * share lock array. */
+    MAX_SHARE_LOCKS = CURL_LOCK_DATA_LAST > 32 ? CURL_LOCK_DATA_LAST : 32,
 };
 
 struct rxng_http_pool {
     pthread_mutex_t idle_lock;
     pthread_mutex_t multi_lock;
     pthread_mutex_t slab_lock;
-    pthread_mutex_t share_locks[CURL_LOCK_DATA_LAST];
+    pthread_mutex_t share_locks[MAX_SHARE_LOCKS];
     CURL *idle[MAX_IDLE_HANDLES];
     size_t idle_count;
     size_t idle_limit;
@@ -60,7 +73,7 @@ typedef struct {
 
 static const identity_profile_t profiles[] = {
     [RXNG_ID_API] = {
-        "rustxng/2.0 (+https://github.com/RustXNG/RustXNG)",
+        "rustxng/1.6 (+https://github.com/RustXNG/RustXNG)",
         "Accept: application/json, application/xml, text/xml, */*;q=0.8",
         NULL, NULL,
     },
@@ -225,14 +238,17 @@ static void lock_share(CURL *easy, curl_lock_data data, curl_lock_access access,
     (void)easy;
     (void)access;
     rxng_http_pool_t *pool = ctx;
-    pthread_mutex_lock(&pool->share_locks[data]);
+    /* Unknown lock data from a newer runtime must never index past the array. */
+    if ((unsigned)data < MAX_SHARE_LOCKS)
+        pthread_mutex_lock(&pool->share_locks[data]);
 }
 
 static void unlock_share(CURL *easy, curl_lock_data data, void *ctx)
 {
     (void)easy;
     rxng_http_pool_t *pool = ctx;
-    pthread_mutex_unlock(&pool->share_locks[data]);
+    if ((unsigned)data < MAX_SHARE_LOCKS)
+        pthread_mutex_unlock(&pool->share_locks[data]);
 }
 
 static bool configure_multi(CURLM *multi)
@@ -298,7 +314,7 @@ rxng_http_pool_t *rxng_http_pool_new(uint32_t max_idle_handles)
         goto fail_idle;
     if (pthread_mutex_init(&pool->slab_lock, NULL) != 0)
         goto fail_multi;
-    for (; locks < CURL_LOCK_DATA_LAST; ++locks) {
+    for (; locks < MAX_SHARE_LOCKS; ++locks) {
         if (pthread_mutex_init(&pool->share_locks[locks], NULL) != 0)
             goto fail_share;
     }
@@ -343,7 +359,7 @@ void rxng_http_pool_free(rxng_http_pool_t *pool)
         curl_api.curl_share_cleanup(pool->share);
     for (size_t i = 0; i < pool->slab_count; ++i)
         free(pool->slab_bufs[i]);
-    for (size_t i = 0; i < CURL_LOCK_DATA_LAST; ++i)
+    for (size_t i = 0; i < MAX_SHARE_LOCKS; ++i)
         pthread_mutex_destroy(&pool->share_locks[i]);
     pthread_mutex_destroy(&pool->slab_lock);
     pthread_mutex_destroy(&pool->multi_lock);
@@ -492,8 +508,12 @@ static bool safe_parsed_url(CURLU *url)
         } else if (len > 1 && host[0] == '[' && host[len - 1] == ']') {
             host[len - 1] = '\0';
             char *zone = NULL;
+#ifdef CURLUE_NO_ZONEID
             safe = inet_pton(AF_INET6, host + 1, &ipv6) == 1 && public_ipv6(&ipv6) &&
                    curl_api.curl_url_get(url, CURLUPART_ZONEID, &zone, 0) == CURLUE_NO_ZONEID;
+#else
+            safe = inet_pton(AF_INET6, host + 1, &ipv6) == 1 && public_ipv6(&ipv6);
+#endif
             curl_api.curl_free(zone);
         }
     }
@@ -544,6 +564,27 @@ static bool valid_header_value(const char *value, size_t len)
 static bool valid_optional_header(const char *value)
 {
     return !value || valid_header_value(value, strlen(value));
+}
+
+/* Proxy URLs must be http(s) with a non-empty host and no control characters. */
+static bool valid_proxy_url(const char *proxy)
+{
+    size_t len = strlen(proxy);
+    for (size_t i = 0; i < len; ++i) {
+        unsigned char byte = (unsigned char)proxy[i];
+        if (byte <= 0x20 || byte == 0x7F)
+            return false;
+    }
+    bool https = len >= 8 && strncasecmp(proxy, "https://", 8) == 0;
+    bool http = len >= 7 && strncasecmp(proxy, "http://", 7) == 0;
+    if (!http && !https)
+        return false;
+    size_t host = https ? 8 : 7;
+    size_t end = host;
+    while (end < len && proxy[end] != '/' && proxy[end] != ':' &&
+           proxy[end] != '?' && proxy[end] != '#')
+        ++end;
+    return end > host;
 }
 
 static CURLcode extra_headers(struct curl_slist **headers, const char *line)
@@ -819,8 +860,13 @@ static rxng_http_err_t prepare_hop(transfer_t *transfer, CURLSH *share,
     SETOPT(CURLOPT_SHARE, share);
     SETOPT(CURLOPT_CURLU, transfer->url);
     SETOPT(CURLOPT_NOSIGNAL, 1L);
+#ifdef CURLOPT_PROTOCOLS_STR
     SETOPT(CURLOPT_PROTOCOLS_STR, "http,https");
     SETOPT(CURLOPT_REDIR_PROTOCOLS_STR, "http,https");
+#else
+    SETOPT(CURLOPT_PROTOCOLS, (long)(CURLPROTO_HTTP | CURLPROTO_HTTPS));
+    SETOPT(CURLOPT_REDIR_PROTOCOLS, (long)(CURLPROTO_HTTP | CURLPROTO_HTTPS));
+#endif
     SETOPT(CURLOPT_FOLLOWLOCATION, 0L);
     SETOPT(CURLOPT_TIMEOUT_MS, (long)timeout);
     SETOPT(CURLOPT_PRIVATE, transfer);
@@ -849,8 +895,9 @@ static rxng_http_err_t prepare_hop(transfer_t *transfer, CURLSH *share,
         goto failed;
     if (req->use_http2 == 1) {
 #ifdef CURL_HTTP_VERSION_3
-        /* Use HTTP/3 on known QUIC hosts to avoid Happy Eyeballs fallback stalls elsewhere. */
-        if (!host_prefers_http3(transfer->url) ||
+        /* HTTP/3 is never attempted through a proxy tunnel; use it only on
+         * known QUIC hosts to avoid Happy Eyeballs fallback stalls elsewhere. */
+        if (proxy || !host_prefers_http3(transfer->url) ||
             curl_api.curl_easy_setopt(easy, CURLOPT_HTTP_VERSION,
                                       (long)CURL_HTTP_VERSION_3) != CURLE_OK)
 #endif
@@ -948,6 +995,10 @@ static rxng_http_err_t start_transfer(rxng_http_pool_t *pool, CURLM *multi, CURL
         transfer->method = METHOD_POST;
     } else {
         *detail = "Invalid HTTP method or POST payload";
+        return RXNG_HTTP_INVALID_REQ;
+    }
+    if (req->proxy_url && *req->proxy_url && !valid_proxy_url(req->proxy_url)) {
+        *detail = "Invalid proxy URL";
         return RXNG_HTTP_INVALID_REQ;
     }
     if (!safe_url_string(req->url)) {

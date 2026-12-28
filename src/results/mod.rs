@@ -1719,7 +1719,7 @@ fn normalize_document_key(
     host: &mut std::borrow::Cow<'_, str>,
     path: &mut std::borrow::Cow<'_, str>,
 ) {
-    if let Some(directory) = index_directory(&path) {
+    if let Some(directory) = index_directory(path) {
         let end = directory.len();
         path.to_mut().truncate(end);
     }
@@ -1745,7 +1745,7 @@ fn normalize_document_key(
         }
         // PEPs moved from python.org/dev/peps to their own host.
         "peps.python.org" | "www.peps.python.org" | "python.org" | "www.python.org" => {
-            if let Some(number) = pep_number(&path) {
+            if let Some(number) = pep_number(path) {
                 *path = format!("/pep-{number}").into();
                 *host = "peps.python.org".into();
             }
@@ -1753,7 +1753,7 @@ fn normalize_document_key(
         // A paper's abstract, its versioned abstract and its PDF are one page.
         "arxiv.org" | "www.arxiv.org" => {
             *host = "arxiv.org".into();
-            if let Some(id) = arxiv_paper(&path) {
+            if let Some(id) = arxiv_paper(path) {
                 *path = format!("/abs/{id}").into();
             }
         }

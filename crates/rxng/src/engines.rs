@@ -142,22 +142,25 @@ fn find_balanced_elements<'a>(
             if name_start + tag_bytes.len() <= bytes.len()
                 && bytes[name_start..name_start + tag_bytes.len()].eq_ignore_ascii_case(tag_bytes)
             {
-                let after = bytes.get(name_start + tag_bytes.len()).copied().unwrap_or(b'>');
-                if matches!(after, b' ' | b'\t' | b'\r' | b'\n' | b'>' | b'/') {
-                    if let Some(gt) = find_tag_close(bytes, name_start + tag_bytes.len()) {
-                        if is_close {
-                            depth -= 1;
-                            if depth == 0 {
-                                inner_end = p;
-                                cur = gt + 1;
-                                break;
-                            }
-                        } else if bytes[gt - 1] != b'/' {
-                            depth += 1;
+                let after = bytes
+                    .get(name_start + tag_bytes.len())
+                    .copied()
+                    .unwrap_or(b'>');
+                if matches!(after, b' ' | b'\t' | b'\r' | b'\n' | b'>' | b'/')
+                    && let Some(gt) = find_tag_close(bytes, name_start + tag_bytes.len())
+                {
+                    if is_close {
+                        depth -= 1;
+                        if depth == 0 {
+                            inner_end = p;
+                            cur = gt + 1;
+                            break;
                         }
-                        cur = gt + 1;
-                        continue;
+                    } else if bytes[gt - 1] != b'/' {
+                        depth += 1;
                     }
+                    cur = gt + 1;
+                    continue;
                 }
             }
             cur = p + 1;
@@ -238,20 +241,17 @@ fn extract_xml_tag<'a>(xml: &'a str, tag: &str) -> Option<&'a str> {
     let open1 = format!("<{tag}>");
     let open2 = format!("<{tag} ");
     let close = format!("</{tag}>");
-    let start_pos = xml
-        .find(&open1)
-        .map(|i| i + open1.len())
-        .or_else(|| {
-            let i = xml.find(&open2)?;
-            let gt = xml[i..].find('>')?;
-            Some(i + gt + 1)
-        })?;
+    let start_pos = xml.find(&open1).map(|i| i + open1.len()).or_else(|| {
+        let i = xml.find(&open2)?;
+        let gt = xml[i..].find('>')?;
+        Some(i + gt + 1)
+    })?;
     let end_rel = xml[start_pos..].find(&close)?;
     let raw = xml[start_pos..start_pos + end_rel].trim();
-    if let Some(rest) = raw.strip_prefix("<![CDATA[") {
-        if let Some(inner) = rest.strip_suffix("]]>") {
-            return Some(inner);
-        }
+    if let Some(rest) = raw.strip_prefix("<![CDATA[")
+        && let Some(inner) = rest.strip_suffix("]]>")
+    {
+        return Some(inner);
     }
     Some(raw)
 }
@@ -535,10 +535,10 @@ pub fn build_single_req(
                 format!("https://api.github.com/search/repositories?q={enc}&per_page=10"),
             );
             let mut hdrs = "Accept: application/vnd.github+json".to_owned();
-            if let Ok(tok) = std::env::var("GITHUB_TOKEN") {
-                if !tok.trim().is_empty() {
-                    hdrs.push_str(&format!("\nAuthorization: Bearer {}", tok.trim()));
-                }
+            if let Ok(tok) = std::env::var("GITHUB_TOKEN")
+                && !tok.trim().is_empty()
+            {
+                hdrs.push_str(&format!("\nAuthorization: Bearer {}", tok.trim()));
             }
             s.extra_headers = Some(hdrs);
             s
@@ -546,7 +546,9 @@ pub fn build_single_req(
         EngineId::HackerNews => {
             let mut s = HttpRequestSpec::get(
                 tag,
-                format!("https://hn.algolia.com/api/v1/search?query={enc}&tags=story&hitsPerPage=10"),
+                format!(
+                    "https://hn.algolia.com/api/v1/search?query={enc}&tags=story&hitsPerPage=10"
+                ),
             );
             s.extra_headers = Some("Accept: application/json".to_owned());
             s
@@ -862,11 +864,11 @@ fn parse_yahoo_jp(html: &str, resp: &HttpResponse) -> ParsedEngine {
                 extract_attr(open, "datetime").unwrap_or_else(|| ffi::html_to_text(d, 48))
             })
             .filter(|d| !d.is_empty());
-        if pub_date.is_none() {
-            if let Some((iso, rest)) = take_leading_date(&snip, now) {
-                snip = rest.to_owned();
-                pub_date = Some(iso);
-            }
+        if pub_date.is_none()
+            && let Some((iso, rest)) = take_leading_date(&snip, now)
+        {
+            snip = rest.to_owned();
+            pub_date = Some(iso);
         }
         if pub_date.is_none() && is_web_url(&href) {
             pub_date = ffi::date_from_url(&href);
@@ -905,22 +907,74 @@ fn parse_yahoo_jp(html: &str, resp: &HttpResponse) -> ParsedEngine {
     }
 }
 
+fn brave_challenge(html: &str) -> bool {
+    let mut end = html.len().min(8192);
+    while !html.is_char_boundary(end) {
+        end -= 1;
+    }
+    let head = html[..end].to_ascii_lowercase();
+    let mut rest = head.as_str();
+    let mut in_form = false;
+    while !rest.is_empty() {
+        let (piece, tail) = if rest.starts_with('<') {
+            let Some(gt) = find_tag_close(rest.as_bytes(), 1) else {
+                break;
+            };
+            rest.split_at(gt + 1)
+        } else {
+            rest.split_at(rest.find('<').unwrap_or(rest.len()))
+        };
+        rest = tail;
+        let tag = piece
+            .split([' ', '\t', '\r', '\n', '>', '/'])
+            .next()
+            .unwrap_or_default();
+        match tag {
+            "<title" | "<textarea" => {
+                let close = if tag == "<title" {
+                    "</title>"
+                } else {
+                    "</textarea>"
+                };
+                rest = rest.split_once(close).map_or("", |(_, after)| after);
+                continue;
+            }
+            "<input" => {
+                if in_form
+                    && ["name", "id", "class"].iter().any(|attr| {
+                        extract_attr(piece, attr).is_some_and(|value| value.contains("captcha"))
+                    })
+                {
+                    return true;
+                }
+                continue;
+            }
+            "<form" => in_form = true,
+            _ if piece.starts_with("</form>") => in_form = false,
+            _ => {}
+        }
+        if (in_form && piece.contains("captcha"))
+            || [
+                "pow-challenge",
+                "js-challenge",
+                "cf-chl",
+                "hcaptcha",
+                "recaptcha",
+                "captcha-container",
+                "verify you are human",
+                "checking your browser",
+                "attention required!",
+            ]
+            .iter()
+            .any(|marker| piece.contains(marker))
+        {
+            return true;
+        }
+    }
+    false
+}
+
 fn parse_brave(html: &str, resp: &HttpResponse) -> ParsedEngine {
-    let mut head_end = html.len().min(8192);
-    while head_end > 0 && !html.is_char_boundary(head_end) {
-        head_end -= 1;
-    }
-    let head = &html[..head_end];
-    if head.contains("PoW") || ffi::contains_ci(head, "captcha") {
-        return ParsedEngine::Err(EngineFailure {
-            engine: EngineId::Brave,
-            kind: EngineErrorKind::Blocked,
-            detail: "Brave challenge detected".to_owned(),
-            http_status: 200,
-            elapsed_ms: resp.elapsed_ms,
-            retry_after_secs: 0,
-        });
-    }
     let cards = find_balanced_elements(html, "div", &["data-type=\"web\""], 35);
     let now = now_unix_sec();
     let mut out = Vec::new();
@@ -986,10 +1040,18 @@ fn parse_brave(html: &str, resp: &HttpResponse) -> ParsedEngine {
         });
     }
     if out.is_empty() {
+        let (kind, detail) = if brave_challenge(html) {
+            (EngineErrorKind::Blocked, "Brave challenge detected")
+        } else {
+            (
+                EngineErrorKind::ParserBroken,
+                "0 Brave web snippets extracted",
+            )
+        };
         return ParsedEngine::Err(EngineFailure {
             engine: EngineId::Brave,
-            kind: EngineErrorKind::ParserBroken,
-            detail: "0 Brave web snippets extracted".to_owned(),
+            kind,
+            detail: detail.to_owned(),
             http_status: 200,
             elapsed_ms: resp.elapsed_ms,
             retry_after_secs: 0,
@@ -1954,11 +2016,11 @@ fn parse_openalex(body: &str, resp: &HttpResponse) -> ParsedEngine {
                 for (word, positions) in inv {
                     if let Some(arr) = positions.as_arr() {
                         for p in arr {
-                            if let Some(idx) = p.as_u64().map(|v| v as usize) {
-                                if idx < 60 {
-                                    abstract_words[idx] = word.as_str();
-                                    max_pos = max_pos.max(idx + 1);
-                                }
+                            if let Some(idx) = p.as_u64().map(|v| v as usize)
+                                && idx < 60
+                            {
+                                abstract_words[idx] = word.as_str();
+                                max_pos = max_pos.max(idx + 1);
                             }
                         }
                     }
@@ -2820,10 +2882,10 @@ fn solve_anubis_shani(
 
 fn extract_startpage_sc(html: &str) -> Option<String> {
     for (open, _) in find_balanced_elements(html, "input", &["name=\"sc\""], 4) {
-        if let Some(val) = extract_attr(open, "value") {
-            if val.len() >= 16 {
-                return Some(val);
-            }
+        if let Some(val) = extract_attr(open, "value")
+            && val.len() >= 16
+        {
+            return Some(val);
         }
     }
     let marker = "\"sc\":\"";
@@ -2970,10 +3032,11 @@ pub fn parse_relay_response(resp: HttpResponse) -> RelayResolution {
     if resp.status_code == 200 {
         let html = String::from_utf8_lossy(&resp.body);
         for (a_open, _) in find_balanced_elements(&html, "a", &["destination", "href="], 2) {
-            if let Some(href) = extract_attr(a_open, "href") {
-                if is_web_url(&href) && ffi::is_safe_url(&href) {
-                    return RelayResolution::Found(href);
-                }
+            if let Some(href) = extract_attr(a_open, "href")
+                && is_web_url(&href)
+                && ffi::is_safe_url(&href)
+            {
+                return RelayResolution::Found(href);
             }
         }
     }
@@ -3183,7 +3246,7 @@ fn eval_math_query(query: &str) -> Option<InstantAnswer> {
     }
     let mut normalized = String::with_capacity(trimmed.len());
     let mut has_digit = false;
-    let mut has_operator = false;
+    let mut operator_count = 0;
     for ch in trimmed.chars() {
         match ch {
             '0'..='9' => {
@@ -3191,30 +3254,24 @@ fn eval_math_query(query: &str) -> Option<InstantAnswer> {
                 normalized.push(ch);
             }
             '.' | ' ' | '\t' | '(' | ')' => normalized.push(ch),
-            '+' | '-' => {
-                has_operator = true;
-                normalized.push(ch);
-            }
-            '*' | '/' | '^' | '%' => {
-                has_operator = true;
-                normalized.push(ch);
-            }
-            '×' => {
-                has_operator = true;
-                normalized.push('*');
-            }
-            '÷' => {
-                has_operator = true;
-                normalized.push('/');
-            }
-            '−' => {
-                has_operator = true;
-                normalized.push('-');
+            '+' | '-' | '*' | '/' | '^' | '%' | '×' | '÷' | '−' => {
+                operator_count += 1;
+                normalized.push(match ch {
+                    '×' => '*',
+                    '÷' => '/',
+                    '−' => '-',
+                    _ => ch,
+                });
             }
             _ => return None,
         }
     }
-    if !has_digit || !has_operator {
+    if !has_digit
+        || operator_count == 0
+        || (operator_count == 1
+            && trimmed.contains(['/', '-'])
+            && !trimmed.contains([' ', '\t', '(', ')']))
+    {
         return None;
     }
     let parser = ArithParser {
@@ -3708,6 +3765,35 @@ mod tests {
         match parse_response(EngineId::Bing, "rust", false, false, &resp_200(&shell)) {
             ParsedEngine::Err(f) => assert_eq!(f.kind, EngineErrorKind::Blocked),
             ParsedEngine::Ok { results, .. } => panic!("script shell parsed as results: {results:?}"),
+        }
+    }
+
+    #[test]
+    fn brave_distinguishes_query_echoes_from_challenges() {
+        let echo = r#"<TITLE>PoW captcha hcaptcha</TITLE><form><input value="recaptcha"><textarea>verify you are human</textarea></form>"#;
+        assert!(!brave_challenge(echo));
+        for html in [
+            "<form action='/captcha'>",
+            "<form>CAPTCHA</form>",
+            "<form><input name='captcha'></form>",
+            "PoW-challenge",
+            "<div id='cf-chl'>",
+            "Verify you are human",
+            "Attention Required!",
+        ] {
+            assert!(
+                matches!(parse_brave(html, &resp_200(html)), ParsedEngine::Err(f) if f.kind == EngineErrorKind::Blocked)
+            );
+        }
+    }
+
+    #[test]
+    fn calculator_skips_compact_ranges_and_idioms() {
+        for query in ["24/7", "9-11", "10-20", "2025-01-01"] {
+            assert!(eval_math_query(query).is_none(), "{query}");
+        }
+        for query in ["24 / 7", "100 - 20", "2 + 3 * 4", "(10-2)/4", "2^10"] {
+            assert!(eval_math_query(query).is_some(), "{query}");
         }
     }
 

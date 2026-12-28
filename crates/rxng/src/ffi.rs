@@ -351,6 +351,28 @@ pub fn contains_ci(hay: &str, needle_lower: &str) -> bool {
     memmem_ci(hay.as_bytes(), needle_lower.as_bytes()).is_some()
 }
 
+pub fn matches_query_term(query: &str, term_lower: &str) -> bool {
+    if term_lower.is_empty() {
+        return false;
+    }
+    if !term_lower.is_ascii() {
+        return contains_ci(query, term_lower);
+    }
+    let bytes = query.as_bytes();
+    let mut offset = 0;
+    while let Some(pos) = memmem_ci(&bytes[offset..], term_lower.as_bytes()) {
+        let start = offset + pos;
+        let end = start + term_lower.len();
+        if (start == 0 || !bytes[start - 1].is_ascii_alphanumeric())
+            && !bytes.get(end).is_some_and(u8::is_ascii_alphanumeric)
+        {
+            return true;
+        }
+        offset = start + 1;
+    }
+    false
+}
+
 pub fn url_hash64(data: &[u8]) -> u64 {
     unsafe { rxng_url_hash64(data.as_ptr(), data.len()) }
 }
@@ -984,10 +1006,9 @@ unsafe impl Send for HttpPool {}
 unsafe impl Sync for HttpPool {}
 
 impl HttpPool {
-    pub fn new(max_idle: u32) -> Self {
+    pub fn try_new(max_idle: u32) -> Option<Self> {
         let ptr = unsafe { rxng_http_pool_new(max_idle) };
-        assert!(!ptr.is_null(), "rxng_http_pool_new failed");
-        Self { ptr }
+        (!ptr.is_null()).then_some(Self { ptr })
     }
 
     pub fn exec_one(&self, req: &HttpRequestSpec) -> HttpResponse {

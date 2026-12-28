@@ -1,4 +1,4 @@
-//! Lean loopback HTTP/1.1 server (`rxng serve`), compatible with SearXNG & RustXNG `/search`.
+//! Lightweight ASM/C11/Rust metasearch HTTP/1.1 loopback server (`rxng serve`), compatible with SearXNG & RustXNG `/search`.
 //! Runs single-threaded when idle (~3 MiB VmRSS) and returns HTTP 503 on total engine outage.
 
 use std::io::{Read, Write};
@@ -37,7 +37,7 @@ pub fn serve(bind: &str, port: u16, state_dir: Option<&str>, proxy: Option<Strin
         return 2;
     }
     // Defer libcurl + SQLite initialization until the first /search request so idle RSS stays minimal.
-    let ctx_cell: OnceLock<Arc<SearchContext>> = OnceLock::new();
+    let ctx_cell: OnceLock<Option<Arc<SearchContext>>> = OnceLock::new();
 
     for stream in listener.incoming() {
         let Ok(mut conn) = stream else {
@@ -51,7 +51,7 @@ pub fn serve(bind: &str, port: u16, state_dir: Option<&str>, proxy: Option<Strin
 }
 
 fn handle_conn(
-    ctx_cell: &OnceLock<Arc<SearchContext>>,
+    ctx_cell: &OnceLock<Option<Arc<SearchContext>>>,
     state_dir: Option<&str>,
     conn: &mut TcpStream,
     default_proxy: Option<&str>,
@@ -86,16 +86,38 @@ fn handle_conn(
 
     let head = String::from_utf8_lossy(&buf[..total]);
     let Some(req_line) = head.lines().next() else {
-        write_response(conn, 400, "Bad Request", "application/json", "{\"error\":\"bad request\"}\n");
+        write_response(
+            conn,
+            400,
+            "Bad Request",
+            "application/json",
+            "{\"error\":\"bad request\"}\n",
+        );
         return;
     };
-    // Reject non-loopback Host headers to prevent DNS-rebinding abuse.
-    for hdr_line in head.lines().skip(1) {
-        if let Some((name, val)) = hdr_line.split_once(':') {
-            if name.trim().eq_ignore_ascii_case("host") && !is_loopback_host(val.trim()) {
-                write_response(conn, 403, "Forbidden", "application/json", "{\"error\":\"forbidden host\"}\n");
-                return;
-            }
+    for line in head.lines().skip(1).take_while(|line| !line.is_empty()) {
+        let Some((name, value)) = line.split_once(':') else {
+            continue;
+        };
+        if name.trim().eq_ignore_ascii_case("host") && !is_loopback_host(value.trim()) {
+            write_response(
+                conn,
+                403,
+                "Forbidden",
+                "application/json",
+                "{\"error\":\"forbidden host\"}\n",
+            );
+            return;
+        }
+        if name.trim().eq_ignore_ascii_case("origin") && !is_loopback_origin(value.trim()) {
+            write_response(
+                conn,
+                403,
+                "Forbidden",
+                "application/json",
+                "{\"error\":\"forbidden origin\"}\n",
+            );
+            return;
         }
     }
     let mut parts = req_line.split_whitespace();
@@ -154,22 +176,48 @@ fn handle_conn(
                     .filter_map(|e| EngineId::parse(&e))
                     .collect();
             }
-            if let Some(lang) = params.get("language") {
-                if !lang.eq_ignore_ascii_case("auto") && !lang.eq_ignore_ascii_case("all") {
-                    req.language = Some(lang.clone());
-                }
+            if let Some(lang) = params.get("language")
+                && !lang.eq_ignore_ascii_case("auto")
+                && !lang.eq_ignore_ascii_case("all")
+            {
+                req.language = Some(lang.clone());
             }
             if let Some(tr) = params.get("time_range").and_then(|s| TimeRange::parse(s)) {
                 req.time_range = tr;
             }
-            if params.get("no_cache").is_some_and(|v| v == "1" || v == "true") {
+            if params
+                .get("no_cache")
+                .is_some_and(|v| v == "1" || v == "true")
+            {
                 req.no_cache = true;
             }
-            if params.get("explain").is_some_and(|v| v == "1" || v == "true") {
+            if params
+                .get("explain")
+                .is_some_and(|v| v == "1" || v == "true")
+            {
                 req.explain = true;
             }
 
-            let ctx = ctx_cell.get_or_init(|| Arc::new(SearchContext::new(state_dir)));
+            if let Some(timeout) = params.get("timeout_ms").and_then(|s| s.parse::<u32>().ok()) {
+                req.timeout_ms = timeout.clamp(1_000, 10_000);
+            }
+            let Some(ctx) =
+                ctx_cell.get_or_init(|| SearchContext::try_new(state_dir).map(Arc::new))
+            else {
+                let body = "{\"error\":\"HTTP pool unavailable\"}\n";
+                if method == "HEAD" {
+                    write_head(
+                        conn,
+                        503,
+                        "Service Unavailable",
+                        "application/json",
+                        body.len(),
+                    );
+                } else {
+                    write_response(conn, 503, "Service Unavailable", "application/json", body);
+                }
+                return;
+            };
             let report = runner::execute_search(ctx, &req);
             maybe_spawn_prewarm(ctx, &report, default_proxy);
             let status = search_http_status(&report);
@@ -250,10 +298,10 @@ fn maybe_spawn_prewarm(
             if !cookie.is_empty() && g.get_session(engine.as_str(), "cookie").is_none() {
                 g.set_session(engine.as_str(), "cookie", &cookie, 1_800);
             }
-            if let Some(tok) = token {
-                if g.get_session(engine.as_str(), "token").is_none() {
-                    g.set_session(engine.as_str(), "token", &tok, 900);
-                }
+            if let Some(tok) = token
+                && g.get_session(engine.as_str(), "token").is_none()
+            {
+                g.set_session(engine.as_str(), "token", &tok, 900);
             }
         });
 }
@@ -331,13 +379,20 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-fn is_loopback_host(host_hdr: &str) -> bool {
-    let h = if let Some(rest) = host_hdr.strip_prefix('[') {
-        rest.split(']').next().unwrap_or("")
-    } else {
-        host_hdr.split(':').next().unwrap_or("")
+fn is_loopback_origin(origin: &str) -> bool {
+    origin.split_once("://").is_some_and(|(scheme, host)| {
+        (scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
+            && is_loopback_host(host)
+    })
+}
+
+fn is_loopback_host(authority: &str) -> bool {
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((host, port)) if !authority.ends_with(']') => (host, Some(port)),
+        _ => (authority, None),
     };
-    h.eq_ignore_ascii_case("localhost") || h == "127.0.0.1" || h == "::1"
+    (host.eq_ignore_ascii_case("localhost") || matches!(host, "127.0.0.1" | "[::1]"))
+        && port.is_none_or(|p| p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u16>().is_ok())
 }
 
 fn hex(c: u8) -> Option<u8> {
@@ -346,5 +401,33 @@ fn hex(c: u8) -> Option<u8> {
         b'a'..=b'f' => Some(c - b'a' + 10),
         b'A'..=b'F' => Some(c - b'A' + 10),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn origins_require_an_exact_loopback_authority() {
+        for origin in [
+            "http://127.0.0.1",
+            "https://LOCALHOST:443",
+            "http://[::1]:8000",
+            "http://[::1]",
+        ] {
+            assert!(is_loopback_origin(origin), "{origin}");
+        }
+        for origin in [
+            "null",
+            "https://example.org",
+            "http://localhost.evil",
+            "https://[::1].evil",
+            "http://localhost:80@evil",
+            "http://[::1",
+            "http://localhost:90000",
+        ] {
+            assert!(!is_loopback_origin(origin), "{origin}");
+        }
     }
 }

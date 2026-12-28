@@ -40,14 +40,16 @@ const ADULT_QUERY_CUES: &[&str] = &[
     "r18",
     "r-18",
     "アダルト",
-    "エロ",
     "同人",
 ];
 
 fn query_has_adult_intent(query: &str) -> bool {
-    ADULT_QUERY_CUES
-        .iter()
-        .any(|cue| ffi::memmem_ci(query.as_bytes(), cue.as_bytes()).is_some())
+    query
+        .match_indices("エロ")
+        .any(|(pos, _)| !matches!(query[..pos].chars().next_back(), Some('ァ'..='ヶ' | 'ー')))
+        || ADULT_QUERY_CUES
+            .iter()
+            .any(|cue| ffi::matches_query_term(query, cue))
 }
 
 fn is_unsolicited_adult(query_is_adult: bool, domain: &str, title: &str, url: &str) -> bool {
@@ -294,6 +296,8 @@ const NOISY_PATH_SEGMENTS: &[&str] = &[
 const NOISY_PATH_QUERY_CUES: &[&str] = &[
     "event",
     "events",
+    "list",
+    "lists",
     "mailing list",
     "mailing-list",
     "forum",
@@ -327,12 +331,8 @@ fn noisy_path_multiplier(query: &str, url: &str) -> f64 {
     }
     let asks_for_discussion = NOISY_PATH_QUERY_CUES
         .iter()
-        .any(|cue| ffi::memmem_ci(query.as_bytes(), cue.as_bytes()).is_some());
-    if asks_for_discussion {
-        1.0
-    } else {
-        0.78
-    }
+        .any(|cue| ffi::matches_query_term(query, cue));
+    if asks_for_discussion { 1.0 } else { 0.78 }
 }
 
 fn prepare_query_terms(words: &Words) -> (Vec<String>, Vec<String>) {
@@ -454,7 +454,7 @@ fn push_char_shingles(run: &str, out: &mut Vec<u64>) {
         } else {
             run.len()
         };
-        out.push(ffi::hash64_fast(run[start..end].as_bytes()));
+        out.push(ffi::hash64_fast(&run.as_bytes()[start..end]));
     }
 }
 
@@ -569,12 +569,12 @@ fn simhash_256(text: &str) -> [u64; 4] {
             return;
         }
         for w in 0..=(n - 2) {
-            push_simhash_token(&mut acc, slice[chars[w]..chars[w + 2]].as_bytes());
+            push_simhash_token(&mut acc, &slice.as_bytes()[chars[w]..chars[w + 2]]);
             tok_count += 1;
         }
         if n >= 3 {
             for w in 0..=(n - 3) {
-                push_simhash_token(&mut acc, slice[chars[w]..chars[w + 3]].as_bytes());
+                push_simhash_token(&mut acc, &slice.as_bytes()[chars[w]..chars[w + 3]]);
                 tok_count += 1;
             }
         }
@@ -611,11 +611,13 @@ fn simhash_256(text: &str) -> [u64; 4] {
     sig
 }
 
+const MAX_SENTENCES: usize = 16;
+
 fn split_sentences(text: &str) -> Vec<&str> {
     let mut out = Vec::new();
     let mut start = 0usize;
     let mut i = 0usize;
-    while i < text.len() {
+    while i < text.len() && out.len() < MAX_SENTENCES {
         let rest = &text[i..];
         if rest.starts_with(" ... ") {
             let sent = text[start..i].trim();
@@ -648,6 +650,9 @@ fn split_sentences(text: &str) -> Vec<&str> {
         let ch = rest.chars().next().unwrap();
         i += ch.len_utf8();
     }
+    if out.len() == MAX_SENTENCES {
+        return out;
+    }
     let tail = text[start..].trim();
     if !tail.is_empty() {
         out.push(tail);
@@ -673,7 +678,7 @@ fn truncate_utf8_clean(s: &str, max_bytes: usize) -> &str {
 }
 
 fn merge_snippets(existing: &mut String, incoming: &str, terms_lower: &[&[u8]]) {
-    let inc = incoming.trim();
+    let inc = truncate_utf8_clean(incoming, 2048).trim();
     if inc.is_empty() {
         return;
     }
@@ -685,7 +690,7 @@ fn merge_snippets(existing: &mut String, incoming: &str, terms_lower: &[&[u8]]) 
         orig_idx: usize,
     }
 
-    let prev = existing.clone();
+    let prev = truncate_utf8_clean(existing, 2048);
     let mut unique: Vec<Sent<'_>> = Vec::new();
     for raw_sent in split_sentences(prev.trim())
         .into_iter()
@@ -1432,6 +1437,40 @@ mod tests {
         let out = rank_results(&req, QueryCategory::Tech, &items, 1_798_329_600);
         assert_eq!(out[0].domain, "docs.rs");
         assert!(out.iter().filter(|r| r.domain == "github.com").count() <= 2);
+    }
+
+    #[test]
+    fn query_cues_respect_word_boundaries() {
+        for query in [
+            "イエロー",
+            "スーパーエロ",
+            "adulthood",
+            "pornography",
+            "xxx2",
+            "r-180",
+        ] {
+            assert!(!query_has_adult_intent(query), "{query}");
+        }
+        for query in ["イエロー エロ動画", "日英NSFW", "(R-18)", "adult"] {
+            assert!(query_has_adult_intent(query), "{query}");
+        }
+        let url = "https://example.org/events/tokio";
+        for query in ["prevent", "listening", "archived", "multithreading"] {
+            assert!(noisy_path_multiplier(query, url) < 1.0);
+        }
+        assert_eq!(noisy_path_multiplier("event list", url), 1.0);
+    }
+
+    #[test]
+    fn snippet_work_is_bounded() {
+        assert_eq!(split_sentences(&"文。".repeat(1000)).len(), MAX_SENTENCES);
+        let mut merged = String::new();
+        merge_snippets(
+            &mut merged,
+            &format!("{}。 marker", "文".repeat(1000)),
+            &[b"marker"],
+        );
+        assert!(!merged.is_empty() && !merged.contains("marker"));
     }
 
     #[test]

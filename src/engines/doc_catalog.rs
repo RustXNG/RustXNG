@@ -1482,8 +1482,10 @@ fn flush_blocks(
 
 fn index<R: BufRead>(reader: impl Fn() -> R) -> io::Result<Catalog> {
     let mut catalog = Catalog::default();
-    let mut counts = Counts::default();
-    counts.slots = vec![Term::default(); 1 << 17];
+    let mut counts = Counts {
+        slots: vec![Term::default(); 1 << 17],
+        ..Counts::default()
+    };
     counts.bytes.reserve(1 << 19);
     counts.chunks.reserve(1 << 17);
     let mut current = String::new();

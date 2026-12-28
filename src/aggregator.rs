@@ -392,13 +392,16 @@ impl IndexSnapshot {
 
     fn handles(self) -> (IndexHandle, IndexHandle) {
         let snapshot = Arc::new(std::sync::RwLock::new(self));
+        let opening = Arc::new(std::sync::Mutex::new(()));
         (
             IndexHandle {
                 snapshot: Arc::clone(&snapshot),
+                opening: Arc::clone(&opening),
                 select: |indexes| &indexes.local,
             },
             IndexHandle {
                 snapshot,
+                opening,
                 select: |indexes| &indexes.wiki,
             },
         )
@@ -408,25 +411,42 @@ impl IndexSnapshot {
 /// Provides access to one index in the current snapshot.
 pub struct IndexHandle {
     snapshot: Arc<std::sync::RwLock<IndexSnapshot>>,
+    /// Serializes first opens so a startup burst loads each index once.
+    opening: Arc<std::sync::Mutex<()>>,
     select: fn(&IndexSnapshot) -> &Option<Arc<LocalIndex>>,
 }
 
 impl IndexHandle {
+    fn read(&self) -> IndexSnapshot {
+        self.snapshot
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
     fn snapshot(&self) -> IndexSnapshot {
-        {
-            let current = self
-                .snapshot
-                .read()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if !current.is_deferred() {
-                return current.clone();
-            }
+        let current = self.read();
+        if !current.is_deferred() {
+            return current;
         }
+        let _opening = self
+            .opening
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        // Open outside the RwLock: disk reads must not hold the writer.
+        let mut opened = self.read();
+        if !opened.is_deferred() {
+            return opened;
+        }
+        opened.open_deferred();
         let mut current = self
             .snapshot
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        current.open_deferred();
+        // A reload may have published a newer snapshot meanwhile.
+        if current.is_deferred() {
+            *current = opened;
+        }
         current.clone()
     }
 
@@ -1829,12 +1849,13 @@ impl Searcher {
             }
         }
 
-        self.plugins.post_search(
-            &mut response,
-            &context,
-            &request.enabled_plugins,
-            &request.disabled_plugins,
-        );
+        // The calculator plugin answers first, so it needs the same label guard.
+        let mut disabled = std::borrow::Cow::from(request.disabled_plugins.as_slice());
+        if is_bare_label(&response.search_query) {
+            disabled.to_mut().push("calculator".to_string());
+        }
+        self.plugins
+            .post_search(&mut response, &context, &request.enabled_plugins, &disabled);
         // Upstream answerers (statistics, random, weather) answer in front of
         // the results; they run after the plugins like upstream's answerers.
         let answer_context = crate::answerers::AnswerContext {
@@ -2995,6 +3016,7 @@ fn check_quality(
         // Geocoders legitimately return multiple distinct features sharing a place name.
         if suspicion == crate::quality::Suspicion::Repeated
             && matches!(engine, "openstreetmap" | "photon")
+            && mentions_query(query, &items)
         {
             return Ok(items);
         }
@@ -3006,6 +3028,22 @@ fn check_quality(
         return Err(FailureKind::Suspicious);
     }
     Ok(items)
+}
+
+/// Whether a result names a query term; a query without terms gives no signal.
+fn mentions_query(query: &crate::query::Query, items: &[crate::engine::EngineItem]) -> bool {
+    let terms = crate::results::query_terms(&query.query_text());
+    terms.is_empty()
+        || items.iter().any(|item| {
+            let crate::engine::EngineItem::Result(result) = item else {
+                return false;
+            };
+            // The licence credit would match terms such as "map" on any result.
+            let content = result.content.split(" · © ").next().unwrap_or_default();
+            let text = format!("{} {content}", result.title);
+            let text = crate::localindex::tokenizer::fold_width(&text).to_lowercase();
+            terms.iter().any(|term| text.contains(term.as_str()))
+        })
 }
 
 /// Longest snippet quoted in a synthesized answer, in characters.
@@ -3043,14 +3081,30 @@ fn instant_answer(query: &str, results: &[SearchResult], calculator: bool) -> Op
     }
 }
 
-/// Solves a bare expression, also accepting `×`, `÷` and full-width input.
-fn arithmetic_answer(query: &str) -> Option<String> {
+/// Splits a query into its displayed form and the evaluator's ASCII syntax.
+fn arithmetic_input(query: &str) -> (&str, String) {
     let shown = query.trim().trim_end_matches(['=', '＝', '?', '？']).trim();
     let expression = crate::localindex::tokenizer::fold_width(shown)
         .replace('×', "*")
         .replace('÷', "/")
         .replace('−', "-");
-    let expression = expression.trim();
+    (shown, expression.trim().to_string())
+}
+
+/// Whether unspaced `-` or `/` spell a date, range or idiom such as "24/7".
+fn is_bare_label(query: &str) -> bool {
+    let (shown, expression) = arithmetic_input(query);
+    !shown.contains('÷')
+        && expression
+            .chars()
+            .all(|c| c.is_ascii_digit() || "-/.".contains(c))
+        && expression.trim_start_matches('-').contains(['-', '/'])
+}
+
+/// Solves a bare expression, also accepting `×`, `÷` and full-width input.
+fn arithmetic_answer(query: &str) -> Option<String> {
+    let (shown, expression) = arithmetic_input(query);
+    let expression = expression.as_str();
     if !expression
         .chars()
         .all(|c| c.is_ascii_digit() || " +-*/^%().".contains(c))
@@ -3063,10 +3117,7 @@ fn arithmetic_answer(query: &str) -> Option<String> {
         binary |= operand_before && "+-*/^%".contains(c);
         operand_before = c.is_ascii_digit() || c == '.' || c == ')';
     }
-    // Unspaced chains such as 2026-12-28 or 03-1234-5678 are not sums.
-    let identifier = !expression.contains([' ', '+', '*', '^', '%', '('])
-        && expression.matches(['-', '/']).count() > 1;
-    if !binary || identifier {
+    if !binary || is_bare_label(query) {
         return None;
     }
     let value = crate::plugins::builtin::evaluate(expression)?;
@@ -4128,6 +4179,67 @@ mod orchestration_tests {
             assert_eq!(solve(query), None, "{query}");
         }
         assert_eq!(instant_answer("1 + 1", &[], false), None);
+    }
+
+    #[test]
+    fn unspaced_dashes_and_slashes_are_not_sums() {
+        for query in [
+            "24/7",
+            "9-11",
+            "10-20",
+            "24/7?",
+            "9-11=",
+            "２４／７",
+            "1.5-2",
+        ] {
+            assert_eq!(arithmetic_answer(query), None, "{query}");
+        }
+        for (query, answer) in [
+            ("10 - 4", "10 - 4 = 6"),
+            ("10÷4", "10÷4 = 2.5"),
+            ("(9-4)", "(9-4) = 5"),
+            ("2 × 3", "2 × 3 = 6"),
+            ("2×3", "2×3 = 6"),
+            ("１０＋２０", "１０＋２０ = 30"),
+        ] {
+            assert_eq!(arithmetic_answer(query).as_deref(), Some(answer), "{query}");
+        }
+        assert!(
+            arithmetic_answer("24 / 7").is_some_and(|answer| answer.starts_with("24 / 7 = 3.428"))
+        );
+    }
+
+    #[tokio::test]
+    async fn no_calculator_answers_an_idiom_search() {
+        let searcher = searcher(vec![FakeEngine::build("mwmbl", &["general"], 1, false)]);
+        for text in ["24/7", "9-11"] {
+            let request = SearchRequest::new(query(text, &searcher.registry));
+            assert!(searcher.search(request).await.answers.is_empty(), "{text}");
+        }
+    }
+
+    #[test]
+    fn repeated_geocoder_results_must_still_name_the_query() {
+        let registry = EngineRegistry::default();
+        let repeated = |title: &str| -> Vec<EngineItem> {
+            (0..4)
+                .map(|index| {
+                    let url = format!("https://example.org/{index}");
+                    let mut result = SearchResult::new(url, title);
+                    result.content = format!("{title} · © OpenStreetMap contributors");
+                    EngineItem::result(result)
+                })
+                .collect()
+        };
+        let paris = query("paris map", &registry);
+        for engine in ["openstreetmap", "photon"] {
+            assert!(check_quality(engine, &paris, repeated("Paris")).is_ok());
+            assert!(matches!(
+                check_quality(engine, &paris, repeated("Cheap watches")),
+                Err(FailureKind::Suspicious)
+            ));
+        }
+        assert!(check_quality("mwmbl", &paris, repeated("Paris")).is_err());
     }
 
     #[test]

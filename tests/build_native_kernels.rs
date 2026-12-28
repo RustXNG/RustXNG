@@ -5,12 +5,19 @@
 //! exercising the build-script planner directly keeps these paths covered on
 //! every platform.
 
+// Included textually so tests can reach the private `main`.
 #[allow(dead_code)]
-#[path = "../build.rs"]
-mod build_script;
+mod build_script {
+    include!("../build.rs");
+
+    pub(super) fn run_main() {
+        main();
+    }
+}
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::process::{Command, Output};
 
 use build_script::{is_clang, plan_native_kernels};
 
@@ -22,13 +29,84 @@ fn env_map(pairs: &[(&str, &str)]) -> impl FnMut(&str) -> Option<String> {
     move |var: &str| map.get(var).cloned()
 }
 
+/// Marks a child test process that runs the build script's `main`.
+const RUN_MAIN: &str = "RUSTXNG_TEST_RUN_BUILD_MAIN";
+
 #[test]
-fn rejects_x32_and_non_x86_64_linux_targets() {
+fn build_main_child() {
+    if std::env::var_os(RUN_MAIN).is_some() {
+        build_script::run_main();
+    }
+}
+
+/// Runs `main` in a child process with the environment Cargo would provide.
+fn run_build_main(arch: &str, os: &str, ptr_width: &str, target: &str) -> Output {
+    let suffix = target.replace('-', "_");
+    Command::new(std::env::current_exe().expect("test binary"))
+        .args(["--exact", "build_main_child", "--nocapture"])
+        .env(RUN_MAIN, "1")
+        .env("CARGO_FEATURE_NATIVE_KERNELS", "1")
+        .env("CARGO_CFG_TARGET_ARCH", arch)
+        .env("CARGO_CFG_TARGET_OS", os)
+        .env("CARGO_CFG_TARGET_POINTER_WIDTH", ptr_width)
+        .env("HOST", "x86_64-unknown-linux-gnu")
+        .env("TARGET", target)
+        .env("OUT_DIR", env!("CARGO_TARGET_TMPDIR"))
+        // No-op tools: only target selection is under test.
+        .env(format!("CC_{suffix}"), "true")
+        .env(format!("AR_{suffix}"), "true")
+        .output()
+        .expect("run build script child")
+}
+
+// `true` as compiler and archiver needs a Unix host.
+#[cfg(unix)]
+#[test]
+fn build_main_selects_kernels_for_supported_linux_targets() {
+    const AVX2: &str = "native/asm/kernels_avx2_fma.S";
+    const NEON: &str = "native/asm/kernels_aarch64_neon.S";
+    for (arch, target, kernels, other) in [
+        ("x86_64", "x86_64-unknown-linux-gnu", AVX2, NEON),
+        ("aarch64", "aarch64-unknown-linux-gnu", NEON, AVX2),
+    ] {
+        let output = run_build_main(arch, "linux", "64", target);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{target}: {stderr}");
+        assert!(
+            stdout.contains("cargo:rustc-link-lib=static=native_kernels"),
+            "{target}: {stdout}"
+        );
+        assert!(stdout.contains(kernels), "{target}: {stdout}");
+        assert!(!stdout.contains(other), "{target}: {stdout}");
+    }
+}
+
+#[test]
+fn build_main_rejects_unsupported_targets() {
+    for (arch, os, ptr_width, target) in [
+        ("aarch64", "macos", "64", "aarch64-apple-darwin"),
+        ("aarch64", "windows", "64", "aarch64-pc-windows-msvc"),
+        ("aarch64", "linux", "32", "aarch64-unknown-linux-gnu_ilp32"),
+        ("riscv64", "linux", "64", "riscv64gc-unknown-linux-gnu"),
+    ] {
+        let output = run_build_main(arch, os, ptr_width, target);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let log = format!("{stdout}{stderr}");
+        assert!(!output.status.success(), "{target} must be rejected");
+        assert!(log.contains("or aarch64 Linux"), "{target}: {log}");
+    }
+}
+
+/// `main` routes aarch64 Linux around this planner, which is x86_64-only.
+#[test]
+fn x86_64_planner_rejects_other_targets() {
     for (arch, os, ptr_width, target) in [
         ("x86_64", "linux", "32", "x86_64-unknown-linux-gnux32"),
-        ("aarch64", "linux", "64", "aarch64-unknown-linux-gnu"),
         ("x86_64", "macos", "64", "x86_64-apple-darwin"),
         ("x86_64", "windows", "64", "x86_64-pc-windows-msvc"),
+        ("riscv64", "linux", "64", "riscv64gc-unknown-linux-gnu"),
     ] {
         let err = plan_native_kernels(
             arch,

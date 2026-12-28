@@ -26,47 +26,47 @@ pub struct SearchContext {
 }
 
 impl SearchContext {
-    pub fn new(state_dir: Option<&str>) -> Self {
-        let pool = HttpPool::new(16);
+    pub fn try_new(state_dir: Option<&str>) -> Option<Self> {
+        let pool = HttpPool::try_new(16)?;
         let guard = resolve_db_path(state_dir).and_then(|p| GuardDb::open(&p));
-        Self { pool, guard }
+        Some(Self { pool, guard })
     }
 }
 
 pub fn resolve_db_path(state_dir: Option<&str>) -> Option<String> {
-    if let Some(dir) = state_dir {
-        if !dir.is_empty() {
-            return Some(format!("{}/state-v1.sqlite3", dir.trim_end_matches('/')));
-        }
+    if let Some(dir) = state_dir
+        && !dir.is_empty()
+    {
+        return Some(format!("{}/state-v1.sqlite3", dir.trim_end_matches('/')));
     }
-    if let Ok(dir) = std::env::var("RXNG_STATE_DIR") {
-        if !dir.is_empty() {
-            return Some(format!("{}/state-v1.sqlite3", dir.trim_end_matches('/')));
-        }
+    if let Ok(dir) = std::env::var("RXNG_STATE_DIR")
+        && !dir.is_empty()
+    {
+        return Some(format!("{}/state-v1.sqlite3", dir.trim_end_matches('/')));
     }
-    if let Ok(xdg) = std::env::var("XDG_CACHE_HOME") {
-        if !xdg.is_empty() {
-            return Some(format!(
-                "{}/rxng/state-v1.sqlite3",
-                xdg.trim_end_matches('/')
-            ));
-        }
+    if let Ok(xdg) = std::env::var("XDG_CACHE_HOME")
+        && !xdg.is_empty()
+    {
+        return Some(format!(
+            "{}/rxng/state-v1.sqlite3",
+            xdg.trim_end_matches('/')
+        ));
     }
-    if let Ok(home) = std::env::var("HOME") {
-        if !home.is_empty() {
-            return Some(format!(
-                "{}/.cache/rxng/state-v1.sqlite3",
-                home.trim_end_matches('/')
-            ));
-        }
+    if let Ok(home) = std::env::var("HOME")
+        && !home.is_empty()
+    {
+        return Some(format!(
+            "{}/.cache/rxng/state-v1.sqlite3",
+            home.trim_end_matches('/')
+        ));
     }
-    if let Ok(rt) = std::env::var("XDG_RUNTIME_DIR") {
-        if !rt.is_empty() {
-            return Some(format!(
-                "{}/rxng/state-v1.sqlite3",
-                rt.trim_end_matches('/')
-            ));
-        }
+    if let Ok(rt) = std::env::var("XDG_RUNTIME_DIR")
+        && !rt.is_empty()
+    {
+        return Some(format!(
+            "{}/rxng/state-v1.sqlite3",
+            rt.trim_end_matches('/')
+        ));
     }
     None
 }
@@ -183,13 +183,12 @@ pub fn execute_search(ctx: &SearchContext, req: &SearchRequest) -> SearchReport 
                 elapsed_ms: 0,
                 retry_after_secs: 0,
             });
-        } else if req.time_range == TimeRange::Any {
-            if let ParsedEngine::Ok { results, .. } =
+        } else if req.time_range == TimeRange::Any
+            && let ParsedEngine::Ok { results, .. } =
                 engines::run_doc_catalog(&req.query, req.max_results)
-            {
-                engines_ok.push(EngineId::DocCatalog);
-                raw_results.extend(results);
-            }
+        {
+            engines_ok.push(EngineId::DocCatalog);
+            raw_results.extend(results);
         }
     }
 
@@ -226,10 +225,12 @@ pub fn execute_search(ctx: &SearchContext, req: &SearchRequest) -> SearchReport 
             g.peek(EngineId::Brave.as_str(), BUSY_WINDOW_SECS).status != ReserveStatus::Cooldown
         });
     let yahoo_throttled = ctx.guard.as_ref().is_some_and(|g| {
-        let busy = g.peek(EngineId::YahooJp.as_str(), BUSY_WINDOW_SECS).busy_count
+        let busy = g
+            .peek(EngineId::YahooJp.as_str(), BUSY_WINDOW_SECS)
+            .busy_count
             >= YAHOO_SECOND_QUERY_BUSY_CAP;
         let latency = g.get_latency(EngineId::YahooJp.as_str());
-        busy || (latency > 0 && latency >= YAHOO_SECOND_QUERY_LATENCY_MS)
+        busy || latency >= YAHOO_SECOND_QUERY_LATENCY_MS
     });
     let second_q = if wave1.contains(&EngineId::YahooJp) && !yahoo_throttled {
         router::second_query(req, plan.category, brave_asked)
@@ -252,12 +253,14 @@ pub fn execute_search(ctx: &SearchContext, req: &SearchRequest) -> SearchReport 
     };
     let search_deadline = started + std::time::Duration::from_millis(search_budget_ms as u64);
 
+    let mut planned_engines = Vec::new();
     run_wave(
         ctx,
         req,
         plan.category,
         plan.is_japanese,
         &wave1,
+        &mut planned_engines,
         second_q.as_deref(),
         first_wave,
         target_count,
@@ -274,6 +277,7 @@ pub fn execute_search(ctx: &SearchContext, req: &SearchRequest) -> SearchReport 
 
     // Trigger Wave 2 fallback if too few results OR no general-web engine answered.
     let web_answered = engines_ok.iter().any(|e| e.searches_web());
+    wave2.retain(|e| !planned_engines.contains(e));
     let may_fallback = !explicit_engines && !wave2.is_empty();
     let preliminary = (may_fallback && web_answered)
         .then(|| rank::rank_results(req, plan.category, &raw_results, now_sec));
@@ -285,6 +289,7 @@ pub fn execute_search(ctx: &SearchContext, req: &SearchRequest) -> SearchReport 
             plan.category,
             plan.is_japanese,
             &wave2,
+            &mut planned_engines,
             None,
             Wave::Fallback,
             target_count,
@@ -366,6 +371,7 @@ fn run_wave(
     category: crate::types::QueryCategory,
     is_japanese: bool,
     engines_list: &[EngineId],
+    planned_engines: &mut Vec<EngineId>,
     second_query: Option<&str>,
     wave: Wave,
     target_count: usize,
@@ -381,7 +387,7 @@ fn run_wave(
     let mut max_sleep_ms: u32 = 0;
 
     // Prepare jobs: check freshness support, 10-min cache, and SQLite guard reservation.
-    let mut planned_engines: Vec<EngineId> = engines_list.to_vec();
+    planned_engines.extend_from_slice(engines_list);
     let mut specs_to_plan: Vec<(EngineId, String, bool, bool)> = engines_list
         .iter()
         .map(|&e| (e, req.query.clone(), false, false))
@@ -420,18 +426,16 @@ fn run_wave(
             &query_str,
             &req.include_domains,
         );
-        if !req.no_cache {
-            if let Some(cached) = ctx.guard.as_ref().and_then(|g| g.cache_get(&ckey)) {
-                if let Some(items) = deserialize_raw_cache(&cached, engine, is_second) {
-                    if !items.is_empty() {
-                        if !engines_ok.contains(&engine) {
-                            engines_ok.push(engine);
-                        }
-                        raw_results.extend(items);
-                        continue;
-                    }
-                }
+        if !req.no_cache
+            && let Some(cached) = ctx.guard.as_ref().and_then(|g| g.cache_get(&ckey))
+            && let Some(items) = deserialize_raw_cache(&cached, engine, is_second)
+            && !items.is_empty()
+        {
+            if !engines_ok.contains(&engine) {
+                engines_ok.push(engine);
             }
+            raw_results.extend(items);
+            continue;
         }
 
         // Reserve rate-limit slot in SQLite WAL guard.
@@ -440,7 +444,7 @@ fn run_wave(
         let (base_spacing, win_s, win_max) = engine.guard_policy();
         let spacing = if is_second { 0 } else { base_spacing };
         let max_wait = if explicit_engines {
-            60_000
+            req.timeout_ms.min(5_000)
         } else if engine == EngineId::YahooJp {
             450
         } else {
@@ -469,54 +473,31 @@ fn run_wave(
                         identity = HttpIdentity::from_u32(res.identity);
                     }
                 }
-                ReserveStatus::Cooldown => {
+                ReserveStatus::Cooldown | ReserveStatus::Busy => {
                     if !is_second && !is_sub {
+                        let retry_after_secs = res.retry_after_ms.div_ceil(1000);
+                        let detail = if res.status == ReserveStatus::Cooldown {
+                            format!("cooldown ({retry_after_secs}s left)")
+                        } else {
+                            format!("spacing/quota busy ({}ms)", res.wait_ms)
+                        };
                         failures.push(EngineFailure {
                             engine,
                             kind: EngineErrorKind::Cooldown,
-                            detail: format!(
-                                "cooldown ({}s left)",
-                                res.retry_after_ms.div_ceil(1000)
-                            ),
+                            detail,
                             http_status: 0,
                             elapsed_ms: 0,
-                            retry_after_secs: res.retry_after_ms.div_ceil(1000),
+                            retry_after_secs,
                         });
                     }
-                    if !explicit_engines && !is_second && engine.searches_web() {
-                        if let Some(sub) = next_web_substitute(
-                            req,
-                            is_japanese,
-                            &planned_engines,
-                            engines_ok,
-                        ) {
-                            planned_engines.push(sub);
-                            specs_to_plan.push((sub, req.query.clone(), false, true));
-                        }
-                    }
-                    continue;
-                }
-                ReserveStatus::Busy => {
-                    if !is_second && !is_sub {
-                        failures.push(EngineFailure {
-                            engine,
-                            kind: EngineErrorKind::Cooldown,
-                            detail: format!("spacing/quota busy ({}ms)", res.wait_ms),
-                            http_status: 0,
-                            elapsed_ms: 0,
-                            retry_after_secs: res.retry_after_ms.div_ceil(1000),
-                        });
-                    }
-                    if !explicit_engines && !is_second && engine.searches_web() {
-                        if let Some(sub) = next_web_substitute(
-                            req,
-                            is_japanese,
-                            &planned_engines,
-                            engines_ok,
-                        ) {
-                            planned_engines.push(sub);
-                            specs_to_plan.push((sub, req.query.clone(), false, true));
-                        }
+                    if !explicit_engines
+                        && !is_second
+                        && engine.searches_web()
+                        && let Some(sub) =
+                            next_web_substitute(req, is_japanese, planned_engines, engines_ok)
+                    {
+                        planned_engines.push(sub);
+                        specs_to_plan.push((sub, req.query.clone(), false, true));
                     }
                     continue;
                 }
@@ -564,7 +545,7 @@ fn run_wave(
             .as_millis()
             .min(u32::MAX as u128) as u32;
         let deadline_ms = if explicit_engines {
-            wave.deadline_ms(req.timeout_ms)
+            wave.deadline_ms(req.timeout_ms).min(rem_search_ms.max(1))
         } else {
             wave.deadline_ms(req.timeout_ms).min(rem_search_ms.max(800))
         };
@@ -594,17 +575,17 @@ fn run_wave(
                 job.is_second_query,
                 resp,
             );
-            if let ParsedEngine::Ok { results, .. } = &parsed {
-                if !results.is_empty() {
-                    if is_academic_engine(job.engine) {
-                        academic_ok = true;
-                    }
-                    if !job.is_second_query && job.engine.searches_web() {
-                        primary_web_results += results.len();
-                        if !web_ok[job.engine as usize] {
-                            web_ok[job.engine as usize] = true;
-                            distinct_web_ok += 1;
-                        }
+            if let ParsedEngine::Ok { results, .. } = &parsed
+                && !results.is_empty()
+            {
+                if is_academic_engine(job.engine) {
+                    academic_ok = true;
+                }
+                if !job.is_second_query && job.engine.searches_web() {
+                    primary_web_results += results.len();
+                    if !web_ok[job.engine as usize] {
+                        web_ok[job.engine as usize] = true;
+                        distinct_web_ok += 1;
                     }
                 }
             }
@@ -968,13 +949,13 @@ fn resolve_top_relays(
         );
         let cache_key = (pair_counts.get(&pair).copied().unwrap_or(0) <= 1)
             .then(|| format!("{}-destination|{}|{}", eng.as_str(), pair.0, pair.1));
-        if let (Some(g), Some(key)) = (&ctx.guard, &cache_key) {
-            if let Some(hit) = g.relay_get(key) {
-                if engines::is_web_url(&hit) && ffi::is_safe_url(&hit) {
-                    resolved_map.insert(&target.url, hit);
-                    continue;
-                }
-            }
+        if let (Some(g), Some(key)) = (&ctx.guard, &cache_key)
+            && let Some(hit) = g.relay_get(key)
+            && engines::is_web_url(&hit)
+            && ffi::is_safe_url(&hit)
+        {
+            resolved_map.insert(&target.url, hit);
+            continue;
         }
         if specs.len() >= 6 {
             continue;
@@ -1105,7 +1086,7 @@ mod tests {
         );
         guard.record_refusal("brave", 1, 60);
         let ctx = SearchContext {
-            pool: HttpPool::new(16),
+            pool: HttpPool::try_new(16).expect("HTTP pool"),
             guard: Some(guard),
         };
         let req = SearchRequest::default();

@@ -141,7 +141,7 @@ fn format_jsonl(report: &SearchReport, explain: bool) -> String {
     if explain {
         out.push_str("{\"type\":\"meta\",\"category\":");
         json::push_escaped(&mut out, report.category.as_str());
-        let _ = write!(out, ",\"elapsed_ms\":{}}}\n", report.elapsed_ms);
+        let _ = writeln!(out, ",\"elapsed_ms\":{}}}", report.elapsed_ms);
     }
     out
 }

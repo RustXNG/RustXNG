@@ -2790,8 +2790,10 @@ mod tests {
 
     #[test]
     fn unusable_outgoing_settings_fail_at_construction() {
-        let mut outgoing = crate::settings::Outgoing::default();
-        outgoing.keepalive_expiry = -1.0;
+        let mut outgoing = crate::settings::Outgoing {
+            keepalive_expiry: -1.0,
+            ..Default::default()
+        };
         assert_eq!(
             PageReader::new(&outgoing, &[])
                 .err()

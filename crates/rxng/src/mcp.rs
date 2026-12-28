@@ -2,7 +2,7 @@
 //! and SSRF-safe read_page powered by the same ASM/C11 native engine.
 
 use std::collections::HashSet;
-use std::io::{self, BufRead, Read, Write};
+use std::io::{self, Read, Write};
 
 use crate::ffi::{self, HttpIdentity, HttpRequestSpec};
 use crate::json::{self, Json};
@@ -13,52 +13,73 @@ use crate::types::{EngineId, OutputFormat, SearchRequest, TimeRange};
 const MAX_RPC_LINE_BYTES: usize = 256 * 1024;
 const MAX_SEEN_URLS: usize = 2048;
 
+fn read_rpc_lines(mut reader: impl Read, mut handle: impl FnMut(&[u8])) -> io::Result<()> {
+    let mut chunk = [0u8; 4096];
+    let mut line = Vec::with_capacity(chunk.len());
+    loop {
+        let n = match reader.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        for part in chunk[..n].split_inclusive(|&b| b == b'\n') {
+            let complete = part.ends_with(b"\n");
+            // Keep one extra byte as an oversized-line marker while draining.
+            if line.len() <= MAX_RPC_LINE_BYTES {
+                let remaining = MAX_RPC_LINE_BYTES + 1 - line.len();
+                line.extend_from_slice(&part[..part.len().min(remaining)]);
+                if complete || line.len() > MAX_RPC_LINE_BYTES {
+                    handle(&line);
+                }
+            }
+            if complete {
+                line.clear();
+            }
+        }
+    }
+    if !line.is_empty() && line.len() <= MAX_RPC_LINE_BYTES {
+        handle(&line);
+    }
+    Ok(())
+}
+
 pub fn run_mcp(state_dir: Option<&str>, proxy: Option<String>) -> i32 {
-    let ctx = SearchContext::new(state_dir);
+    let Some(ctx) = SearchContext::try_new(state_dir) else {
+        eprintln!("error: HTTP pool unavailable");
+        return 1;
+    };
     let stdin = io::stdin();
     let stdout = io::stdout();
-    let mut reader = stdin.lock();
     let mut out = io::BufWriter::with_capacity(32 * 1024, stdout.lock());
     let mut seen_urls: HashSet<String> = HashSet::new();
-    let mut raw = Vec::with_capacity(4096);
-
-    loop {
-        raw.clear();
-        let mut limited = (&mut reader).take((MAX_RPC_LINE_BYTES + 1) as u64);
-        match limited.read_until(b'\n', &mut raw) {
-            Ok(0) => break,
-            Ok(_) => {}
-            Err(_) => break,
-        }
+    let result = read_rpc_lines(stdin.lock(), |raw| {
         if raw.len() > MAX_RPC_LINE_BYTES {
             let _ = writeln!(out, "{}", err_rpc("null", -32700, "request line too large"));
             let _ = out.flush();
-            // Discard rest of oversized line.
-            let mut discard = Vec::new();
-            let _ = reader.read_until(b'\n', &mut discard);
-            continue;
+            return;
         }
-        let line = String::from_utf8_lossy(&raw);
+        let line = String::from_utf8_lossy(raw);
         let trimmed = line.trim();
         if trimmed.is_empty() {
-            continue;
+            return;
         }
         let Some(req) = json::parse(trimmed.as_bytes()) else {
             let _ = writeln!(out, "{}", err_rpc("null", -32700, "parse error"));
             let _ = out.flush();
-            continue;
+            return;
         };
         let method = req.get_str("method").unwrap_or("");
-        let id = req.get("id");
-        if id.is_none() {
-            continue; // Notification
-        }
-        let id_str = serialize_id(id.unwrap());
+        let Some(id) = req.get("id") else {
+            return;
+        };
+        let id_str = serialize_id(id);
         let resp = match method {
             "initialize" => {
                 let ver = req
                     .get("params")
                     .and_then(|p| p.get_str("protocolVersion"))
+                    .filter(|v| matches!(*v, "2024-11-05" | "2025-03-26"))
                     .unwrap_or("2025-03-26");
                 let mut s = format!(
                     "{{\"jsonrpc\":\"2.0\",\"id\":{id_str},\"result\":{{\"protocolVersion\":"
@@ -78,8 +99,8 @@ pub fn run_mcp(state_dir: Option<&str>, proxy: Option<String>) -> i32 {
         };
         let _ = writeln!(out, "{resp}");
         let _ = out.flush();
-    }
-    0
+    });
+    i32::from(result.is_err())
 }
 
 fn serialize_id(v: &Json) -> String {
@@ -115,7 +136,7 @@ fn handle_tool_call(
                 text.push('}');
             }
             text.push_str("]}");
-            ok_tool(id_str, &text)
+            tool_result(id_str, false, &text)
         }
         "rxng_search" => {
             let Some(query) = args.and_then(|a| a.get_str("query")) else {
@@ -171,7 +192,7 @@ fn handle_tool_call(
                 seen_urls.insert(r.url.clone());
             }
             let body = output::format_report(&report, OutputFormat::Json, true);
-            ok_tool(id_str, &body)
+            tool_result(id_str, false, &body)
         }
         "rxng_read_page" => {
             let Some(url) = args.and_then(|a| a.get_str("url")) else {
@@ -194,23 +215,26 @@ fn handle_tool_call(
             hreq.proxy_url = proxy.map(str::to_owned);
             let resp = ctx.pool.exec_one(&hreq);
             if resp.err != ffi::HttpErr::Ok || resp.status_code != 200 {
-                return err_rpc(
+                return tool_result(
                     id_str,
-                    -32603,
-                    &format!("fetch failed ({:?}, HTTP {}, {})", resp.err, resp.status_code, resp.error_detail),
+                    true,
+                    &format!(
+                        "fetch failed ({:?}, HTTP {}, {})",
+                        resp.err, resp.status_code, resp.error_detail
+                    ),
                 );
             }
             let html = String::from_utf8_lossy(&resp.body);
             let text = ffi::html_to_text(&html, max_chars);
-            ok_tool(id_str, &text)
+            tool_result(id_str, false, &text)
         }
         _ => err_rpc(id_str, -32602, "unknown tool"),
     }
 }
 
-fn ok_tool(id_str: &str, text: &str) -> String {
+fn tool_result(id_str: &str, is_error: bool, text: &str) -> String {
     let mut out = format!(
-        "{{\"jsonrpc\":\"2.0\",\"id\":{id_str},\"result\":{{\"content\":[{{\"type\":\"text\",\"text\":"
+        "{{\"jsonrpc\":\"2.0\",\"id\":{id_str},\"result\":{{\"isError\":{is_error},\"content\":[{{\"type\":\"text\",\"text\":"
     );
     json::push_escaped(&mut out, text);
     out.push_str("}]}}");
@@ -222,4 +246,38 @@ fn err_rpc(id_str: &str, code: i32, msg: &str) -> String {
     json::push_escaped(&mut out, msg);
     out.push_str("}}");
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn oversized_lines_preserve_the_next_request() {
+        for len in [
+            MAX_RPC_LINE_BYTES,
+            MAX_RPC_LINE_BYTES + 1,
+            MAX_RPC_LINE_BYTES * 5,
+        ] {
+            let mut input = vec![b'x'; len - 1];
+            input.extend_from_slice(b"\n{}\n[]");
+            let mut lines = Vec::new();
+            read_rpc_lines(&input[..], |line| lines.push(line.to_vec())).unwrap();
+            assert_eq!(lines.len(), 3);
+            assert_eq!(lines[0].len(), len.min(MAX_RPC_LINE_BYTES + 1));
+            assert_eq!(lines[1], b"{}\n");
+            assert_eq!(lines[2], b"[]");
+        }
+    }
+
+    #[test]
+    fn fetch_errors_are_tool_results() {
+        let response = tool_result("3", true, "fetch failed");
+        let msg = json::parse(response.as_bytes()).unwrap();
+        assert!(msg.get("error").is_none());
+        assert!(matches!(
+            msg.get("result").unwrap().get("isError"),
+            Some(Json::Bool(true))
+        ));
+    }
 }

@@ -34,7 +34,8 @@ void asm_rank_fuse_batch_f64(const double *base, const double *authority,
                              const double *bonus, const double *decay,
                              size_t n, double *out);
 
-/* x86_64 AVX2+BMI2+SSE4.2+POPCNT text, HTML scan, hashing, and fingerprint ASM kernels. */
+/* x86_64 AVX2+BMI2+SSE4.2+POPCNT text, HTML scan, hashing, and fingerprint ASM kernels.
+ * asm_ascii_lower and asm_collapse_ws require src == dst or fully disjoint buffers. */
 void asm_ascii_lower(const uint8_t *src, uint8_t *dst, size_t len);
 size_t asm_collapse_ws(const uint8_t *src, size_t len, uint8_t *dst);
 size_t asm_html_scan_structural(const uint8_t *buf, size_t len, size_t pos);
@@ -50,8 +51,9 @@ void asm_sha256_block_shani(uint32_t state[8], const uint8_t block[64]);
  * the fully padded final block with the current decimal nonce digits at
  * [digit_start, digit_end_idx); digits are incremented in place, so the
  * caller must slice ranges so the digit width never rolls over within a
- * call. Requires 1 <= difficulty <= 64. Returns 1 on a hit and fills
- * out_iter (iteration index) and out_state (digest words), else 0. */
+ * call. Requires 0 <= difficulty <= 64 and digit_start < digit_end_idx <= 64.
+ * Returns 1 on a hit and fills out_iter (iteration index) and out_state
+ * (digest words), else 0. */
 int asm_sha256_pow_scan_shani(const uint32_t midstate[8], uint8_t block[64],
                               size_t digit_start, size_t digit_end_idx,
                               uint32_t difficulty, uint64_t max_iters,
@@ -68,7 +70,8 @@ void asm_rank_fuse_batch_f64(const double *base, const double *authority,
                              const double *bonus, const double *decay,
                              size_t n, double *out);
 
-/* aarch64 NEON+CRC32+POPCNT text and hashing ASM kernels. */
+/* aarch64 NEON+CRC32+POPCNT text and hashing ASM kernels.
+ * asm_ascii_lower requires src == dst or fully disjoint buffers. */
 void asm_ascii_lower(const uint8_t *src, uint8_t *dst, size_t len);
 uint64_t asm_crc32c_hash64(const uint8_t *data, size_t len);
 uint32_t asm_simhash_hamming_256(const uint64_t a[4], const uint64_t b[4]);

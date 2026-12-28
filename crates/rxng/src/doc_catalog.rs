@@ -150,7 +150,7 @@ const CATALOG: &[Entry] = &[
         url: "https://git-scm.com/docs",
         title: "Git - Reference Manual",
         content: "Official Git command reference covering rebase, bisect, worktree, cherry-pick, reflog, and submodule.",
-        anchors: &["git ", "git-scm"],
+        anchors: &["git", "git-scm"],
         keywords: &["worktree", "bisect", "reflog", "cherry-pick", "merge", "stash", "diff"],
     },
     Entry {
@@ -586,17 +586,13 @@ impl ExternalCatalog {
             }
             if scratch.tok_spans.len() > 1 {
                 let buf = &scratch.tok_buf;
-                scratch.tok_spans.sort_unstable_by(|&(a_off, a_len), &(b_off, b_len)| {
-                    let a = &buf[a_off as usize..a_off as usize + a_len as usize];
-                    let b = &buf[b_off as usize..b_off as usize + b_len as usize];
-                    a.cmp(b)
-                });
-                scratch.tok_spans.dedup_by(|a, b| {
-                    let sa = &buf[a.0 as usize..a.0 as usize + a.1 as usize];
-                    let sb = &buf[b.0 as usize..b.0 as usize + b.1 as usize];
-                    sa == sb
-                });
-                scratch.tok_spans.truncate(16);
+                scratch
+                    .tok_spans
+                    .sort_unstable_by(|&(a_off, a_len), &(b_off, b_len)| {
+                        let a = &buf[a_off as usize..a_off as usize + a_len as usize];
+                        let b = &buf[b_off as usize..b_off as usize + b_len as usize];
+                        a.cmp(b)
+                    });
             }
 
             // Bump generation stamp; clear `seen` only on u32 wrap-around.
@@ -778,7 +774,12 @@ fn decode_varint_tail(posting: &[u8], pos: &mut usize, first: u8) -> u32 {
 
 #[inline]
 fn push_token_if_valid(bytes: &[u8], tok_buf: &mut Vec<u8>, tok_spans: &mut Vec<(u32, u16)>) {
-    if !is_query_stop_bytes(bytes) {
+    if tok_spans.len() < 16
+        && !is_query_stop_bytes(bytes)
+        && !tok_spans
+            .iter()
+            .any(|&(off, len)| &tok_buf[off as usize..off as usize + len as usize] == bytes)
+    {
         let off = tok_buf.len() as u32;
         tok_buf.extend_from_slice(bytes);
         tok_spans.push((off, bytes.len() as u16));
@@ -871,27 +872,23 @@ fn is_query_stop_bytes(tok: &[u8]) -> bool {
 }
 
 fn external_catalog_path() -> Option<PathBuf> {
-    if let Ok(path) = std::env::var("RXNG_CATALOG_PATH") {
-        if !path.is_empty() {
-            let p = PathBuf::from(path);
-            if p.is_file() {
-                return Some(p);
-            }
-        }
+    let env_path = |key| {
+        std::env::var_os(key)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    };
+    if let Some(path) = env_path("RXNG_CATALOG_PATH").filter(|p| p.is_file()) {
+        return Some(path);
     }
-    let local = PathBuf::from("./data/doc-catalog.rxng");
-    if local.is_file() {
-        return Some(local);
-    }
-    if let Ok(home) = std::env::var("HOME") {
-        if !home.is_empty() {
-            let p = PathBuf::from(home).join(".cache/rxng/doc-catalog.rxng");
-            if p.is_file() {
-                return Some(p);
-            }
-        }
-    }
-    None
+    let cache = env_path("XDG_CACHE_HOME")
+        .filter(|p| p.is_absolute())
+        .or_else(|| {
+            env_path("HOME")
+                .filter(|p| p.is_absolute())
+                .map(|p| p.join(".cache"))
+        })?;
+    let path = cache.join("rxng/doc-catalog.rxng");
+    path.is_file().then_some(path)
 }
 
 static EXTERNAL_CATALOG: OnceLock<Option<ExternalCatalog>> = OnceLock::new();
@@ -906,20 +903,18 @@ pub fn search(query: &str, max_results: usize) -> Vec<RawResult> {
     if query.trim().is_empty() || max_results == 0 {
         return Vec::new();
     }
-    let q_lower = ffi::ascii_lower_str(query);
-    let q_bytes = q_lower.as_bytes();
 
     let mut scored: Vec<(f64, RawResult)> = Vec::new();
     for entry in CATALOG {
         let anchor_hits = entry
             .anchors
             .iter()
-            .filter(|a| ffi::memmem_ci(q_bytes, a.as_bytes()).is_some())
+            .filter(|a| ffi::matches_query_term(query, a))
             .count();
         let kw_hits = entry
             .keywords
             .iter()
-            .filter(|k| ffi::memmem_ci(q_bytes, k.as_bytes()).is_some())
+            .filter(|k| ffi::contains_ci(query, k))
             .count();
         if anchor_hits == 0 && kw_hits < 2 {
             continue;
@@ -1163,6 +1158,47 @@ mod tests {
         assert_eq!(hits[0].1.engine, EngineId::DocCatalog);
         assert!(catalog.search_scored("nonexistentterm", 4).is_empty());
         assert!(ExternalCatalog::from_bytes(b"not-a-catalog".to_vec()).is_none());
+    }
+
+    #[test]
+    fn curated_anchors_respect_ascii_boundaries() {
+        assert!(search("Windows 再起動 restart できない", 4).is_empty());
+        for (word, anchor) in [
+            ("establish", "esta"),
+            ("organisation", "nisa"),
+            ("reaction", "react"),
+            ("trust", "rust"),
+            ("zigzag", "zig"),
+        ] {
+            assert!(!ffi::matches_query_term(word, anchor), "{word}");
+        }
+        for query in ["ESTA visa application", "restart (ESTA)"] {
+            assert!(
+                search(query, 4)
+                    .iter()
+                    .any(|r| r.url.starts_with("https://travel.state.gov/"))
+            );
+        }
+        assert!(
+            search("私の確定申告について", 4)
+                .iter()
+                .any(|r| r.url.contains("nta.go.jp"))
+        );
+    }
+
+    #[test]
+    fn external_catalog_keeps_first_sixteen_distinct_terms() {
+        let catalog = ExternalCatalog::from_bytes(fixture_catalog()).unwrap();
+        let query = "tokio tokio aa ab ac ad ae af ag ah ai aj ak al am ax select ao ap";
+        assert_eq!(catalog.search_scored(query, 4).len(), 1);
+        assert!(
+            catalog
+                .search_scored(
+                    "tokio aa ab ac ad ae af ag ah ai aj ak al am ax ao select",
+                    4
+                )
+                .is_empty()
+        );
     }
 
     #[test]

@@ -71,7 +71,8 @@ pub fn parse(src: &[u8]) -> Option<Json> {
     let mut p = Parser { src, pos: 0, depth: 0 };
     p.skip_ws();
     let v = p.parse_val()?;
-    Some(v)
+    p.skip_ws();
+    (p.pos == src.len()).then_some(v)
 }
 
 /// Extracts a balanced `{...}` or `[...]` slice starting at `start` (respecting strings/escapes).

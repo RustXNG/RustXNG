@@ -243,3 +243,11 @@ fn ranker_puts_primary_docs_first_and_filters_unsolicited_adult_spam() {
     let parsed = json::parse(rendered.as_bytes()).unwrap();
     assert_eq!(parsed.get("number_of_results").and_then(json::Json::as_u64), Some(2));
 }
+
+#[test]
+fn json_requires_exactly_one_root_value() {
+    assert!(json::parse(b" {} \n\t\r").is_some());
+    for invalid in ["{}[]", "true!", "123 456", r#""ok"garbage"#] {
+        assert!(json::parse(invalid.as_bytes()).is_none());
+    }
+}

@@ -1127,6 +1127,12 @@ static int host_is_unsafe(const char *url, size_t host_start, size_t host_len) {
             groups[0] == 0x2002u) {
             return 1;
         }
+        /* Reject Teredo (2001:0::/32) and documentation (2001:db8::/32),
+         * matching the public_ipv6 guard in the HTTP layer. */
+        if (groups[0] == 0x2001u &&
+            (groups[1] == 0x0000u || groups[1] == 0x0db8u)) {
+            return 1;
+        }
         if (groups[0] == 0 && groups[1] == 0 && groups[2] == 0 && groups[3] == 0 &&
             groups[4] == 0 && groups[5] == 0) {
             uint8_t a = (uint8_t)(groups[6] >> 8);

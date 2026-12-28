@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import gzip
+import os
 import re
 import struct
 import sys
@@ -27,6 +28,11 @@ HEADER = struct.Struct("<8sIIII")
 RECORD = struct.Struct("<8I")
 TOKEN = struct.Struct("<5I")
 TOKEN_RE = re.compile(r"\w+", re.UNICODE)
+
+
+def check_u32(*values: int) -> None:
+    if not all(0 <= value <= 0xFFFFFFFF for value in values):
+        raise OverflowError("catalog field exceeds u32 range")
 
 
 def tokenize(aliases: str, title: str) -> set[str]:
@@ -43,6 +49,7 @@ def export(input_path: Path, output_path: Path) -> tuple[int, int, int, int]:
         cached = string_map.get(raw)
         if cached is not None:
             return cached
+        check_u32(len(string_blob) + len(raw))
         value = (len(string_blob), len(raw))
         string_blob.extend(raw)
         string_map[raw] = value
@@ -66,6 +73,7 @@ def export(input_path: Path, output_path: Path) -> tuple[int, int, int, int]:
             title_off, title_len = intern(title.encode("utf-8"))
             alias_off, alias_len = intern(alias_lower.encode("utf-8"))
             lang_off, lang_len = intern(lang.lower().encode("utf-8"))
+            check_u32(record_count + 1)
             records_blob.extend(
                 RECORD.pack(
                     url_off,
@@ -97,25 +105,30 @@ def export(input_path: Path, output_path: Path) -> tuple[int, int, int, int]:
                 delta >>= 7
             postings_blob.append(delta)
         post_len = len(postings_blob) - post_off
+        check_u32(len(postings_blob), len(postings[token]))
         token_table.extend(
             TOKEN.pack(token_off, token_len, post_off, post_len, len(postings[token]))
         )
 
+    counts = (record_count, len(string_blob), len(ordered_tokens), len(postings_blob))
+    check_u32(*counts)
+    header = HEADER.pack(MAGIC, *counts)
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    with output_path.open("wb") as out:
-        out.write(
-            HEADER.pack(
-                MAGIC,
-                record_count,
-                len(string_blob),
-                len(ordered_tokens),
-                len(postings_blob),
-            )
-        )
-        out.write(string_blob)
-        out.write(records_blob)
-        out.write(token_table)
-        out.write(postings_blob)
+    tmp_path = output_path.with_suffix(f".rxng.tmp.{os.getpid()}")
+    tmp_file = tmp_path.open("xb")
+    try:
+        with tmp_file as out:
+            out.write(header)
+            out.write(string_blob)
+            out.write(records_blob)
+            out.write(token_table)
+            out.write(postings_blob)
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(tmp_path, output_path)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
 
     elapsed = time.monotonic() - started
     total_bytes = output_path.stat().st_size

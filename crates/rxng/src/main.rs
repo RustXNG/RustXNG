@@ -1,4 +1,4 @@
-//! `rxng` — ultra-lean ASM + C11 + Rust metasearch CLI, HTTP server, and MCP server.
+//! `rxng` — Lightweight ASM/C11/Rust metasearch CLI, HTTP server, and MCP server.
 
 mod doc_catalog;
 mod engines;
@@ -21,7 +21,7 @@ use crate::types::{EngineId, OutputFormat, SearchRequest, TimeRange};
 
 const VERSION: &str = "rxng 0.1.0 (ASM+C11+Rust)";
 
-const USAGE: &str = "rxng - ultra-lean ASM/C11/Rust metasearch CLI, HTTP server, and MCP server
+const USAGE: &str = "rxng - Lightweight ASM/C11/Rust metasearch CLI, HTTP server, and MCP server
 
 USAGE:
     rxng search <QUERY> [OPTIONS]
@@ -230,7 +230,10 @@ fn cmd_search(args: &[String]) -> i32 {
         return 2;
     }
 
-    let ctx = SearchContext::new(state_dir.as_deref());
+    let Some(ctx) = SearchContext::try_new(state_dir.as_deref()) else {
+        eprintln!("error: HTTP pool unavailable");
+        return 1;
+    };
     let report = runner::execute_search(&ctx, &req);
 
     if format != OutputFormat::Json {
@@ -329,7 +332,10 @@ fn cmd_check_engines(args: &[String]) -> i32 {
         i += 1;
     }
 
-    let ctx = SearchContext::new(state_dir.as_deref());
+    let Some(ctx) = SearchContext::try_new(state_dir.as_deref()) else {
+        eprintln!("error: HTTP pool unavailable");
+        return 1;
+    };
     let mut any_ok = false;
     for &eng in EngineId::ALL {
         let probe_q = match eng {

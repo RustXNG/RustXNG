@@ -138,6 +138,9 @@ asm_sha256_pow_scan_shani:
     jz      .Lpow_zero
     cmpq    %rcx, %rdx
     jae     .Lpow_zero
+    /* digit_end_idx > 64 would index past block[64]; reject cleanly. */
+    cmpq    $64, %rcx
+    ja      .Lpow_zero
     cmpl    $64, %r8d
     ja      .Lpow_zero
     pushq   %rbx
