@@ -3,6 +3,24 @@
 
 このファイルの形式は [Keep a Changelog](https://keepachangelog.com/ja/1.1.0/) に従います。バージョニング方針は本文末尾の「セマンティックバージョニング」を参照してください。
 
+## [1.7.0](https://github.com/RustXNG/RustXNG/compare/v1.6.1...v1.7.0) (2026-12-28)
+
+
+### Features
+
+* ASM+C11+Rust native core, standalone rxng binary, standard profile optimization, and setup CLI ([#264](https://github.com/RustXNG/RustXNG/issues/264)) ([8f62d38](https://github.com/RustXNG/RustXNG/commit/8f62d38d842430547de69e3c9fe8f54480b3f3ed))
+* **perplexity:** send X-Pplx-Integration header on Perplexity requests ([#262](https://github.com/RustXNG/RustXNG/issues/262)) ([cb6c740](https://github.com/RustXNG/RustXNG/commit/cb6c74095147fad62977969b6aee47319e6b24ce))
+
+
+### Performance Improvements
+
+* **cache:** write RESP arguments directly into the command buffer ([#256](https://github.com/RustXNG/RustXNG/issues/256)) ([208f1ff](https://github.com/RustXNG/RustXNG/commit/208f1ff75133a494906572917970f4862225750f))
+* **content:** append Markdown link destinations directly to the line ([#258](https://github.com/RustXNG/RustXNG/issues/258)) ([2dee55b](https://github.com/RustXNG/RustXNG/commit/2dee55bbeaca001c785092589967a3dc152938d3))
+* **crawl:** stop normalizing snippets after the character limit ([#259](https://github.com/RustXNG/RustXNG/issues/259)) ([a2288bc](https://github.com/RustXNG/RustXNG/commit/a2288bcd2bfa6425269e90ffaa1ae6f4489e26ee))
+* **engine:** collapse whitespace directly into one string ([#260](https://github.com/RustXNG/RustXNG/issues/260)) ([2a0ad09](https://github.com/RustXNG/RustXNG/commit/2a0ad09c9f63de3061b005cb5d985c93141d01c8))
+* **feeds:** escape XML entities in one pass ([#257](https://github.com/RustXNG/RustXNG/issues/257)) ([72bd037](https://github.com/RustXNG/RustXNG/commit/72bd037ede28734c8df9e6068cf992b7ed17a0aa))
+* **wikitext:** count only newly appended lead characters ([#261](https://github.com/RustXNG/RustXNG/issues/261)) ([30886ea](https://github.com/RustXNG/RustXNG/commit/30886ea841c430e7f140b69dd89363b5734392f7))
+
 ## [1.6.1](https://github.com/RustXNG/RustXNG/compare/v1.6.0...v1.6.1) (2026-12-27)
 
 
