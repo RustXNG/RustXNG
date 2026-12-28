@@ -77,7 +77,15 @@ Use the absolute installed path if its directory is not on `PATH`. Run that bina
 If no matching binary exists, use the [Cargo installation instructions](../README.md#install)
 with a current stable Rust toolchain. Report missing build prerequisites rather than claiming success.
 
-## 3. Start a local service
+## 3. Choose a profile and start a local service
+
+Ask the user whether to use `standard` (default: keyless sources, no API keys required) or `full` (`standard` plus policy-reviewed optional BYOK API providers, skipped until keys are set; provider terms apply). Then run the AI-friendly setup helper to validate readiness and emit the exact commands and MCP configuration as JSON:
+
+```bash
+rustxng setup --profile standard --json
+# or: rustxng setup --profile full --json
+# interactive humans can run: rustxng setup
+```
 
 Only start a process if step 1 found no working RustXNG service.
 Bind to loopback and choose a free port. For the default port:

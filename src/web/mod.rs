@@ -11,6 +11,7 @@ pub mod handlers;
 pub mod image_proxy;
 pub mod limiter;
 pub mod mcp_http;
+mod personalization;
 pub mod preferences;
 pub mod research_api;
 pub mod scrape_api;
@@ -392,6 +393,7 @@ pub struct SuspendedEngineView {
 /// A result prepared for the templates (no method calls in the templates).
 #[derive(Debug, Clone, Serialize)]
 pub struct ResultView {
+    pub license: String,
     pub url: String,
     pub title: String,
     pub content: String,
@@ -412,6 +414,7 @@ pub struct ResultView {
 impl ResultView {
     pub fn from_result(result: &SearchResult) -> Self {
         Self {
+            license: personalization::license_label(result),
             url: result.url.clone(),
             title: result.title.clone(),
             content: result.content.clone(),
@@ -502,6 +505,7 @@ impl InfoboxView {
 #[derive(Debug, Template)]
 #[template(path = "results.html")]
 pub struct ResultsTemplate {
+    pub personalized: bool,
     pub instance_name: String,
     pub version: String,
     pub query: String,
@@ -577,6 +581,8 @@ pub fn select_options(values: Vec<(String, String)>, current: &str) -> Vec<Selec
 #[derive(Debug, Template)]
 #[template(path = "preferences.html")]
 pub struct PreferencesTemplate {
+    pub topics: Vec<(&'static str, &'static str, i8)>,
+    pub licenses: Vec<SelectOption>,
     pub instance_name: String,
     pub version: String,
     pub preferences: preferences::Preferences,

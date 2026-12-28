@@ -377,7 +377,7 @@
       ],
       "access_scope": "documented_api_with_rate_limits",
       "review_scope": "Documented search/metadata retrieval and bounded operational caching; operator quotas, content licences and deployment-specific restrictions remain conditions. No blanket storage, commercial-reuse or training licence.",
-      "source_sha256": "a25cb8a72e9b3d585aabde17e00f1bd53e8c5928da69349868e7b89ed63cad2a"
+      "source_sha256": "29b085a6ffb640ff01ebf47915e2ea51b0795dcf5765a9278739b431a9b391ea"
     },
     "stackexchange": {
       "request_url": "https://api.stackexchange.com/2.3/search/advanced",

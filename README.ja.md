@@ -22,10 +22,23 @@
 
 ```bash
 cargo install rustxng --locked
+rustxng setup        # standard / full を選択（AI・スクリプト向け: --profile standard|full --json）
 rustxng
 ```
 
 API キーや外部索引は不要です。既定で `http://127.0.0.1:29483/` にバインドします。配布バイナリと Docker は [インストール](#インストール) を参照してください。
+
+### AI 向けセットアッププロンプト
+
+AI コーディングアシスタントにこのまま貼り付けて RustXNG をセットアップできます：
+
+```text
+docs/AGENT-SETUP.md に従ってこの環境に RustXNG (https://github.com/RustXNG/RustXNG) をセットアップしてください。
+1. 既存の RustXNG サービス（http://127.0.0.1:29483/healthz と /config）や導入済みバイナリ（`rustxng --version`）を確認し、未導入なら `cargo install rustxng --locked` または SHA-256 検証済みのリリースバイナリを導入してください。
+2. 最初に私へプロファイルを `standard`（既定：API キー不要の 45 エントリ）と `full`（`standard` + Exa / Perplexity / Tavily / Serper / Firecrawl 等の任意 BYOK API、キー未設定時は自動スキップ・提供元規約が適用）のどちらにするか確認してください。
+3. 選択したプロファイルで `rustxng setup --profile <standard|full> --json` を実行し、起動コマンド・MCP 設定・準備状態（ready）を確認してください。
+4. MCP（`rustxng mcp --profile <選択値>`）の設定またはローカル HTTP サーバー（`127.0.0.1:29483`）の起動を行い、`/readyz` と JSON 形式の `/search` で動作確認したうえで、有効なプロファイルとエンドポイントを報告してください。
+```
 
 ## 使用例
 
@@ -232,6 +245,12 @@ curl --fail --get 'http://127.0.0.1:29483/search' \
 | `full` | `rustxng --profile full` | `standard` の全検索元に加え、利用条件を確認済みの任意の BYOK/API 検索元（例: `EXA_API_KEY` 設定時の有料 Exa Search）。禁止・未確認の HTML スクレイパーは既定で有効になりません。 | あり |
 
 `full` は提供元の規約を回避しません。許可を確認した検索元のみ有効にしてください。`clean` は外部検索を送らずローカル索引だけを引きます（明示的な本文取得時は外部通信が発生します）。詳細は [docs/PROVIDERS.md](docs/PROVIDERS.md)・[docs/CLEAN-PROFILE.md](docs/CLEAN-PROFILE.md) を参照してください。
+
+### Web 画面の検索プロファイル
+
+**Preferences → Search profile** で、6分野ごとに「優先・標準・控えめ」を選べます。たとえば技術と学術を優先し、ニュースを控えめにし、MIT 表記のある結果を優先できます。ライセンスは検索元が各項目に明示した値との一致で判定し、不明なものは中立に扱います。順位調整は上位12件の中で最大2つまでです。API と単一エンジンを指定した検索では元の順序を保ちます。
+
+**Learn from recent result topics** は初期設定でオフです。有効にすると並べ替え前の上位5件から6分野の重みを更新し、ブラウザから有効期間30日の Cookie で送信します。古い検索の影響は徐々に弱まります。この Cookie に検索語・URL・クリック履歴は入りません。**Clear learned weights on save** にチェックを入れるか、自動学習をオフにして保存すると消去できます。
 
 ## HTTP API
 

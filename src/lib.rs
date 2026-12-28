@@ -56,6 +56,7 @@ pub mod research;
 pub mod results;
 pub mod robots;
 pub mod settings;
+pub mod setup;
 pub mod update;
 pub mod version;
 pub mod web;

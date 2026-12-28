@@ -22,10 +22,23 @@
 
 ```bash
 cargo install rustxng --locked
+rustxng setup        # standard / full 선택 (AI·자동화용: --profile standard|full --json)
 rustxng
 ```
 
 API 키나 외부 색인은 필요하지 않습니다. 기본적으로 `http://127.0.0.1:29483/`에 바인딩됩니다. 배포 바이너리와 Docker는 [설치](#설치)를 참고하세요.
+
+### AI 설정 프롬프트
+
+AI 코딩 어시스턴트에 아래 프롬프트를 붙여 넣어 RustXNG를 자동으로 설치하고 구성할 수 있습니다:
+
+```text
+docs/AGENT-SETUP.md를 따라 이 환경에 RustXNG (https://github.com/RustXNG/RustXNG)를 설치하고 구성해 주세요.
+1. 실행 중인 RustXNG 서비스(http://127.0.0.1:29483/healthz 및 /config)나 설치된 바이너리(`rustxng --version`)를 먼저 확인하고, 없으면 `cargo install rustxng --locked` 또는 SHA-256 검증을 거친 릴리스 바이너리로 설치해 주세요.
+2. 먼저 `standard`(기본값: API 키 불필요, 45개 항목)와 `full`(`standard` + Exa, Perplexity, Tavily, Serper, Firecrawl 등 선택형 BYOK API; 키 미설정 시 자동 건너뜀, 제공자 약관 적용) 중 어떤 프로필을 사용할지 물어봐 주세요.
+3. 선택한 프로필로 `rustxng setup --profile <standard|full> --json`을 실행해 준비 상태(ready), 실행 명령, MCP 설정을 확인해 주세요.
+4. MCP(`rustxng mcp --profile <선택값>`)를 구성하거나 로컬 HTTP 서버(`127.0.0.1:29483`)를 시작하고 `/readyz`와 소규모 JSON `/search` 요청으로 검증한 뒤 활성 프로필과 엔드포인트를 보고해 주세요.
+```
 
 ## 사용 예
 
@@ -232,6 +245,12 @@ curl --fail --get 'http://127.0.0.1:29483/search' \
 | `full` | `rustxng --profile full` | `standard`의 모든 검색원에 이용 조건을 검토한 선택적 BYOK/API 검색원을 추가(예: `EXA_API_KEY` 설정 시 유료 Exa Search). 금지되거나 미검토된 HTML 스크레이퍼는 기본으로 활성화되지 않습니다. | 있음 |
 
 `full`은 제공자 약관을 우회하지 않습니다. 허가된 검색원만 활성화하세요. `clean`은 외부 검색 요청을 보내지 않지만 명시적 본문 가져오기는 외부 통신을 발생시킵니다. [docs/PROVIDERS.md](docs/PROVIDERS.md) · [docs/CLEAN-PROFILE.md](docs/CLEAN-PROFILE.md).
+
+### 웹 화면의 검색 프로필
+
+**Preferences → Search profile**에서 여섯 분야의 우선순위를 각각 조절할 수 있습니다. 예를 들어 기술과 학술 자료를 우선하고 뉴스 순위를 낮추면서 MIT로 표시된 항목을 우대할 수 있습니다. 검색원이 항목별로 명시한 라이선스가 일치할 때만 가점을 줍니다. 상위 12개 결과 안에서 최대 두 자리까지 이동합니다. API와 검색 엔진 하나를 지정한 검색은 원래 순서를 유지합니다.
+
+**Learn from recent result topics**는 기본적으로 꺼져 있습니다. 켜면 정렬 전 상위 5개 결과에서 분야별 가중치 6개를 계산하고 브라우저가 유효 기간 30일인 쿠키로 전송합니다. 오래된 검색의 영향은 점차 줄어듭니다. 이 쿠키에는 검색어, URL, 클릭 기록이 없습니다. **Clear learned weights on save**를 선택하거나 자동 학습을 끄고 저장하면 가중치가 삭제됩니다.
 
 ## HTTP API
 
