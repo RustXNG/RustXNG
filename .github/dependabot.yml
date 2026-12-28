@@ -29,9 +29,9 @@ updates:
         patterns: ["*"]
         update-types: ["minor", "patch"]
     ignore:
-      # Playwright 1.66.0 crashes Firefox in test.cjs worker fetch test.
+      # Playwright 1.66.0 and 1.66.1 crash Firefox in test.cjs worker fetch test.
       - dependency-name: "playwright"
-        versions: ["1.66.0"]
+        versions: ["1.66.0", "1.66.1"]
     schedule:
       interval: weekly
     open-pull-requests-limit: 2
