@@ -164,9 +164,15 @@ static CURLcode curl_init_result;
 
 static void ensure_curl_loaded(void)
 {
+#ifdef __APPLE__
+    curl_lib = dlopen("libcurl.4.dylib", RTLD_LAZY);
+    if (!curl_lib)
+        curl_lib = dlopen("libcurl.dylib", RTLD_LAZY);
+#else
     curl_lib = dlopen("libcurl.so.4", RTLD_LAZY);
     if (!curl_lib)
         curl_lib = dlopen("libcurl.so", RTLD_LAZY);
+#endif
     if (!curl_lib)
         return;
 #define LOAD_CURL_SYM(name) do { \
@@ -760,6 +766,24 @@ static void free_easy_options(transfer_t *transfer)
     transfer->connect_to = NULL;
 }
 
+#ifdef CURL_HTTP_VERSION_3
+static bool host_prefers_http3(CURLU *url)
+{
+    char *host = NULL;
+    if (curl_api.curl_url_get(url, CURLUPART_HOST, &host, 0) != CURLUE_OK || !host)
+        return false;
+    bool h3 = strcasecmp(host, "search.brave.com") == 0 ||
+              strcasecmp(host, "www.bing.com") == 0 ||
+              strcasecmp(host, "www.google.com") == 0 ||
+              strcasecmp(host, "news.google.com") == 0 ||
+              strcasecmp(host, "crates.io") == 0 ||
+              strcasecmp(host, "docs.rs") == 0 ||
+              strcasecmp(host, "api.stackexchange.com") == 0;
+    curl_api.curl_free(host);
+    return h3;
+}
+#endif
+
 static rxng_http_err_t prepare_hop(transfer_t *transfer, CURLSH *share,
                                   uint64_t start, const char **detail)
 {
@@ -823,8 +847,18 @@ static rxng_http_err_t prepare_hop(transfer_t *transfer, CURLSH *share,
     code = make_headers(transfer, profile);
     if (code != CURLE_OK)
         goto failed;
-    SETOPT(CURLOPT_HTTP_VERSION, req->use_http2 == 1 ? (long)CURL_HTTP_VERSION_2TLS
-                                                   : (long)CURL_HTTP_VERSION_1_1);
+    if (req->use_http2 == 1) {
+#ifdef CURL_HTTP_VERSION_3
+        /* Use HTTP/3 on known QUIC hosts to avoid Happy Eyeballs fallback stalls elsewhere. */
+        if (!host_prefers_http3(transfer->url) ||
+            curl_api.curl_easy_setopt(easy, CURLOPT_HTTP_VERSION,
+                                      (long)CURL_HTTP_VERSION_3) != CURLE_OK)
+#endif
+            SETOPT(CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_2TLS);
+    } else {
+        /* Startpage Anubis PoW difficulty 4 requires a plain HTTP/1.1 exchange. */
+        SETOPT(CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_1_1);
+    }
     SETOPT(CURLOPT_ACCEPT_ENCODING, "");
     SETOPT(CURLOPT_USERAGENT, profile->user_agent);
     SETOPT(CURLOPT_HTTPHEADER, transfer->headers);

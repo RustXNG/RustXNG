@@ -1847,6 +1847,19 @@ impl Searcher {
         response
             .answers
             .extend(answers_before(deadline, answers).await);
+        // Fill in only when no engine, plugin or answerer replied.
+        if response.answers.is_empty() && request.pageno == 1 {
+            let calculator = self.plugins.is_enabled(
+                "calculator",
+                &request.enabled_plugins,
+                &request.disabled_plugins,
+            );
+            response.answers.extend(instant_answer(
+                &response.search_query,
+                &response.results,
+                calculator,
+            ));
+        }
         Metrics::incr(&self.metrics.results, response.results.len() as u64);
         response
     }
@@ -2995,6 +3008,76 @@ fn check_quality(
     Ok(items)
 }
 
+/// Longest snippet quoted in a synthesized answer, in characters.
+const MAX_ANSWER_CHARS: usize = 300;
+
+/// Builds an answer from arithmetic or from a dictionary or map top hit.
+fn instant_answer(query: &str, results: &[SearchResult], calculator: bool) -> Option<String> {
+    if calculator && let Some(answer) = arithmetic_answer(query) {
+        return Some(answer);
+    }
+    let top = results.first()?;
+    let from = |name: &str| top.engine == name || top.engines.iter().any(|engine| engine == name);
+    let geocoder = from("openstreetmap") || from("photon");
+    if !geocoder && !from("wiktionary") {
+        return None;
+    }
+    let content = top.content.split_whitespace().collect::<Vec<_>>().join(" ");
+    if content.is_empty() {
+        return None;
+    }
+    // The data licence credit must survive truncation.
+    let (body, credit) = match content.find(" · © ") {
+        Some(at) => content.split_at(at),
+        None => (content.as_str(), ""),
+    };
+    let body = match body.char_indices().nth(MAX_ANSWER_CHARS) {
+        Some((end, _)) => format!("{}…", body[..end].trim_end()),
+        None => body.to_owned(),
+    };
+    let title = top.title.trim();
+    if title.is_empty() || body.starts_with(title) {
+        Some(format!("{body}{credit}"))
+    } else {
+        Some(format!("{title}: {body}{credit}"))
+    }
+}
+
+/// Solves a bare expression, also accepting `×`, `÷` and full-width input.
+fn arithmetic_answer(query: &str) -> Option<String> {
+    let shown = query.trim().trim_end_matches(['=', '＝', '?', '？']).trim();
+    let expression = crate::localindex::tokenizer::fold_width(shown)
+        .replace('×', "*")
+        .replace('÷', "/")
+        .replace('−', "-");
+    let expression = expression.trim();
+    if !expression
+        .chars()
+        .all(|c| c.is_ascii_digit() || " +-*/^%().".contains(c))
+    {
+        return None;
+    }
+    let mut operand_before = false;
+    let mut binary = false;
+    for c in expression.chars().filter(|c| *c != ' ') {
+        binary |= operand_before && "+-*/^%".contains(c);
+        operand_before = c.is_ascii_digit() || c == '.' || c == ')';
+    }
+    // Unspaced chains such as 2026-12-28 or 03-1234-5678 are not sums.
+    let identifier = !expression.contains([' ', '+', '*', '^', '%', '('])
+        && expression.matches(['-', '/']).count() > 1;
+    if !binary || identifier {
+        return None;
+    }
+    let value = crate::plugins::builtin::evaluate(expression)?;
+    let value = if value.fract() == 0.0 && value.abs() < 1e15 {
+        format!("{}", value as i64)
+    } else {
+        format!("{value}")
+    };
+    Some(format!("{shown} = {value}"))
+}
+
 /// `[{"answer": "..."}]`, the shape upstream uses for answers.
 pub(crate) fn serialize_answers<S>(answers: &[String], serializer: S) -> Result<S::Ok, S::Error>
 where
@@ -4017,6 +4100,88 @@ mod orchestration_tests {
 
     fn query(text: &str, registry: &EngineRegistry) -> Query {
         Query::parse(text, registry, &[])
+    }
+
+    #[test]
+    fn instant_answers_solve_bare_arithmetic() {
+        let solve = |query: &str| instant_answer(query, &[], true);
+        for (query, answer) in [
+            ("2 + 3 * 4", "2 + 3 * 4 = 14"),
+            ("(100 - 20) / 4 =", "(100 - 20) / 4 = 20"),
+            ("12 × 3", "12 × 3 = 36"),
+            ("１０÷４＝？", "１０÷４ = 2.5"),
+        ] {
+            assert_eq!(solve(query).as_deref(), Some(answer), "{query}");
+        }
+        for query in [
+            "42",
+            "-5",
+            "(7)",
+            "2026-12-28",
+            "03-1234-5678",
+            "1/0",
+            "2 +",
+            "rust 1 + 1",
+            "sqrt(4)",
+            "",
+        ] {
+            assert_eq!(solve(query), None, "{query}");
+        }
+        assert_eq!(instant_answer("1 + 1", &[], false), None);
+    }
+
+    #[test]
+    fn instant_answers_quote_dictionary_and_map_top_hits() {
+        let hit = |engine: &str, title: &str, content: &str| {
+            let mut result = SearchResult::new("https://example.org/", title);
+            result.engine = engine.into();
+            result.content = content.into();
+            result
+        };
+        let word = hit("wiktionary", "serendipity", "An unsought,\n  lucky find.");
+        assert_eq!(
+            instant_answer("serendipity meaning", std::slice::from_ref(&word), true).as_deref(),
+            Some("serendipity: An unsought, lucky find.")
+        );
+        let place = hit(
+            "openstreetmap",
+            "Kyoto",
+            "Kyoto, Japan · © OpenStreetMap contributors",
+        );
+        assert_eq!(
+            instant_answer("kyoto map", std::slice::from_ref(&place), true).as_deref(),
+            Some("Kyoto, Japan · © OpenStreetMap contributors")
+        );
+        let long = hit(
+            "photon",
+            "Paris",
+            &format!("{} · © OpenStreetMap contributors", "é".repeat(400)),
+        );
+        let answer = instant_answer("paris", std::slice::from_ref(&long), true).unwrap();
+        assert!(answer.ends_with("é… · © OpenStreetMap contributors"));
+        assert_eq!(answer.matches('é').count(), MAX_ANSWER_CHARS);
+        // Only rank #1 is quoted, and only from a dictionary or geocoder.
+        let web = hit("mwmbl", "Serendipity", "A film.");
+        assert_eq!(instant_answer("serendipity", &[web, word], true), None);
+        let empty = hit("photon", "Paris", " ");
+        assert_eq!(instant_answer("paris", &[empty], true), None);
+    }
+
+    #[tokio::test]
+    async fn search_synthesizes_one_answer_and_honours_the_calculator_switch() {
+        let searcher = searcher(vec![FakeEngine::build("mwmbl", &["general"], 1, false)]);
+        let search = |text: &str| SearchRequest::new(query(text, &searcher.registry));
+        let response = searcher.search(search("12 × 3")).await;
+        assert_eq!(response.answers, ["12 × 3 = 36"]);
+        let response = searcher.search(search("2 + 2")).await;
+        assert_eq!(
+            response.answers,
+            ["2 + 2 = 4"],
+            "no duplicate of the plugin"
+        );
+        let mut request = search("6 × 7");
+        request.disabled_plugins = vec!["calculator".to_string()];
+        assert!(searcher.search(request).await.answers.is_empty());
     }
 
     #[test]

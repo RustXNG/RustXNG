@@ -281,6 +281,115 @@ fn path_alignment_multiplier(words: &Words, url: &str, category: QueryCategory) 
     }
 }
 
+const NOISY_PATH_SEGMENTS: &[&str] = &[
+    "/events/",
+    "/message-id/",
+    "/mailing-list/",
+    "/lists/",
+    "/archive/",
+    "/forum/",
+    "/thread/",
+];
+
+const NOISY_PATH_QUERY_CUES: &[&str] = &[
+    "event",
+    "events",
+    "mailing list",
+    "mailing-list",
+    "forum",
+    "forums",
+    "thread",
+    "threads",
+    "archive",
+    "archives",
+    "message-id",
+    "listserv",
+    "イベント",
+    "メーリングリスト",
+    "フォーラム",
+    "スレッド",
+    "アーカイブ",
+];
+
+fn noisy_path_multiplier(query: &str, url: &str) -> f64 {
+    let path = url
+        .find("://")
+        .and_then(|s| url[s + 3..].find('/').map(|p| &url[s + 3 + p..]))
+        .unwrap_or("");
+    if path.is_empty() {
+        return 1.0;
+    }
+    let has_noisy_path = NOISY_PATH_SEGMENTS
+        .iter()
+        .any(|seg| ffi::memmem_ci(path.as_bytes(), seg.as_bytes()).is_some());
+    if !has_noisy_path {
+        return 1.0;
+    }
+    let asks_for_discussion = NOISY_PATH_QUERY_CUES
+        .iter()
+        .any(|cue| ffi::memmem_ci(query.as_bytes(), cue.as_bytes()).is_some());
+    if asks_for_discussion {
+        1.0
+    } else {
+        0.78
+    }
+}
+
+fn prepare_query_terms(words: &Words) -> (Vec<String>, Vec<String>) {
+    let terms: Vec<String> = words
+        .slice()
+        .iter()
+        .take(16)
+        .map(|w| ffi::ascii_lower_str(w))
+        .collect();
+    let base = words.base_terms();
+    let mut bigrams = Vec::new();
+    for pair in base.windows(2) {
+        if pair[0].is_ascii() && pair[1].is_ascii() {
+            bigrams.push(format!("{} {}", pair[0], pair[1]));
+        } else {
+            bigrams.push(format!("{}{}", pair[0], pair[1]));
+            bigrams.push(format!("{} {}", pair[0], pair[1]));
+        }
+    }
+    if base.len() == 1 && base[0].chars().count() >= 6 {
+        bigrams.push(base[0].clone());
+    }
+    (terms, bigrams)
+}
+
+fn text_relevance_multiplier(
+    title: &str,
+    url: &str,
+    content: &str,
+    terms: &[&[u8]],
+    bigrams: &[&[u8]],
+) -> f64 {
+    let n_terms = terms.len().min(16);
+    if n_terms == 0 {
+        return 1.0;
+    }
+    let title_mask = ffi::term_hits_mask(title.as_bytes(), &terms[..n_terms]);
+    if title_mask == 0 {
+        return 0.88;
+    }
+    let url_mask = ffi::term_hits_mask(url.as_bytes(), &terms[..n_terms]);
+    let body_mask = ffi::term_hits_mask(content.as_bytes(), &terms[..n_terms]);
+
+    let title_cov = title_mask.count_ones() as f64 / n_terms as f64;
+    let combined_cov = (title_mask | url_mask | body_mask).count_ones() as f64 / n_terms as f64;
+
+    let mut mult = 1.0 + 0.14 * title_cov + 0.06 * combined_cov;
+    if !bigrams.is_empty()
+        && bigrams
+            .iter()
+            .any(|bg| ffi::memmem_ci(title.as_bytes(), bg).is_some())
+    {
+        mult += 0.12;
+    }
+    mult.clamp(0.88, 1.35)
+}
+
 fn is_noise(words: &Words, page: &MergedPage) -> bool {
     if page.engines.iter().any(|e| e.weight() >= 1.0) {
         return false;
@@ -406,41 +515,246 @@ fn diversity_host(domain: &str) -> &str {
     domain
 }
 
-fn merge_snippets(existing: &mut String, incoming: &str) {
+const SNIPPET_TARGET_BYTES: usize = 320;
+const SIMHASH_DUP_HAMMING: u32 = 28;
+
+fn splitmix64(mut x: u64) -> u64 {
+    x = x.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^ (x >> 31)
+}
+
+fn push_simhash_token(acc: &mut [i32; 256], bytes: &[u8]) {
+    let h0 = ffi::hash64_fast(bytes);
+    let h1 = splitmix64(h0);
+    let h2 = splitmix64(h1);
+    let h3 = splitmix64(h2);
+    for (word_idx, mut bits) in [h0, h1, h2, h3].into_iter().enumerate() {
+        let base = word_idx * 64;
+        for bit in 0..64 {
+            acc[base + bit] += if (bits & 1) != 0 { 1 } else { -1 };
+            bits >>= 1;
+        }
+    }
+}
+
+/// Builds a 256-bit SimHash signature over normalized word and CJK shingle tokens.
+fn simhash_256(text: &str) -> [u64; 4] {
+    let lower = ffi::ascii_lower_str(text.trim());
+    if lower.is_empty() {
+        return [0; 4];
+    }
+    let mut acc = [0i32; 256];
+    let mut tok_count = 0usize;
+    let mut tok_start: Option<usize> = None;
+
+    let mut add_run = |slice: &str| {
+        if slice.is_ascii() {
+            if slice.len() >= 2 {
+                push_simhash_token(&mut acc, slice.as_bytes());
+                tok_count += 1;
+            }
+            return;
+        }
+        let mut chars: Vec<usize> = slice.char_indices().map(|(i, _)| i).collect();
+        if chars.is_empty() {
+            return;
+        }
+        chars.push(slice.len());
+        let n = chars.len() - 1;
+        if n == 1 {
+            push_simhash_token(&mut acc, slice.as_bytes());
+            tok_count += 1;
+            return;
+        }
+        for w in 0..=(n - 2) {
+            push_simhash_token(&mut acc, slice[chars[w]..chars[w + 2]].as_bytes());
+            tok_count += 1;
+        }
+        if n >= 3 {
+            for w in 0..=(n - 3) {
+                push_simhash_token(&mut acc, slice[chars[w]..chars[w + 3]].as_bytes());
+                tok_count += 1;
+            }
+        }
+    };
+
+    for (idx, ch) in lower.char_indices() {
+        let keep = ch.is_alphanumeric() || (ch == '-' && tok_start.is_some());
+        if keep {
+            if tok_start.is_none() {
+                tok_start = Some(idx);
+            }
+        } else if let Some(s) = tok_start.take() {
+            add_run(lower[s..idx].trim_end_matches('-'));
+        }
+    }
+    if let Some(s) = tok_start {
+        add_run(lower[s..].trim_end_matches('-'));
+    }
+
+    if tok_count == 0 {
+        return [0; 4];
+    }
+    let mut sig = [0u64; 4];
+    for (word_idx, word) in sig.iter_mut().enumerate() {
+        let base = word_idx * 64;
+        let mut v = 0u64;
+        for bit in 0..64 {
+            if acc[base + bit] > 0 {
+                v |= 1u64 << bit;
+            }
+        }
+        *word = v;
+    }
+    sig
+}
+
+fn split_sentences(text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut start = 0usize;
+    let mut i = 0usize;
+    while i < text.len() {
+        let rest = &text[i..];
+        if rest.starts_with(" ... ") {
+            let sent = text[start..i].trim();
+            if !sent.is_empty() {
+                out.push(sent);
+            }
+            i += 5;
+            start = i;
+            continue;
+        }
+        if rest.starts_with(". ") || rest.starts_with("! ") || rest.starts_with("? ") {
+            let sent = text[start..=i].trim();
+            if !sent.is_empty() {
+                out.push(sent);
+            }
+            i += 2;
+            start = i;
+            continue;
+        }
+        if rest.starts_with('。') {
+            let end = i + '。'.len_utf8();
+            let sent = text[start..end].trim();
+            if !sent.is_empty() {
+                out.push(sent);
+            }
+            i = end;
+            start = i;
+            continue;
+        }
+        let ch = rest.chars().next().unwrap();
+        i += ch.len_utf8();
+    }
+    let tail = text[start..].trim();
+    if !tail.is_empty() {
+        out.push(tail);
+    }
+    out
+}
+
+fn truncate_utf8_clean(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut cut = max_bytes;
+    while cut > 0 && !s.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    let slice = &s[..cut];
+    if let Some(space) = slice.rfind(' ')
+        && space >= max_bytes / 2
+    {
+        return slice[..space].trim_end();
+    }
+    slice.trim_end()
+}
+
+fn merge_snippets(existing: &mut String, incoming: &str, terms_lower: &[&[u8]]) {
     let inc = incoming.trim();
     if inc.is_empty() {
         return;
     }
-    if existing.is_empty() {
-        existing.push_str(inc);
-        return;
+
+    struct Sent<'a> {
+        text: &'a str,
+        sim: [u64; 4],
+        hits: u32,
+        orig_idx: usize,
     }
-    // Keep richer snippet up to ~420 bytes without duplicating identical prefixes.
-    let probe_len = inc.len().min(32);
-    let mut boundary = probe_len;
-    while boundary > 0 && !inc.is_char_boundary(boundary) {
-        boundary -= 1;
-    }
-    let mut prefix = [0u8; 32];
-    prefix[..boundary].copy_from_slice(&inc.as_bytes()[..boundary]);
-    prefix[..boundary].make_ascii_lowercase();
-    if boundary > 0 && ffi::memmem_ci(existing.as_bytes(), &prefix[..boundary]).is_some() {
-        if inc.len() > existing.len() {
-            *existing = inc.to_owned();
+
+    let prev = existing.clone();
+    let mut unique: Vec<Sent<'_>> = Vec::new();
+    for raw_sent in split_sentences(prev.trim())
+        .into_iter()
+        .chain(split_sentences(inc))
+    {
+        let s = raw_sent.trim();
+        if s.is_empty() {
+            continue;
         }
-        return;
-    }
-    if existing.len() < 280 {
-        existing.push_str(" ... ");
-        existing.push_str(inc);
-        if existing.len() > 460 {
-            let mut cut = 460;
-            while cut > 0 && !existing.is_char_boundary(cut) {
-                cut -= 1;
+        let sim = simhash_256(s);
+        let is_dup = unique.iter().any(|u| {
+            if sim == [0; 4] || u.sim == [0; 4] {
+                u.text.eq_ignore_ascii_case(s)
+            } else {
+                ffi::simhash_hamming_256(&sim, &u.sim) <= SIMHASH_DUP_HAMMING
             }
-            existing.truncate(cut);
+        });
+        if is_dup {
+            continue;
+        }
+        let hits = if terms_lower.is_empty() {
+            0
+        } else {
+            ffi::term_hits_mask(s.as_bytes(), terms_lower).count_ones()
+        };
+        unique.push(Sent {
+            text: s,
+            sim,
+            hits,
+            orig_idx: unique.len(),
+        });
+    }
+
+    if unique.is_empty() {
+        return;
+    }
+    unique.sort_by(|a, b| {
+        b.hits
+            .cmp(&a.hits)
+            .then_with(|| a.orig_idx.cmp(&b.orig_idx))
+    });
+
+    let mut out = String::with_capacity(SNIPPET_TARGET_BYTES);
+    let mut prev_ended_punct = true;
+    for s in unique {
+        if out.is_empty() {
+            let piece = truncate_utf8_clean(s.text, SNIPPET_TARGET_BYTES);
+            out.push_str(piece);
+            prev_ended_punct = piece.ends_with(['.', '!', '?', '。', '！', '？']);
+            continue;
+        }
+        let sep = if prev_ended_punct { " " } else { " ... " };
+        let needed = sep.len() + s.text.len();
+        if out.len() + needed <= SNIPPET_TARGET_BYTES {
+            out.push_str(sep);
+            out.push_str(s.text);
+            prev_ended_punct = s.text.ends_with(['.', '!', '?', '。', '！', '？']);
+        } else if out.len() < SNIPPET_TARGET_BYTES / 2 {
+            let rem = SNIPPET_TARGET_BYTES.saturating_sub(out.len() + sep.len());
+            let piece = truncate_utf8_clean(s.text, rem);
+            if !piece.is_empty() {
+                out.push_str(sep);
+                out.push_str(piece);
+            }
+            break;
         }
     }
+
+    *existing = out;
 }
 
 pub fn hint_domain(hint: &str) -> String {
@@ -463,6 +777,9 @@ pub fn rank_results(
     }
 
     let words = Words::of(&req.query);
+    let (query_terms, query_bigrams) = prepare_query_terms(&words);
+    let term_slices: Vec<&[u8]> = query_terms.iter().map(String::as_bytes).collect();
+    let bigram_slices: Vec<&[u8]> = query_bigrams.iter().map(String::as_bytes).collect();
     let query_has_ja = router::contains_japanese(&req.query);
     let query_adult = query_has_adult_intent(&req.query);
 
@@ -598,7 +915,7 @@ pub fn rank_results(
             if page.published_date.is_none() && pub_date.is_some() {
                 page.published_date = pub_date;
             }
-            merge_snippets(&mut page.content, &snippet);
+            merge_snippets(&mut page.content, &snippet, &term_slices);
             if item.title.len() > page.title.len() && page.title.len() < 20 {
                 page.title = item.title.clone();
             }
@@ -608,12 +925,14 @@ pub fn rank_results(
             if let Some(title_key) = title_key {
                 by_host_title.entry(title_key).or_insert(pi);
             }
+            let mut synthesized = String::new();
+            merge_snippets(&mut synthesized, &snippet, &term_slices);
             pages.push(MergedPage {
                 url: clean_url,
                 relayed,
                 domain,
                 title: item.title.clone(),
-                content: snippet,
+                content: synthesized,
                 published_date: pub_date,
                 engines: vec![item.engine],
                 best_hits: vec![idx],
@@ -626,7 +945,7 @@ pub fn rank_results(
         }
     }
 
-    // Apply site authority, language match, path alignment, and cross-engine consensus.
+    // Apply site authority, language match, path alignment, text relevance, and consensus.
     let mut scored_pages: Vec<MergedPage> = pages
         .into_iter()
         .filter(|p| !is_unsolicited_adult(query_adult, &p.domain, &p.title, &p.url))
@@ -641,6 +960,14 @@ pub fn rank_results(
             }
             let mut auth = site_multiplier(&req.query, &words, &p.domain, category);
             auth *= path_alignment_multiplier(&words, &p.url, category);
+            auth *= text_relevance_multiplier(
+                &p.title,
+                &p.url,
+                &p.content,
+                &term_slices,
+                &bigram_slices,
+            );
+            auth *= noisy_path_multiplier(&req.query, &p.url);
             if cross_script {
                 auth *= 0.5;
             }
@@ -694,7 +1021,7 @@ pub fn rank_results(
                 dropped[j] = true;
                 let dup_content = scored_pages[j].content.clone();
                 let dup_date = scored_pages[j].published_date.clone();
-                merge_snippets(&mut scored_pages[i].content, &dup_content);
+                merge_snippets(&mut scored_pages[i].content, &dup_content, &term_slices);
                 if scored_pages[i].published_date.is_none() && dup_date.is_some() {
                     scored_pages[i].published_date = dup_date;
                 }
@@ -1105,5 +1432,91 @@ mod tests {
         let out = rank_results(&req, QueryCategory::Tech, &items, 1_798_329_600);
         assert_eq!(out[0].domain, "docs.rs");
         assert!(out.iter().filter(|r| r.domain == "github.com").count() <= 2);
+    }
+
+    #[test]
+    fn simhash_deduplicates_sentences_and_prioritizes_query_density() {
+        let a = simhash_256("Tokio is an asynchronous runtime for the Rust programming language.");
+        let b = simhash_256("Tokio is an asynchronous runtime for the Rust programming language!");
+        let c = simhash_256("PostgreSQL MVCC vacuum internals and transaction ID wraparound.");
+        assert_eq!(ffi::simhash_hamming_256(&a, &a), 0);
+        assert!(ffi::simhash_hamming_256(&a, &b) <= 28);
+        assert!(ffi::simhash_hamming_256(&a, &c) > 28);
+
+        let terms: [&[u8]; 3] = [b"tokio", b"async", b"runtime"];
+        let mut snippet = String::from(
+            "Cookie notice for all visitors. Tokio is an async runtime in Rust. Cookie notice for all visitors.",
+        );
+        merge_snippets(
+            &mut snippet,
+            "Tokio is an async runtime in Rust. Task scheduling uses work-stealing.",
+            &terms,
+        );
+        assert!(snippet.starts_with("Tokio is an async runtime in Rust."));
+        assert_eq!(snippet.matches("Cookie notice").count(), 1);
+        assert!(snippet.contains("Task scheduling"));
+        assert!(snippet.len() <= SNIPPET_TARGET_BYTES);
+    }
+
+    #[test]
+    fn avx2_title_relevance_and_noisy_path_demotion_work() {
+        let items = vec![
+            RawResult {
+                url: "https://lists.example.org/events/2026/tokio-meetup".to_owned(),
+                title: "Tokio Async Runtime Meetup".to_owned(),
+                content: "Community meetup schedule".to_owned(),
+                engine: EngineId::Brave,
+                position: 1,
+                published_date: None,
+                host_hint: String::new(),
+                is_second_query: false,
+            },
+            RawResult {
+                url: "https://guide.example.org/tokio-async-runtime".to_owned(),
+                title: "Tokio Async Runtime Internals".to_owned(),
+                content: "Scheduler and I/O driver overview".to_owned(),
+                engine: EngineId::Brave,
+                position: 2,
+                published_date: None,
+                host_hint: String::new(),
+                is_second_query: false,
+            },
+            RawResult {
+                url: "https://offtopic.example.org/misc".to_owned(),
+                title: "General Programming Notes".to_owned(),
+                content: "Mentions tokio briefly in passing".to_owned(),
+                engine: EngineId::Brave,
+                position: 1,
+                published_date: None,
+                host_hint: String::new(),
+                is_second_query: false,
+            },
+        ];
+        let req = SearchRequest {
+            query: "tokio async runtime".to_owned(),
+            max_results: 10,
+            ..Default::default()
+        };
+        let out = rank_results(&req, QueryCategory::Tech, &items, 1_798_329_600);
+        assert_eq!(out[0].url, "https://guide.example.org/tokio-async-runtime");
+        assert!(out[0].score > out[1].score);
+        assert_eq!(out[1].url, "https://lists.example.org/events/2026/tokio-meetup");
+        assert_eq!(out[2].url, "https://offtopic.example.org/misc");
+        assert!(out[1].score > out[2].score);
+
+        // When the query explicitly asks for events, /events/ is not demoted.
+        let req_events = SearchRequest {
+            query: "tokio async runtime events".to_owned(),
+            max_results: 10,
+            ..Default::default()
+        };
+        assert_eq!(
+            noisy_path_multiplier(&req_events.query, "https://lists.example.org/events/2026/tokio"),
+            1.0
+        );
+        assert!(
+            noisy_path_multiplier("tokio async runtime", "https://lists.example.org/events/2026/tokio")
+                < 1.0
+        );
     }
 }

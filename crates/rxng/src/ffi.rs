@@ -132,6 +132,7 @@ unsafe extern "C" {
     ) -> isize;
     fn rxng_url_hash64(data: *const u8, len: usize) -> u64;
     fn rxng_hash64_fast(data: *const u8, len: usize) -> u64;
+    fn rxng_simhash_hamming_256(a: *const u64, b: *const u64) -> u32;
     fn rxng_jaccard_u64(a: *const u64, a_len: usize, b: *const u64, b_len: usize) -> f64;
     fn rxng_term_hits_mask(
         hay: *const u8,
@@ -356,6 +357,11 @@ pub fn url_hash64(data: &[u8]) -> u64 {
 
 pub fn hash64_fast(data: &[u8]) -> u64 {
     unsafe { rxng_hash64_fast(data.as_ptr(), data.len()) }
+}
+
+/// Returns the Hamming distance between two 256-bit SimHash signatures.
+pub fn simhash_hamming_256(a: &[u64; 4], b: &[u64; 4]) -> u32 {
+    unsafe { rxng_simhash_hamming_256(a.as_ptr(), b.as_ptr()) }
 }
 
 pub fn jaccard_u64(a: &[u64], b: &[u64]) -> f64 {

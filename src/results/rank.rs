@@ -2631,17 +2631,131 @@ pub fn diversify_by_host(
     kept
 }
 
-/// Applies [`diversify_by_host`] unless the query asks for one specific site.
+/// Engines that add a genre, official or reference view beside broad sources.
+const SPECIALIST_ENGINES: &[&str] = &[
+    "arxiv",
+    "crates.io",
+    "crossref",
+    "doc catalog",
+    "europepmc",
+    "github",
+    "npm",
+    "official site",
+    "openstreetmap",
+    "packagist",
+    "photon",
+    "rubygems",
+    "stack overflow",
+    "wikisource",
+    "wikispecies",
+    "wikivoyage",
+    "wiktionary",
+];
+
+/// Ranks #1 to this one form the head that source interleaving inspects.
+const HEAD_LEN: usize = 5;
+
+/// Most results one broad source may keep in ranks #2 to #5.
+const HEAD_SOURCE_LIMIT: usize = 2;
+
+/// Share of the displaced score a promoted result must reach.
+const PROMOTION_SCORE_SHARE: f64 = 0.75;
+
+fn source_names(result: &SearchResult) -> impl Iterator<Item = &str> {
+    let own = result.engines.is_empty().then_some(result.engine.as_str());
+    result.engines.iter().map(String::as_str).chain(own)
+}
+
+/// Folds every encyclopedia edition and index into one source.
+fn source_family(engine: &str) -> &str {
+    if engine.starts_with("wikipedia") || engine == "wikidata" {
+        "wikipedia"
+    } else {
+        engine
+    }
+}
+
+/// The lone broad source of a result; specialist or corroborated hits have none.
+fn broad_source(result: &SearchResult) -> Option<&str> {
+    let mut lone = None;
+    for name in source_names(result) {
+        let family = source_family(name);
+        if SPECIALIST_ENGINES.contains(&name) || lone.is_some_and(|other| other != family) {
+            return None;
+        }
+        lone = Some(family);
+    }
+    lone
+}
+
+/// Lets specialist sources into ranks #2 to #5 when one broad source fills them.
+///
+/// Rank #1 and all scores are untouched, and no result is dropped. A promoted
+/// result takes rank #5 and respects the score share and host allowance.
+fn interleave_sources(results: &mut [SearchResult], max_per_host: usize, exempt: Option<&str>) {
+    if results.len() <= HEAD_LEN {
+        return;
+    }
+    let exempted = |host: &str| exempt.is_some_and(|site| domain_matches(host, site));
+    loop {
+        // The lowest-ranked result of an over-represented source gives way.
+        let Some(crowded) = (1..HEAD_LEN).rev().find(|&index| {
+            broad_source(&results[index]).is_some_and(|source| {
+                results[1..HEAD_LEN]
+                    .iter()
+                    .filter(|other| broad_source(other) == Some(source))
+                    .count()
+                    > HEAD_SOURCE_LIMIT
+            }) && !exempted(&content_host(&results[index].url))
+        }) else {
+            return;
+        };
+        let floor = results[crowded].score * PROMOTION_SCORE_SHARE;
+        let Some(promoted) = (HEAD_LEN..results.len()).find(|&index| {
+            let candidate = &results[index];
+            if !(candidate.score > 0.0 && candidate.score >= floor) {
+                return false;
+            }
+            let adds_source = source_names(candidate).any(|name| {
+                SPECIALIST_ENGINES.contains(&name)
+                    && !results[..HEAD_LEN]
+                        .iter()
+                        .any(|head| source_names(head).any(|seen| seen == name))
+            });
+            let host = content_host(&candidate.url);
+            let host_fits = host.is_empty()
+                || exempted(&host)
+                || results[..HEAD_LEN]
+                    .iter()
+                    .enumerate()
+                    .filter(|(index, head)| *index != crowded && content_host(&head.url) == host)
+                    .count()
+                    < max_per_host;
+            adds_source && host_fits
+        }) else {
+            return;
+        };
+        results[HEAD_LEN..=promoted].rotate_right(1);
+        results[crowded..=HEAD_LEN].rotate_left(1);
+    }
+}
+
+/// Spreads hosts and sources unless the query asks for one specific site.
+///
+/// A zero `max_per_host` disables both passes.
 pub(crate) fn diversify_for_query(
     results: Vec<SearchResult>,
     max_per_host: usize,
     query: &str,
     understanding: &QueryUnderstanding,
 ) -> Vec<SearchResult> {
-    if understanding.intent == SearchIntent::Navigational {
+    if max_per_host == 0 || understanding.intent == SearchIntent::Navigational {
         return results;
     }
-    diversify_by_host(results, max_per_host, canonical_host_for_query(query))
+    let exempt = canonical_host_for_query(query);
+    let mut results = diversify_by_host(results, max_per_host, exempt);
+    interleave_sources(&mut results, max_per_host, exempt);
+    results
 }
 
 /// Sorts by descending score; equal scores keep their collection order.
@@ -3228,6 +3342,77 @@ mod tests {
             urls(&diversify_by_host(pages(&wiki), 1, Some("wikipedia.org"))),
             wiki
         );
+    }
+
+    fn sourced(rows: &[(&str, &str, f64)]) -> Vec<SearchResult> {
+        rows.iter()
+            .map(|(url, engine, score)| {
+                let mut result = SearchResult::new(*url, "page");
+                result.engine = (*engine).into();
+                result.engines = vec![(*engine).into()];
+                result.score = *score;
+                result
+            })
+            .collect()
+    }
+
+    #[test]
+    fn specialist_sources_join_the_top_five_without_moving_the_winner() {
+        let rows = [
+            ("https://ja.wikipedia.org/1", "wikipedia", 9.0),
+            ("https://en.wikipedia.org/2", "wikipedia", 8.0),
+            ("https://de.wikipedia.org/3", "wikipedia", 7.0),
+            ("https://fr.wikipedia.org/4", "wikipedia", 6.0),
+            ("https://es.wikipedia.org/5", "wikipedia", 5.0),
+            ("https://blog.test/6", "mwmbl", 4.9),
+            ("https://official.test/7", "official site", 4.8),
+            ("https://dictionary.test/8", "wiktionary", 4.5),
+            ("https://weak.test/9", "arxiv", 0.5),
+        ];
+        let order = |query: &str, max_per_host: usize| {
+            diversify_for_query(
+                sourced(&rows),
+                max_per_host,
+                query,
+                &QueryUnderstanding::analyze(query),
+            )
+            .into_iter()
+            .map(|result| result.url.rsplit('/').next().unwrap().to_owned())
+            .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            order("ocean tides", 3),
+            ["1", "2", "3", "7", "8", "4", "5", "6", "9"]
+        );
+        assert_eq!(
+            order("ocean tides", 0),
+            ["1", "2", "3", "4", "5", "6", "7", "8", "9"]
+        );
+    }
+
+    #[test]
+    fn interleaving_keeps_corroborated_and_clearly_stronger_results() {
+        let mut rows = vec![
+            ("https://a.test/1", "mwmbl", 9.0),
+            ("https://b.test/2", "mwmbl", 8.0),
+            ("https://c.test/3", "mwmbl", 7.0),
+            ("https://d.test/4", "mwmbl", 6.0),
+            ("https://e.test/5", "mwmbl", 5.0),
+            ("https://f.test/6", "github", 1.0),
+        ];
+        let mut results = sourced(&rows);
+        let before = results.clone();
+        interleave_sources(&mut results, 3, None);
+        assert_eq!(urls(&results), urls(&before), "outside the score share");
+
+        rows[5].2 = 5.0;
+        let mut results = sourced(&rows);
+        for result in &mut results[1..5] {
+            result.engines.push("wiby".into());
+        }
+        let before = results.clone();
+        interleave_sources(&mut results, 3, None);
+        assert_eq!(urls(&results), urls(&before), "two sources agree");
     }
 
     #[test]

@@ -1,4 +1,8 @@
-//! Zero-latency (< 0.05 ms) official documentation & Japanese public portal catalog.
+//! Zero-latency (< 0.05 ms) official documentation, Japanese public portal catalog,
+//! and optional portable `doc-catalog.rxng` binary catalog loader.
+
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use crate::ffi;
 use crate::types::{EngineId, RawResult};
@@ -275,16 +279,446 @@ const CATALOG: &[Entry] = &[
         anchors: &["ふるさと納税", "ワンストップ特例", "総務省"],
         keywords: &["控除", "上限", "確定申告", "住民税", "自治体"],
     },
+    Entry {
+        url: "https://laws.e-gov.go.jp/",
+        title: "e-Gov法令検索｜デジタル庁",
+        content: "デジタル庁運営の公式法令データベース。憲法・法律・政令・省令・告示の条文検索と法令沿革。",
+        anchors: &["e-gov", "法令検索", "e-gov法令"],
+        keywords: &["法律", "政令", "省令", "条文", "法令", "デジタル庁"],
+    },
+    Entry {
+        url: "https://www.digital.go.jp/",
+        title: "デジタル庁（公式）",
+        content: "デジタル庁の公式サイト。行政のデジタル化、マイナンバー、オープンデータ、ガバメントクラウド、政策と統計。",
+        anchors: &["デジタル庁", "digital agency"],
+        keywords: &["行政", "デジタル化", "政策", "オープンデータ", "統計"],
+    },
+    Entry {
+        url: "https://travel.state.gov/content/travel/en.html",
+        title: "U.S. Department of State — Travel Information",
+        content: "Official U.S. State Department travel portal covering passports, visas, ESTA, country advisories, and consular services.",
+        anchors: &["travel.state.gov", "us visa", "esta", "travel advisory"],
+        keywords: &["state department", "passport", "visa", "advisory", "consular", "abroad"],
+    },
+    Entry {
+        url: "https://www.openssh.com/manual.html",
+        title: "OpenSSH Manual Pages — Official Documentation",
+        content: "Official OpenSSH manual pages for ssh, sshd, ssh_config, sshd_config, ssh-keygen, authorized_keys, and known_hosts.",
+        anchors: &["openssh", "ssh_config", "sshd_config", "ssh-keygen"],
+        keywords: &["ssh", "sshd", "authorized_keys", "known_hosts", "scp", "sftp", "tunnel"],
+    },
+    Entry {
+        url: "https://www.freedesktop.org/software/systemd/man/latest/systemd.timer.html",
+        title: "systemd.timer — Timer unit configuration",
+        content: "Official systemd timer unit manual covering OnCalendar, OnBootSec, Persistent, Unit, and systemctl timers.",
+        anchors: &["systemd.timer", "systemd timer", "timer unit", "oncalendar"],
+        keywords: &["systemd", "timer", "schedule", "cron", "persistent", "unit"],
+    },
+    Entry {
+        url: "https://kubernetes.io/docs/tasks/debug/",
+        title: "Troubleshooting & Debugging — Kubernetes Documentation",
+        content: "Official Kubernetes troubleshooting guide for pods, CrashLoopBackOff, Pending pods, nodes, kubectl debug, logs, and events.",
+        anchors: &["kubernetes troubleshooting", "kubectl debug", "crashloopbackoff", "debugging"],
+        keywords: &["kubernetes", "k8s", "pod", "logs", "events", "node", "pending"],
+    },
+    Entry {
+        url: "https://doc.rust-lang.org/std/pin/",
+        title: "std::pin — Rust Standard Library Documentation",
+        content: "Official Rust std::pin module reference covering Pin, Unpin, pinning, self-referential structs, and async futures.",
+        anchors: &["std::pin", "rust pin", "unpin"],
+        keywords: &["rust", "pin", "pinning", "self-referential", "future", "projection"],
+    },
+    Entry {
+        url: "https://docs.flutter.dev/data-and-backend/state-mgmt/intro",
+        title: "State management — Flutter Documentation",
+        content: "Official Flutter state management guide covering setState, InheritedWidget, Provider, Riverpod, Bloc, and Redux patterns.",
+        anchors: &["flutter state", "state management", "flutter"],
+        keywords: &["flutter", "provider", "riverpod", "bloc", "setstate", "inheritedwidget", "redux"],
+    },
 ];
 
+const CATALOG_MAGIC: &[u8; 8] = b"RXNGCAT1";
+const CATALOG_HEADER_LEN: usize = 24;
+const CATALOG_RECORD_LEN: usize = 32;
+const CATALOG_TOKEN_LEN: usize = 20;
+
+#[derive(Clone, Copy)]
+struct CatalogToken {
+    tok_off: usize,
+    tok_len: usize,
+    post_off: usize,
+    post_len: usize,
+    df: usize,
+}
+
+enum CatalogBacking {
+    Owned(Vec<u8>),
+    #[cfg(unix)]
+    Mapped { ptr: *const u8, len: usize },
+}
+
+// SAFETY: `Mapped` points to an immutable private file mapping valid until `Drop`.
+unsafe impl Send for CatalogBacking {}
+unsafe impl Sync for CatalogBacking {}
+
+impl CatalogBacking {
+    fn as_slice(&self) -> &[u8] {
+        match self {
+            Self::Owned(v) => v.as_slice(),
+            #[cfg(unix)]
+            Self::Mapped { ptr, len } => {
+                // SAFETY: `ptr` is non-null and mapped for `len` readable bytes.
+                unsafe { std::slice::from_raw_parts(*ptr, *len) }
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    fn map_file(path: &Path) -> Option<Self> {
+        use std::os::unix::io::AsRawFd;
+        unsafe extern "C" {
+            fn mmap(
+                addr: *mut std::ffi::c_void,
+                length: usize,
+                prot: std::ffi::c_int,
+                flags: std::ffi::c_int,
+                fd: std::ffi::c_int,
+                offset: i64,
+            ) -> *mut std::ffi::c_void;
+        }
+        const PROT_READ: std::ffi::c_int = 1;
+        const MAP_PRIVATE: std::ffi::c_int = 2;
+        const MAP_FAILED: *mut std::ffi::c_void = !0usize as *mut std::ffi::c_void;
+
+        let file = std::fs::File::open(path).ok()?;
+        let len = usize::try_from(file.metadata().ok()?.len()).ok()?;
+        if len < CATALOG_HEADER_LEN {
+            return None;
+        }
+        // SAFETY: read-only private mapping of an open file descriptor; unmapped on Drop.
+        let ptr = unsafe { mmap(std::ptr::null_mut(), len, PROT_READ, MAP_PRIVATE, file.as_raw_fd(), 0) };
+        if ptr.is_null() || ptr == MAP_FAILED {
+            return None;
+        }
+        Some(Self::Mapped {
+            ptr: ptr as *const u8,
+            len,
+        })
+    }
+}
+
+impl Drop for CatalogBacking {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        if let Self::Mapped { ptr, len } = *self {
+            unsafe extern "C" {
+                fn munmap(addr: *mut std::ffi::c_void, length: usize) -> std::ffi::c_int;
+            }
+            // SAFETY: `ptr` and `len` came from a successful `mmap` call in `map_file`.
+            unsafe {
+                munmap(ptr as *mut std::ffi::c_void, len);
+            }
+        }
+    }
+}
+
+struct ExternalCatalog {
+    backing: CatalogBacking,
+    str_start: usize,
+    rec_start: usize,
+    record_count: usize,
+    tok_start: usize,
+    token_count: usize,
+    post_start: usize,
+}
+
+fn read_u32_le(data: &[u8], off: usize) -> Option<u32> {
+    let b = data.get(off..off + 4)?;
+    Some(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+}
+
+impl ExternalCatalog {
+    fn from_backing(backing: CatalogBacking) -> Option<Self> {
+        let data = backing.as_slice();
+        if data.len() < CATALOG_HEADER_LEN || &data[..8] != CATALOG_MAGIC {
+            return None;
+        }
+        let record_count = read_u32_le(data, 8)? as usize;
+        let str_len = read_u32_le(data, 12)? as usize;
+        let token_count = read_u32_le(data, 16)? as usize;
+        let post_len = read_u32_le(data, 20)? as usize;
+        let str_start = CATALOG_HEADER_LEN;
+        let rec_start = str_start.checked_add(str_len)?;
+        let tok_start = rec_start.checked_add(record_count.checked_mul(CATALOG_RECORD_LEN)?)?;
+        let post_start = tok_start.checked_add(token_count.checked_mul(CATALOG_TOKEN_LEN)?)?;
+        if post_start.checked_add(post_len)? != data.len() {
+            return None;
+        }
+        Some(Self {
+            backing,
+            str_start,
+            rec_start,
+            record_count,
+            tok_start,
+            token_count,
+            post_start,
+        })
+    }
+
+    #[cfg(test)]
+    fn from_bytes(data: Vec<u8>) -> Option<Self> {
+        Self::from_backing(CatalogBacking::Owned(data))
+    }
+
+    fn load_path(path: &Path) -> Option<Self> {
+        #[cfg(unix)]
+        if let Some(mapped) = CatalogBacking::map_file(path) {
+            return Self::from_backing(mapped);
+        }
+        Self::from_backing(CatalogBacking::Owned(std::fs::read(path).ok()?))
+    }
+
+    fn data(&self) -> &[u8] {
+        self.backing.as_slice()
+    }
+
+    fn raw_str(&self, off: usize, len: usize) -> &[u8] {
+        let start = self.str_start + off;
+        let end = start.saturating_add(len);
+        self.data().get(start..end).unwrap_or(b"")
+    }
+
+    fn token_at(&self, idx: usize) -> Option<CatalogToken> {
+        let data = self.data();
+        let base = self.tok_start + idx.checked_mul(CATALOG_TOKEN_LEN)?;
+        Some(CatalogToken {
+            tok_off: read_u32_le(data, base)? as usize,
+            tok_len: read_u32_le(data, base + 4)? as usize,
+            post_off: read_u32_le(data, base + 8)? as usize,
+            post_len: read_u32_le(data, base + 12)? as usize,
+            df: read_u32_le(data, base + 16)? as usize,
+        })
+    }
+
+    fn find_token(&self, needle: &str) -> Option<CatalogToken> {
+        let needle = needle.as_bytes();
+        let mut lo = 0usize;
+        let mut hi = self.token_count;
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let token = self.token_at(mid)?;
+            let candidate = self.raw_str(token.tok_off, token.tok_len);
+            match candidate.cmp(needle) {
+                std::cmp::Ordering::Less => lo = mid + 1,
+                std::cmp::Ordering::Greater => hi = mid,
+                std::cmp::Ordering::Equal => return Some(token),
+            }
+        }
+        None
+    }
+
+    fn record_field(&self, rec_id: usize, field: usize) -> &[u8] {
+        let data = self.data();
+        let base = self.rec_start + rec_id * CATALOG_RECORD_LEN + field * 8;
+        let Some(off) = read_u32_le(data, base) else {
+            return b"";
+        };
+        let Some(len) = read_u32_le(data, base + 4) else {
+            return b"";
+        };
+        self.raw_str(off as usize, len as usize)
+    }
+
+    fn search_scored(&self, query: &str, max_results: usize) -> Vec<(f64, RawResult)> {
+        if self.record_count == 0 || max_results == 0 {
+            return Vec::new();
+        }
+        let mut tokens = catalog_tokens(query);
+        tokens.retain(|t| !is_query_stop(t));
+        tokens.sort();
+        tokens.dedup();
+        if tokens.is_empty() {
+            return Vec::new();
+        }
+        tokens.truncate(16);
+
+        let data = self.data();
+        let n = self.record_count;
+        let mut scores = vec![0.0f32; n];
+        let mut hits = vec![0u8; n];
+        let mut touched: Vec<usize> = Vec::new();
+        for tok in &tokens {
+            let Some(view) = self.find_token(tok) else {
+                continue;
+            };
+            if view.post_len == 0 {
+                continue;
+            }
+            let df = view.df.max(1) as f32;
+            let weight = (1.0 + n as f32 / (df + 1.0)).ln();
+            let end = self
+                .post_start
+                .saturating_add(view.post_off)
+                .saturating_add(view.post_len);
+            let mut pos = self.post_start.saturating_add(view.post_off);
+            let mut prev = 0u32;
+            let mut first = true;
+            while pos < end {
+                let mut v = 0u32;
+                let mut shift = 0u32;
+                loop {
+                    if pos >= end {
+                        break;
+                    }
+                    let b = data[pos];
+                    pos += 1;
+                    v |= ((b & 0x7f) as u32) << shift;
+                    if b & 0x80 == 0 {
+                        break;
+                    }
+                    shift += 7;
+                    if shift >= 35 {
+                        break;
+                    }
+                }
+                let id = if first {
+                    first = false;
+                    v
+                } else {
+                    match prev.checked_add(v) {
+                        Some(id) => id,
+                        None => break,
+                    }
+                };
+                prev = id;
+                let idx = id as usize;
+                if idx < n {
+                    if hits[idx] == 0 {
+                        touched.push(idx);
+                    }
+                    hits[idx] = hits[idx].saturating_add(1);
+                    scores[idx] += weight;
+                }
+            }
+        }
+        if tokens.len() >= 2 {
+            touched.retain(|&idx| hits[idx] >= 2);
+        }
+        if touched.is_empty() {
+            return Vec::new();
+        }
+        touched.sort_unstable_by(|&a, &b| {
+            hits[b]
+                .cmp(&hits[a])
+                .then_with(|| scores[b].total_cmp(&scores[a]))
+                .then_with(|| a.cmp(&b))
+        });
+        touched.truncate(max_results.clamp(1, 5));
+        touched
+            .into_iter()
+            .enumerate()
+            .map(|(rank_idx, rec_id)| {
+                let url = std::str::from_utf8(self.record_field(rec_id, 0))
+                    .unwrap_or("")
+                    .to_owned();
+                let title = std::str::from_utf8(self.record_field(rec_id, 1))
+                    .unwrap_or("")
+                    .to_owned();
+                let aliases = std::str::from_utf8(self.record_field(rec_id, 2))
+                    .unwrap_or("")
+                    .to_owned();
+                let content = if aliases.is_empty() {
+                    title.clone()
+                } else {
+                    format!("{title} — {aliases}")
+                };
+                (
+                    scores[rec_id] as f64,
+                    RawResult {
+                        url,
+                        title,
+                        content,
+                        engine: EngineId::DocCatalog,
+                        position: rank_idx + 1,
+                        published_date: None,
+                        host_hint: String::new(),
+                        is_second_query: false,
+                    },
+                )
+            })
+            .collect()
+    }
+}
+
+fn catalog_tokens(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut current = String::new();
+    for ch in text.chars().flat_map(char::to_lowercase) {
+        if ch.is_alphanumeric() || ch == '_' {
+            current.push(ch);
+        } else {
+            if current.chars().count() >= 2 && current.chars().count() <= 64 {
+                out.push(std::mem::take(&mut current));
+            } else {
+                current.clear();
+            }
+        }
+    }
+    if current.chars().count() >= 2 && current.chars().count() <= 64 {
+        out.push(current);
+    }
+    out
+}
+
+fn is_query_stop(tok: &str) -> bool {
+    matches!(
+        tok,
+        "a" | "an" | "and" | "are" | "as" | "at" | "be" | "by" | "for" | "from" | "how" | "in"
+            | "is" | "it" | "of" | "on" | "or" | "that" | "the" | "this" | "to" | "what" | "when"
+            | "where" | "which" | "who" | "why" | "with"
+    )
+}
+
+fn external_catalog_path() -> Option<PathBuf> {
+    if let Ok(path) = std::env::var("RXNG_CATALOG_PATH") {
+        if !path.is_empty() {
+            let p = PathBuf::from(path);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    let local = PathBuf::from("./data/doc-catalog.rxng");
+    if local.is_file() {
+        return Some(local);
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        if !home.is_empty() {
+            let p = PathBuf::from(home).join(".cache/rxng/doc-catalog.rxng");
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+static EXTERNAL_CATALOG: OnceLock<Option<ExternalCatalog>> = OnceLock::new();
+
+fn external_catalog() -> Option<&'static ExternalCatalog> {
+    EXTERNAL_CATALOG
+        .get_or_init(|| external_catalog_path().and_then(|p| ExternalCatalog::load_path(&p)))
+        .as_ref()
+}
+
 pub fn search(query: &str, max_results: usize) -> Vec<RawResult> {
-    if query.trim().is_empty() {
+    if query.trim().is_empty() || max_results == 0 {
         return Vec::new();
     }
     let q_lower = ffi::ascii_lower_str(query);
     let q_bytes = q_lower.as_bytes();
 
-    let mut scored: Vec<(f64, &Entry)> = Vec::new();
+    let mut scored: Vec<(f64, RawResult)> = Vec::new();
     for entry in CATALOG {
         let anchor_hits = entry
             .anchors
@@ -299,25 +733,138 @@ pub fn search(query: &str, max_results: usize) -> Vec<RawResult> {
         if anchor_hits == 0 && kw_hits < 2 {
             continue;
         }
-        let score = anchor_hits as f64 * 3.0 + kw_hits as f64 * 1.2;
-        scored.push((score, entry));
+        let score = 40.0 + anchor_hits as f64 * 3.0 + kw_hits as f64 * 1.2;
+        scored.push((
+            score,
+            RawResult {
+                url: entry.url.to_owned(),
+                title: entry.title.to_owned(),
+                content: entry.content.to_owned(),
+                engine: EngineId::DocCatalog,
+                position: 0,
+                published_date: None,
+                host_hint: String::new(),
+                is_second_query: false,
+            },
+        ));
+    }
+
+    if let Some(ext) = external_catalog() {
+        scored.extend(ext.search_scored(query, max_results));
+    }
+    if scored.is_empty() {
+        return Vec::new();
     }
 
     scored.sort_by(|a, b| b.0.total_cmp(&a.0));
     let limit = max_results.min(4);
-    scored
-        .into_iter()
-        .take(limit)
-        .enumerate()
-        .map(|(idx, (_, e))| RawResult {
-            url: e.url.to_owned(),
-            title: e.title.to_owned(),
-            content: e.content.to_owned(),
-            engine: EngineId::DocCatalog,
-            position: idx + 1,
-            published_date: None,
-            host_hint: String::new(),
-            is_second_query: false,
-        })
-        .collect()
+    let mut out: Vec<RawResult> = Vec::with_capacity(limit);
+    for (_, mut item) in scored {
+        if out.iter().any(|existing| existing.url == item.url) {
+            continue;
+        }
+        item.position = out.len() + 1;
+        out.push(item);
+        if out.len() >= limit {
+            break;
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn put_u32(out: &mut Vec<u8>, value: u32) {
+        out.extend_from_slice(&value.to_le_bytes());
+    }
+
+    fn fixture_catalog() -> Vec<u8> {
+        let mut blob = Vec::new();
+        let mut intern = |text: &str| -> (u32, u32) {
+            let off = blob.len() as u32;
+            blob.extend_from_slice(text.as_bytes());
+            (off, text.len() as u32)
+        };
+        let (url_off, url_len) = intern("https://docs.example.org/tokio-select");
+        let (title_off, title_len) = intern("Tokio select tutorial");
+        let (alias_off, alias_len) = intern("tokio");
+        let (lang_off, lang_len) = intern("en");
+        let mut tokens = vec!["select", "tokio", "tutorial"];
+        tokens.sort_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
+        let mut token_table = Vec::new();
+        let mut postings = Vec::new();
+        for token in tokens {
+            let (tok_off, tok_len) = intern(token);
+            let post_off = postings.len() as u32;
+            postings.push(0u8);
+            put_u32(&mut token_table, tok_off);
+            put_u32(&mut token_table, tok_len);
+            put_u32(&mut token_table, post_off);
+            put_u32(&mut token_table, 1);
+            put_u32(&mut token_table, 1);
+        }
+        let mut out = Vec::new();
+        out.extend_from_slice(CATALOG_MAGIC);
+        put_u32(&mut out, 1);
+        put_u32(&mut out, blob.len() as u32);
+        put_u32(&mut out, 3);
+        put_u32(&mut out, postings.len() as u32);
+        out.extend_from_slice(&blob);
+        for (off, len) in [
+            (url_off, url_len),
+            (title_off, title_len),
+            (alias_off, alias_len),
+            (lang_off, lang_len),
+        ] {
+            put_u32(&mut out, off);
+            put_u32(&mut out, len);
+        }
+        out.extend_from_slice(&token_table);
+        out.extend_from_slice(&postings);
+        out
+    }
+
+    #[test]
+    fn binary_catalog_roundtrip_search() {
+        let bytes = fixture_catalog();
+        let catalog = ExternalCatalog::from_bytes(bytes).expect("valid fixture");
+        let hits = catalog.search_scored("tokio select", 4);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].1.url, "https://docs.example.org/tokio-select");
+        assert_eq!(hits[0].1.title, "Tokio select tutorial");
+        assert_eq!(hits[0].1.engine, EngineId::DocCatalog);
+        assert!(catalog.search_scored("nonexistentterm", 4).is_empty());
+        assert!(ExternalCatalog::from_bytes(b"not-a-catalog".to_vec()).is_none());
+    }
+
+    #[test]
+    fn curated_catalog_matches_enriched_hubs() {
+        let hits = search("systemd timer oncalendar", 4);
+        assert!(hits.iter().any(|r| r.url.contains("systemd.timer.html")));
+        let hits = search("rust std::pin unpin", 4);
+        assert!(hits.iter().any(|r| r.url.contains("doc.rust-lang.org/std/pin")));
+    }
+
+    #[test]
+    fn external_env_catalog_smoke() {
+        let Ok(path) = std::env::var("RXNG_CATALOG_PATH") else {
+            return;
+        };
+        if path.is_empty() {
+            return;
+        }
+        let catalog = ExternalCatalog::load_path(Path::new(&path)).expect("load env catalog");
+        assert!(catalog.record_count >= 100_000);
+        let started = std::time::Instant::now();
+        let hits = catalog.search_scored("nginx try_files", 8);
+        let elapsed_us = started.elapsed().as_micros();
+        assert!(!hits.is_empty());
+        eprintln!(
+            "catalog records={} search_us={} first={}",
+            catalog.record_count, elapsed_us, hits[0].1.url
+        );
+        assert!(elapsed_us < 2_000, "search took {elapsed_us} us");
+    }
 }

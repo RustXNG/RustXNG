@@ -45,6 +45,8 @@ pub mod localindex;
 pub mod mcp;
 pub mod metrics;
 #[cfg(feature = "native-kernels")]
+pub mod native_http;
+#[cfg(feature = "native-kernels")]
 pub mod native_kernels;
 pub mod network;
 pub mod official;

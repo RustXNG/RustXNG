@@ -46,6 +46,22 @@ uint32_t asm_simhash_hamming_256(const uint64_t a[4], const uint64_t b[4]);
 
 /* x86_64 SHA-NI hardware SHA-256 block compression and PoW inner loop. */
 void asm_sha256_block_shani(uint32_t state[8], const uint8_t block[64]);
+#elif defined(__aarch64__) && defined(__linux__)
+/* aarch64 NEON (ASIMD) vector, RRF, and rank-fuse ASM kernels. */
+float asm_dot_f32(const float *a, const float *b, size_t n);
+float asm_norm2_f32(const float *a, size_t n);
+void asm_dot_batch_f32(const float *store, const float *query, size_t dim,
+                       size_t count, float *out);
+void asm_rrf_score_batch_f64(const uint32_t *ranks, const double *weights,
+                             const double *mults, double k, size_t n, double *out);
+void asm_rank_fuse_batch_f64(const double *base, const double *authority,
+                             const double *bonus, const double *decay,
+                             size_t n, double *out);
+
+/* aarch64 NEON+CRC32+POPCNT text and hashing ASM kernels. */
+void asm_ascii_lower(const uint8_t *src, uint8_t *dst, size_t len);
+uint64_t asm_crc32c_hash64(const uint8_t *data, size_t len);
+uint32_t asm_simhash_hamming_256(const uint64_t a[4], const uint64_t b[4]);
 #endif
 
 /* Dispatched wrappers (auto-select AVX2/SHA-NI ASM or portable C11 fallback). */

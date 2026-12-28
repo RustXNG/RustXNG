@@ -23,6 +23,29 @@ fn run(command: &mut Command) {
     }
 }
 
+/// Per-architecture compiler flags and assembly sources.
+pub(crate) struct ArchKernels {
+    c_flags: &'static [&'static str],
+    asm: &'static str,
+    extra_asm: &'static [(&'static str, &'static str)],
+}
+
+const X86_64_KERNELS: ArchKernels = ArchKernels {
+    c_flags: &["-mavx2", "-mfma"],
+    asm: "native/asm/kernels_avx2_fma.S",
+    extra_asm: &[
+        ("asm_text_simd.o", "native/asm/text_simd.S"),
+        ("asm_sha256_pow.o", "native/asm/sha256_pow.S"),
+    ],
+};
+
+// NEON is baseline on aarch64, so no extra C flags are needed.
+const AARCH64_KERNELS: ArchKernels = ArchKernels {
+    c_flags: &[],
+    asm: "native/asm/kernels_aarch64_neon.S",
+    extra_asm: &[],
+};
+
 fn env_tool_vars(target: &str, prefix: &str) -> [String; 3] {
     [
         format!("{prefix}_{}", target.replace('-', "_")),
@@ -51,10 +74,29 @@ pub(crate) fn is_clang(compiler: &str) -> bool {
     stem == "clang" || stem.starts_with("clang-")
 }
 
+/// Plans the x86_64 Linux build; `main` selects aarch64 Linux itself.
 pub(crate) fn plan_native_kernels<F>(
     arch: &str,
     os: &str,
     ptr_width: &str,
+    host: &str,
+    target: &str,
+    out_dir: &Path,
+    get_env: F,
+) -> Result<NativeKernelsPlan, String>
+where
+    F: FnMut(&str) -> Option<String>,
+{
+    if arch != "x86_64" || os != "linux" || ptr_width != "64" {
+        return Err(format!(
+            "feature `native-kernels` requires a 64-bit x86_64 Linux target (or aarch64 Linux), not {arch}-{os} ({ptr_width}-bit)"
+        ));
+    }
+    plan_kernels(&X86_64_KERNELS, host, target, out_dir, get_env)
+}
+
+fn plan_kernels<F>(
+    kernels: &ArchKernels,
     host: &str,
     target: &str,
     out_dir: &Path,
@@ -63,12 +105,6 @@ pub(crate) fn plan_native_kernels<F>(
 where
     F: FnMut(&str) -> Option<String>,
 {
-    if arch != "x86_64" || os != "linux" || ptr_width != "64" {
-        return Err(format!(
-            "feature `native-kernels` requires a 64-bit x86_64 Linux target, not {arch}-{os} ({ptr_width}-bit)"
-        ));
-    }
-
     let cross = !host.is_empty() && host != target;
     let (cc_opt, cc_vars) = resolve_tool(target, "CC", &mut get_env);
     let (ar_opt, ar_vars) = resolve_tool(target, "AR", &mut get_env);
@@ -95,12 +131,12 @@ where
     if let Some(flag) = &clang_target {
         c_args.push(flag.clone());
     }
+    c_args.extend(["-O3", "-fPIC"].into_iter().map(str::to_owned));
+    c_args.extend(kernels.c_flags.iter().map(|flag| (*flag).to_owned()));
     c_args.extend(
-        [
-            "-O3", "-fPIC", "-mavx2", "-mfma", "-std=c11", "-Wall", "-Wextra", "-c",
-        ]
-        .into_iter()
-        .map(str::to_owned),
+        ["-std=c11", "-Wall", "-Wextra", "-c"]
+            .into_iter()
+            .map(str::to_owned),
     );
     c_args.push("native/c/kernels.c".to_owned());
     c_args.push("-o".to_owned());
@@ -111,7 +147,7 @@ where
         asm_args.push(flag.clone());
     }
     asm_args.extend(["-O3", "-fPIC", "-c"].into_iter().map(str::to_owned));
-    asm_args.push("native/asm/kernels_avx2_fma.S".to_owned());
+    asm_args.push(kernels.asm.to_owned());
     asm_args.push("-o".to_owned());
     asm_args.push(asm_object.to_string_lossy().into_owned());
 
@@ -137,7 +173,7 @@ fn main() {
     let host = env::var("HOST").unwrap_or_default();
     println!("cargo:rustc-env=RUSTXNG_BUILD_TARGET={target}");
 
-    // The optional linked kernels need C11 and 64-bit x86_64 AVX2+FMA assembly.
+    // The optional linked kernels need C11 plus x86_64 AVX2+FMA or aarch64 NEON assembly.
     if env::var_os("CARGO_FEATURE_NATIVE_KERNELS").is_none() {
         return;
     }
@@ -146,10 +182,24 @@ fn main() {
     let ptr_width = env::var("CARGO_CFG_TARGET_POINTER_WIDTH").unwrap_or_default();
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
 
-    let plan = plan_native_kernels(&arch, &os, &ptr_width, &host, &target, &out_dir, |var| {
-        env::var(var).ok()
-    })
+    let get_env = |var: &str| env::var(var).ok();
+    let aarch64 = arch == "aarch64" && os == "linux" && ptr_width == "64";
+    let kernels = if aarch64 {
+        &AARCH64_KERNELS
+    } else {
+        &X86_64_KERNELS
+    };
+    let plan = if aarch64 {
+        plan_kernels(kernels, &host, &target, &out_dir, get_env)
+    } else {
+        plan_native_kernels(&arch, &os, &ptr_width, &host, &target, &out_dir, get_env)
+    }
     .unwrap_or_else(|error| panic!("{error}"));
+    assert!(
+        Path::new(kernels.asm).is_file(),
+        "feature `native-kernels` is missing {}",
+        kernels.asm
+    );
 
     for var in &plan.rerun_env {
         println!("cargo:rerun-if-env-changed={var}");
@@ -158,13 +208,15 @@ fn main() {
     run(Command::new(&plan.cc).args(&plan.c_args));
     run(Command::new(&plan.cc).args(&plan.asm_args));
 
-    // Compile the extended C11 + AVX2/BMI2/SHA-NI ASM modules into the same static archive.
+    // The text, hashing and HTTP modules share the same static archive.
     let mut objects = vec![plan.c_object.clone(), plan.asm_object.clone()];
     let clang_target = (!host.is_empty() && host != target && is_clang(&plan.cc))
         .then(|| format!("--target={target}"));
     for (name, src) in [
         ("c_text_url.o", "native/c/text_url.c"),
         ("c_sha256_pow.o", "native/c/sha256_pow.c"),
+        // Loads libcurl with dlopen, so nothing extra is linked.
+        ("c_http_multi.o", "native/c/http_multi.c"),
     ] {
         let obj = out_dir.join(name);
         let mut cmd = Command::new(&plan.cc);
@@ -186,10 +238,7 @@ fn main() {
         run(&mut cmd);
         objects.push(obj);
     }
-    for (name, src) in [
-        ("asm_text_simd.o", "native/asm/text_simd.S"),
-        ("asm_sha256_pow.o", "native/asm/sha256_pow.S"),
-    ] {
+    for (name, src) in kernels.extra_asm {
         let obj = out_dir.join(name);
         let mut cmd = Command::new(&plan.cc);
         if let Some(flag) = &clang_target {
@@ -211,11 +260,18 @@ fn main() {
 
     println!("cargo:rustc-link-search=native={}", out_dir.display());
     println!("cargo:rustc-link-lib=static=native_kernels");
-    println!("cargo:rerun-if-changed=native/c/rxng_native.h");
-    println!("cargo:rerun-if-changed=native/c/kernels.c");
-    println!("cargo:rerun-if-changed=native/c/text_url.c");
-    println!("cargo:rerun-if-changed=native/c/sha256_pow.c");
-    println!("cargo:rerun-if-changed=native/asm/kernels_avx2_fma.S");
-    println!("cargo:rerun-if-changed=native/asm/text_simd.S");
-    println!("cargo:rerun-if-changed=native/asm/sha256_pow.S");
+    for source in [
+        "native/c/rxng_native.h",
+        "native/c/http_multi.h",
+        "native/c/kernels.c",
+        "native/c/text_url.c",
+        "native/c/sha256_pow.c",
+        "native/c/http_multi.c",
+        kernels.asm,
+    ]
+    .into_iter()
+    .chain(kernels.extra_asm.iter().map(|(_, src)| *src))
+    {
+        println!("cargo:rerun-if-changed={source}");
+    }
 }

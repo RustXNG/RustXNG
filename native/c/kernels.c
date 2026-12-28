@@ -1,4 +1,5 @@
-/* AVX2+FMA kernels for the optional `native-kernels` feature (x86_64 Linux).
+/* AVX2+FMA kernels for the optional `native-kernels` feature (x86_64 Linux),
+ * plus aarch64 AT_HWCAP runtime probes for the NEON/CRC32 ASM kernels.
  * Accumulation order matches the Rust and ASM kernels bit-for-bit; tail
  * products multiply and add in separate statements so the compiler cannot
  * contract them into a fused multiply-add. */
@@ -126,6 +127,53 @@ BASELINE int c_cpu_has_sse42_popcnt(void) {
     return supported;
 }
 
+#elif defined(__aarch64__) && defined(__linux__)
+#define BASELINE
+#include <stdatomic.h>
+#include <sys/auxv.h>
+
+/* Kernel uapi AT_HWCAP bits; libc headers usually define these. */
+#ifndef HWCAP_ASIMD
+#define HWCAP_ASIMD (1 << 1)
+#endif
+#ifndef HWCAP_SHA2
+#define HWCAP_SHA2 (1 << 6)
+#endif
+#ifndef HWCAP_CRC32
+#define HWCAP_CRC32 (1 << 7)
+#endif
+
+/* The x86-named probes gate their aarch64 equivalents: ASIMD fmla,
+ * the SHA2 crypto extension, and CRC32 (popcount is base armv8-a). */
+BASELINE int c_cpu_has_avx2_fma(void) {
+    static atomic_int cached = -1;
+    int supported = atomic_load_explicit(&cached, memory_order_relaxed);
+    if (supported < 0) {
+        supported = (getauxval(AT_HWCAP) & HWCAP_ASIMD) != 0;
+        atomic_store_explicit(&cached, supported, memory_order_relaxed);
+    }
+    return supported;
+}
+
+BASELINE int c_cpu_has_shani(void) {
+    static atomic_int cached = -1;
+    int supported = atomic_load_explicit(&cached, memory_order_relaxed);
+    if (supported < 0) {
+        supported = (getauxval(AT_HWCAP) & HWCAP_SHA2) != 0;
+        atomic_store_explicit(&cached, supported, memory_order_relaxed);
+    }
+    return supported;
+}
+
+BASELINE int c_cpu_has_sse42_popcnt(void) {
+    static atomic_int cached = -1;
+    int supported = atomic_load_explicit(&cached, memory_order_relaxed);
+    if (supported < 0) {
+        supported = (getauxval(AT_HWCAP) & HWCAP_CRC32) != 0;
+        atomic_store_explicit(&cached, supported, memory_order_relaxed);
+    }
+    return supported;
+}
 #else
 #define BASELINE
 int c_cpu_has_avx2_fma(void) { return 0; }
@@ -147,6 +195,11 @@ BASELINE void rxng_rrf_score_batch_f64(const uint32_t *ranks, const double *weig
         asm_rrf_score_batch_f64(ranks, weights, mults, k, n, out);
         return;
     }
+#elif defined(__aarch64__) && defined(__linux__)
+    if (c_cpu_has_avx2_fma()) {
+        asm_rrf_score_batch_f64(ranks, weights, mults, k, n, out);
+        return;
+    }
 #endif
     c_rrf_score_batch_f64(ranks, weights, mults, k, n, out);
 }
@@ -155,6 +208,11 @@ BASELINE void rxng_rank_fuse_batch_f64(const double *base, const double *authori
                                        const double *bonus, const double *decay,
                                        size_t n, double *out) {
 #if defined(__x86_64__) && defined(__linux__)
+    if (c_cpu_has_avx2_fma()) {
+        asm_rank_fuse_batch_f64(base, authority, bonus, decay, n, out);
+        return;
+    }
+#elif defined(__aarch64__) && defined(__linux__)
     if (c_cpu_has_avx2_fma()) {
         asm_rank_fuse_batch_f64(base, authority, bonus, decay, n, out);
         return;

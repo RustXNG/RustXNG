@@ -3,7 +3,10 @@
 use crate::doc_catalog;
 use crate::ffi::{self, HttpIdentity, HttpPool, HttpRequestSpec, HttpResponse};
 use crate::json::{self, Json};
-use crate::types::{EngineErrorKind, EngineFailure, EngineId, RawResult, SearchRequest, TimeRange};
+use crate::types::{
+    EngineErrorKind, EngineFailure, EngineId, InstantAnswer, RankedResult, RawResult,
+    SearchRequest, TimeRange,
+};
 use crate::words::Words;
 
 pub enum ParsedEngine {
@@ -1102,6 +1105,22 @@ fn parse_bing(query: &str, html: &str, resp: &HttpResponse) -> ParsedEngine {
         });
     }
     if out.is_empty() {
+        let lower = ffi::ascii_lower_str(html);
+        let challenge_cue = html.len() > 512
+            && (["turnstile", "challenge", "captcha", "please enable javascript", "checking your browser", "b_challenge"]
+                .iter()
+                .any(|cue| lower.contains(cue))
+                || (!html.contains("<ol id=\"b_results\"") && lower.contains("<script")));
+        if challenge_cue {
+            return ParsedEngine::Err(EngineFailure {
+                engine: EngineId::Bing,
+                kind: EngineErrorKind::Blocked,
+                detail: "Bing JS challenge/bot shell".to_owned(),
+                http_status: 200,
+                elapsed_ms: resp.elapsed_ms,
+                retry_after_secs: 0,
+            });
+        }
         return ParsedEngine::Err(EngineFailure {
             engine: EngineId::Bing,
             kind: EngineErrorKind::ParserBroken,
@@ -2997,6 +3016,540 @@ pub fn merge_cookies(existing: &str, set_cookies: &[String]) -> String {
         .join("; ")
 }
 
+struct ArithParser<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> ArithParser<'a> {
+    fn parse(mut self) -> Option<f64> {
+        let value = self.expr()?;
+        self.skip_ws();
+        (self.pos == self.bytes.len() && value.is_finite()).then_some(value)
+    }
+
+    fn skip_ws(&mut self) {
+        while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_whitespace() {
+            self.pos += 1;
+        }
+    }
+
+    fn peek(&mut self) -> Option<u8> {
+        self.skip_ws();
+        self.bytes.get(self.pos).copied()
+    }
+
+    fn expr(&mut self) -> Option<f64> {
+        let mut lhs = self.term()?;
+        loop {
+            match self.peek() {
+                Some(b'+') => {
+                    self.pos += 1;
+                    lhs += self.term()?;
+                }
+                Some(b'-') => {
+                    self.pos += 1;
+                    lhs -= self.term()?;
+                }
+                _ => return Some(lhs),
+            }
+            if !lhs.is_finite() {
+                return None;
+            }
+        }
+    }
+
+    fn term(&mut self) -> Option<f64> {
+        let mut lhs = self.unary()?;
+        loop {
+            match self.peek() {
+                Some(b'*') => {
+                    self.pos += 1;
+                    lhs *= self.unary()?;
+                }
+                Some(b'/') => {
+                    self.pos += 1;
+                    let rhs = self.unary()?;
+                    if rhs == 0.0 {
+                        return None;
+                    }
+                    lhs /= rhs;
+                }
+                Some(b'%') => {
+                    self.pos += 1;
+                    let rhs = self.unary()?;
+                    if rhs == 0.0 {
+                        return None;
+                    }
+                    lhs %= rhs;
+                }
+                _ => return Some(lhs),
+            }
+            if !lhs.is_finite() {
+                return None;
+            }
+        }
+    }
+
+    fn unary(&mut self) -> Option<f64> {
+        match self.peek() {
+            Some(b'+') => {
+                self.pos += 1;
+                self.unary()
+            }
+            Some(b'-') => {
+                self.pos += 1;
+                self.unary().map(|v| -v)
+            }
+            _ => self.power(),
+        }
+    }
+
+    fn power(&mut self) -> Option<f64> {
+        let base = self.atom()?;
+        if self.peek() == Some(b'^') {
+            self.pos += 1;
+            let exp = self.unary()?;
+            let value = base.powf(exp);
+            value.is_finite().then_some(value)
+        } else {
+            Some(base)
+        }
+    }
+
+    fn atom(&mut self) -> Option<f64> {
+        match self.peek()? {
+            b'(' => {
+                self.pos += 1;
+                let value = self.expr()?;
+                if self.peek() != Some(b')') {
+                    return None;
+                }
+                self.pos += 1;
+                Some(value)
+            }
+            b'0'..=b'9' | b'.' => {
+                let start = self.pos;
+                let mut dots = 0usize;
+                while let Some(c) = self.bytes.get(self.pos).copied() {
+                    if c.is_ascii_digit() {
+                        self.pos += 1;
+                    } else if c == b'.' && dots == 0 {
+                        dots += 1;
+                        self.pos += 1;
+                    } else {
+                        break;
+                    }
+                }
+                std::str::from_utf8(&self.bytes[start..self.pos])
+                    .ok()?
+                    .parse::<f64>()
+                    .ok()
+            }
+            _ => None,
+        }
+    }
+}
+
+fn format_decimal(value: f64, decimals: usize) -> String {
+    if !value.is_finite() {
+        return String::new();
+    }
+    if value == 0.0 {
+        return "0".to_owned();
+    }
+    if value.abs() < 1e15 && (value - value.round()).abs() < 1e-9 {
+        return format!("{}", value.round() as i64);
+    }
+    let raw = format!("{value:.decimals$}");
+    let trimmed = raw.trim_end_matches('0').trim_end_matches('.');
+    if trimmed == "-0" { "0".to_owned() } else { trimmed.to_owned() }
+}
+
+fn eval_math_query(query: &str) -> Option<InstantAnswer> {
+    let trimmed = query.trim().trim_end_matches('=').trim();
+    if trimmed.is_empty() || trimmed.len() > 128 {
+        return None;
+    }
+    let b = trimmed.as_bytes();
+    let looks_like_date = b.len() == 10
+        && b[4] == b'-'
+        && b[7] == b'-'
+        && b[..4].iter().all(u8::is_ascii_digit)
+        && b[5..7].iter().all(u8::is_ascii_digit)
+        && b[8..10].iter().all(u8::is_ascii_digit);
+    if looks_like_date {
+        return None;
+    }
+    let mut normalized = String::with_capacity(trimmed.len());
+    let mut has_digit = false;
+    let mut has_operator = false;
+    for ch in trimmed.chars() {
+        match ch {
+            '0'..='9' => {
+                has_digit = true;
+                normalized.push(ch);
+            }
+            '.' | ' ' | '\t' | '(' | ')' => normalized.push(ch),
+            '+' | '-' => {
+                has_operator = true;
+                normalized.push(ch);
+            }
+            '*' | '/' | '^' | '%' => {
+                has_operator = true;
+                normalized.push(ch);
+            }
+            '×' => {
+                has_operator = true;
+                normalized.push('*');
+            }
+            '÷' => {
+                has_operator = true;
+                normalized.push('/');
+            }
+            '−' => {
+                has_operator = true;
+                normalized.push('-');
+            }
+            _ => return None,
+        }
+    }
+    if !has_digit || !has_operator {
+        return None;
+    }
+    let parser = ArithParser {
+        bytes: normalized.as_bytes(),
+        pos: 0,
+    };
+    let value = parser.parse()?;
+    let formatted = format_decimal(value, 10);
+    Some(InstantAnswer {
+        kind: "math",
+        title: format!("{} = {}", trimmed, formatted),
+        value: formatted,
+        source: "rxng calculator".to_owned(),
+        url: None,
+    })
+}
+
+fn normalize_unit(raw: &str) -> Option<&'static str> {
+    match raw.trim() {
+        "mm" | "millimeter" | "millimeters" | "millimetre" | "millimetres" => Some("mm"),
+        "cm" | "centimeter" | "centimeters" | "centimetre" | "centimetres" => Some("cm"),
+        "m" | "meter" | "meters" | "metre" | "metres" => Some("m"),
+        "km" | "kilometer" | "kilometers" | "kilometre" | "kilometres" => Some("km"),
+        "in" | "inch" | "inches" => Some("in"),
+        "ft" | "foot" | "feet" => Some("ft"),
+        "yd" | "yard" | "yards" => Some("yd"),
+        "mi" | "mile" | "miles" => Some("mi"),
+        "nmi" | "nauticalmile" | "nauticalmiles" => Some("nmi"),
+        "mg" | "milligram" | "milligrams" => Some("mg"),
+        "g" | "gram" | "grams" => Some("g"),
+        "kg" | "kilogram" | "kilograms" => Some("kg"),
+        "t" | "ton" | "tons" | "tonne" | "tonnes" => Some("t"),
+        "oz" | "ounce" | "ounces" => Some("oz"),
+        "lb" | "lbs" | "pound" | "pounds" => Some("lb"),
+        "st" | "stone" | "stones" => Some("st"),
+        "bit" | "bits" => Some("bit"),
+        "byte" | "bytes" => Some("byte"),
+        "kb" | "kilobyte" | "kilobytes" => Some("kb"),
+        "mb" | "megabyte" | "megabytes" => Some("mb"),
+        "gb" | "gigabyte" | "gigabytes" => Some("gb"),
+        "tb" | "terabyte" | "terabytes" => Some("tb"),
+        "pb" | "petabyte" | "petabytes" => Some("pb"),
+        "kib" | "kibibyte" | "kibibytes" => Some("kib"),
+        "mib" | "mebibyte" | "mebibytes" => Some("mib"),
+        "gib" | "gibibyte" | "gibibytes" => Some("gib"),
+        "tib" | "tebibyte" | "tebibytes" => Some("tib"),
+        "pib" | "pebibyte" | "pebibytes" => Some("pib"),
+        "ms" | "millisecond" | "milliseconds" => Some("ms"),
+        "s" | "sec" | "secs" | "second" | "seconds" => Some("s"),
+        "min" | "mins" | "minute" | "minutes" => Some("min"),
+        "h" | "hr" | "hrs" | "hour" | "hours" => Some("h"),
+        "d" | "day" | "days" => Some("d"),
+        "km/h" | "kmh" | "kph" | "kmph" => Some("km/h"),
+        "mph" => Some("mph"),
+        "m/s" | "mps" => Some("m/s"),
+        "kn" | "knot" | "knots" => Some("kn"),
+        "ml" | "milliliter" | "milliliters" | "millilitre" | "millilitres" => Some("ml"),
+        "l" | "liter" | "liters" | "litre" | "litres" => Some("l"),
+        "gal" | "gallon" | "gallons" => Some("gal"),
+        "m2" | "sqm" => Some("m2"),
+        "km2" | "sqkm" => Some("km2"),
+        "ha" | "hectare" | "hectares" => Some("ha"),
+        "acre" | "acres" => Some("acre"),
+        "ft2" | "sqft" => Some("ft2"),
+        "mi2" | "sqmi" => Some("mi2"),
+        "c" | "celsius" | "°c" => Some("c"),
+        "f" | "fahrenheit" | "°f" => Some("f"),
+        "k" | "kelvin" => Some("k"),
+        _ => None,
+    }
+}
+
+fn unit_display(code: &str) -> &str {
+    match code {
+        "kb" => "kB",
+        "mb" => "MB",
+        "gb" => "GB",
+        "tb" => "TB",
+        "pb" => "PB",
+        "kib" => "KiB",
+        "mib" => "MiB",
+        "gib" => "GiB",
+        "tib" => "TiB",
+        "pib" => "PiB",
+        "c" => "°C",
+        "f" => "°F",
+        "m2" => "m²",
+        "km2" => "km²",
+        "ft2" => "ft²",
+        "mi2" => "mi²",
+        other => other,
+    }
+}
+
+fn unit_factor(code: &str) -> Option<(u8, f64)> {
+    // Categories: 1 length (m), 2 mass (kg), 3 data (bytes), 4 time (s), 5 speed (m/s), 6 volume (L), 7 area (m2).
+    let (cat, factor) = match code {
+        "mm" => (1, 0.001),
+        "cm" => (1, 0.01),
+        "m" => (1, 1.0),
+        "km" => (1, 1_000.0),
+        "in" => (1, 0.0254),
+        "ft" => (1, 0.3048),
+        "yd" => (1, 0.9144),
+        "mi" => (1, 1_609.344),
+        "nmi" => (1, 1_852.0),
+        "mg" => (2, 1e-6),
+        "g" => (2, 0.001),
+        "kg" => (2, 1.0),
+        "t" => (2, 1_000.0),
+        "oz" => (2, 0.028_349_523_125),
+        "lb" => (2, 0.453_592_37),
+        "st" => (2, 6.350_293_18),
+        "bit" => (3, 0.125),
+        "byte" => (3, 1.0),
+        "kb" => (3, 1_000.0),
+        "mb" => (3, 1e6),
+        "gb" => (3, 1e9),
+        "tb" => (3, 1e12),
+        "pb" => (3, 1e15),
+        "kib" => (3, 1_024.0),
+        "mib" => (3, 1_048_576.0),
+        "gib" => (3, 1_073_741_824.0),
+        "tib" => (3, 1_099_511_627_776.0),
+        "pib" => (3, 1_125_899_906_842_624.0),
+        "ms" => (4, 0.001),
+        "s" => (4, 1.0),
+        "min" => (4, 60.0),
+        "h" => (4, 3_600.0),
+        "d" => (4, 86_400.0),
+        "km/h" => (5, 1.0 / 3.6),
+        "mph" => (5, 0.447_04),
+        "m/s" => (5, 1.0),
+        "kn" => (5, 0.514_444_444),
+        "ml" => (6, 0.001),
+        "l" => (6, 1.0),
+        "gal" => (6, 3.785_411_784),
+        "m2" => (7, 1.0),
+        "km2" => (7, 1e6),
+        "ha" => (7, 1e4),
+        "acre" => (7, 4_046.856_422_4),
+        "ft2" => (7, 0.092_903_04),
+        "mi2" => (7, 2_589_988.110_336),
+        _ => return None,
+    };
+    Some((cat, factor))
+}
+
+fn eval_unit_query(query: &str) -> Option<InstantAnswer> {
+    let mut s = query.trim().to_lowercase();
+    if let Some(rest) = s.strip_prefix("convert ") {
+        s = rest.trim().to_owned();
+    }
+    let (left, right) = [" to ", " in ", "->", "=>"]
+        .iter()
+        .find_map(|sep| s.split_once(sep))?;
+    let target_raw = right.trim().trim_end_matches(['.', '?']);
+    if target_raw.is_empty() || target_raw.contains(char::is_whitespace) {
+        return None;
+    }
+    let parts: Vec<&str> = left.split_whitespace().collect();
+    if parts.len() != 2 {
+        return None;
+    }
+    let value: f64 = parts[0].replace(',', "").parse().ok()?;
+    if !value.is_finite() {
+        return None;
+    }
+    let from = normalize_unit(parts[1])?;
+    let to = normalize_unit(target_raw)?;
+    let result = if matches!(from, "c" | "f" | "k") && matches!(to, "c" | "f" | "k") {
+        let k = match from {
+            "c" => value + 273.15,
+            "f" => (value - 32.0) * 5.0 / 9.0 + 273.15,
+            _ => value,
+        };
+        match to {
+            "c" => k - 273.15,
+            "f" => (k - 273.15) * 9.0 / 5.0 + 32.0,
+            _ => k,
+        }
+    } else {
+        let (from_cat, from_factor) = unit_factor(from)?;
+        let (to_cat, to_factor) = unit_factor(to)?;
+        if from_cat != to_cat {
+            return None;
+        }
+        value * from_factor / to_factor
+    };
+    if !result.is_finite() {
+        return None;
+    }
+    let formatted = format!("{} {}", format_decimal(result, 6), unit_display(to));
+    Some(InstantAnswer {
+        kind: "unit",
+        title: format!("{} → {}", query.trim(), formatted),
+        value: formatted,
+        source: "rxng unit converter".to_owned(),
+        url: None,
+    })
+}
+
+fn authoritative_summary(query: &str, results: &[RankedResult]) -> Option<InstantAnswer> {
+    let top = results.first()?;
+    let authoritative = matches!(
+        top.engine,
+        EngineId::Wikipedia | EngineId::EgovLaws | EngineId::CratesIo | EngineId::DocCatalog
+    ) || top.domain == "wikipedia.org"
+        || top.domain.ends_with(".wikipedia.org")
+        || top.domain.ends_with("e-gov.go.jp")
+        || top.domain == "crates.io"
+        || top.domain == "docs.rs";
+    if !authoritative {
+        return None;
+    }
+    let title = top.title.trim();
+    let cleaned = ffi::collapse_ws(top.content.trim());
+    let snippet = cleaned.as_str();
+    if title.len() < 2 || snippet.len() < 30 || snippet.len() > 600 {
+        return None;
+    }
+    let q_low = ffi::ascii_lower_str(query.trim());
+    if q_low.is_empty() {
+        return None;
+    }
+    let title_low = ffi::ascii_lower_str(title);
+    let snip_low = ffi::ascii_lower_str(snippet);
+    let direct_match = title_low.contains(&q_low)
+        || snip_low.contains(&q_low)
+        || q_low
+            .split_whitespace()
+            .filter(|w| w.len() >= 2)
+            .any(|w| title_low.contains(w) || snip_low.contains(w));
+    if !direct_match {
+        return None;
+    }
+    let mut cut = snippet.len().min(400);
+    while cut > 0 && !snippet.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    Some(InstantAnswer {
+        kind: "summary",
+        title: title.to_owned(),
+        value: snippet[..cut].trim().to_owned(),
+        source: top.engine.as_str().to_owned(),
+        url: Some(top.url.clone()),
+    })
+}
+
+pub fn compute_instant_answers(query: &str, results: &[RankedResult]) -> Vec<InstantAnswer> {
+    if query.trim().is_empty() {
+        return Vec::new();
+    }
+    if let Some(answer) = eval_math_query(query) {
+        return vec![answer];
+    }
+    if let Some(answer) = eval_unit_query(query) {
+        return vec![answer];
+    }
+    if let Some(answer) = authoritative_summary(query, results) {
+        return vec![answer];
+    }
+    Vec::new()
+}
+
+/// Primes a session cookie/token for a multistep engine without running a search.
+pub fn prewarm_session(
+    pool: &HttpPool,
+    engine: EngineId,
+    proxy: Option<String>,
+) -> Option<(String, Option<String>)> {
+    match engine {
+        EngineId::Ddg => {
+            let mut req = HttpRequestSpec::get(0, "https://duckduckgo.com/".to_owned());
+            req.identity = HttpIdentity::Chrome;
+            req.accept_language = Some("en-US,en;q=0.9".to_owned());
+            req.timeout_ms = 3_500;
+            req.proxy_url = proxy;
+            let resp = pool.exec_one(&req);
+            if resp.err != ffi::HttpErr::Ok || resp.status_code >= 400 {
+                return None;
+            }
+            let cookie = merge_cookies("", &resp.set_cookies);
+            (!cookie.is_empty()).then_some((cookie, None))
+        }
+        EngineId::Startpage => {
+            let search_req = SearchRequest {
+                timeout_ms: 3_500,
+                proxy,
+                ..SearchRequest::default()
+            };
+            let identity = HttpIdentity::Chrome;
+            let lang_hdr = "en-US,en;q=0.5";
+            let mut home_req = HttpRequestSpec::get(0, "https://www.startpage.com/".to_owned());
+            home_req.identity = identity;
+            home_req.accept_language = Some(lang_hdr.to_owned());
+            home_req.use_http2 = false;
+            home_req.timeout_ms = 3_500;
+            home_req.proxy_url = search_req.proxy.clone();
+            let mut home = pool.exec_one(&home_req);
+            if home.err != ffi::HttpErr::Ok || home.status_code >= 400 {
+                return None;
+            }
+            let mut cookie_hdr = merge_cookies("", &home.set_cookies);
+            let mut body = String::from_utf8_lossy(&home.body).into_owned();
+            if body.contains("anubis_challenge") {
+                let passed = solve_anubis_shani(
+                    pool,
+                    &body,
+                    &cookie_hdr,
+                    &search_req,
+                    lang_hdr,
+                    identity,
+                )?;
+                cookie_hdr = merge_cookies(&cookie_hdr, &passed);
+                home_req.cookie = (!cookie_hdr.is_empty()).then(|| cookie_hdr.clone());
+                home_req.referer = Some("https://www.startpage.com/".to_owned());
+                home = pool.exec_one(&home_req);
+                if home.err != ffi::HttpErr::Ok {
+                    return None;
+                }
+                cookie_hdr = merge_cookies(&cookie_hdr, &home.set_cookies);
+                body = String::from_utf8_lossy(&home.body).into_owned();
+            }
+            let token = extract_startpage_sc(&body);
+            if cookie_hdr.is_empty() && token.is_none() {
+                None
+            } else {
+                Some((cookie_hdr, token))
+            }
+        }
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3133,5 +3686,70 @@ mod tests {
         assert_eq!(results.len(), 2);
         assert_eq!(results[0].published_date.as_deref(), Some("2025-04-01"));
         assert_eq!(results[1].published_date.as_deref(), Some("2025-03-05"));
+    }
+
+    #[test]
+    fn bing_js_challenge_is_classified_as_blocked() {
+        let mut html = String::from("<html><head><title>Just a moment...</title></head><body>");
+        html.push_str("<div id=\"challenge\">Checking your browser before accessing Bing. Please enable JavaScript and complete the Turnstile challenge.</div>");
+        html.push_str("<script>window.__b_challenge = true;");
+        while html.len() < 900 {
+            html.push_str("var probe = 'captcha-shell';");
+        }
+        html.push_str("</script></body></html>");
+        match parse_bing("rust guide", &html, &resp_200(&html)) {
+            ParsedEngine::Err(f) => assert_eq!(f.kind, EngineErrorKind::Blocked),
+            ParsedEngine::Ok { results, .. } => panic!("challenge parsed as results: {results:?}"),
+        }
+        let shell = format!(
+            "<html><body><div id=\"app\"></div><script>{}</script></body></html>",
+            "var x = 1;".repeat(80)
+        );
+        match parse_response(EngineId::Bing, "rust", false, false, &resp_200(&shell)) {
+            ParsedEngine::Err(f) => assert_eq!(f.kind, EngineErrorKind::Blocked),
+            ParsedEngine::Ok { results, .. } => panic!("script shell parsed as results: {results:?}"),
+        }
+    }
+
+    #[test]
+    fn instant_answers_evaluate_math_units_and_summary() {
+        let math = compute_instant_answers("2 + 3 * 4", &[]);
+        assert_eq!(math.len(), 1);
+        assert_eq!(math[0].kind, "math");
+        assert_eq!(math[0].value, "14");
+        assert_eq!(compute_instant_answers("(100 - 20) / 4", &[])[0].value, "20");
+        assert_eq!(compute_instant_answers("2^10", &[])[0].value, "1024");
+
+        let distance = compute_instant_answers("100 km to miles", &[]);
+        assert_eq!(distance[0].kind, "unit");
+        assert!(distance[0].value.ends_with(" mi"));
+        assert!(distance[0].value.starts_with("62.137"));
+        let temp = compute_instant_answers("32 f to c", &[]);
+        assert_eq!(temp[0].value, "0 °C");
+        let data = compute_instant_answers("1024 mib to gib", &[]);
+        assert_eq!(data[0].value, "1 GiB");
+        let mass = compute_instant_answers("10 kg to lb", &[]);
+        assert!(mass[0].value.ends_with(" lb"));
+        assert!(mass[0].value.starts_with("22.046"));
+
+        let top = RankedResult {
+            rank: 1,
+            url: "https://en.wikipedia.org/wiki/Rust".to_owned(),
+            title: "Rust (programming language)".to_owned(),
+            content: "Rust is a general-purpose programming language emphasizing performance and memory safety.".to_owned(),
+            engine: EngineId::Wikipedia,
+            engines: vec![EngineId::Wikipedia],
+            positions: vec![1],
+            score: 1.0,
+            category: "reference",
+            domain: "en.wikipedia.org".to_owned(),
+            published_date: None,
+            relayed: false,
+        };
+        let summary = compute_instant_answers("rust programming language", &[top]);
+        assert_eq!(summary.len(), 1);
+        assert_eq!(summary[0].kind, "summary");
+        assert_eq!(summary[0].url.as_deref(), Some("https://en.wikipedia.org/wiki/Rust"));
+        assert!(compute_instant_answers("rust", &[]).is_empty());
     }
 }

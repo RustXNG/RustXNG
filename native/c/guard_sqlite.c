@@ -50,7 +50,11 @@ static int sq_loaded; /* 1 once every symbol above resolved */
 static pthread_once_t sq_once = PTHREAD_ONCE_INIT;
 
 static void load_sqlite3(void) {
+#ifdef __APPLE__
+    static const char *const LIB_NAMES[] = {"libsqlite3.dylib"};
+#else
     static const char *const LIB_NAMES[] = {"libsqlite3.so.0", "libsqlite3.so"};
+#endif
     void *lib = NULL;
     for (size_t i = 0; i < sizeof(LIB_NAMES) / sizeof(LIB_NAMES[0]) && !lib; ++i)
         lib = dlopen(LIB_NAMES[i], RTLD_LAZY);
@@ -498,8 +502,9 @@ uint32_t rxng_guard_record_refusal(rxng_guard_t *g, const char *engine, int kind
                 backoff = retry_after_secs < 30 ? 30 : retry_after_secs;
                 if (backoff > 3600) backoff = 3600;
             } else if (kind == 1) {
+                /* Transient 429s start at 30s so one blip cannot blind a batch. */
                 uint64_t e = streak > 21 ? 21 : streak;
-                backoff = 60ULL << (e - 1);
+                backoff = 30ULL << (e - 1);
                 if (backoff > 1800) backoff = 1800;
             } else if (kind == 2) {
                 uint64_t e = streak > 21 ? 21 : streak;

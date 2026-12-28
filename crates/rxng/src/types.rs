@@ -421,6 +421,15 @@ impl Default for SearchRequest {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct InstantAnswer {
+    pub kind: &'static str,
+    pub title: String,
+    pub value: String,
+    pub source: String,
+    pub url: Option<String>,
+}
+
 #[derive(Clone, Debug)]
 pub struct SearchReport {
     pub query: String,
@@ -429,4 +438,5 @@ pub struct SearchReport {
     pub results: Vec<RankedResult>,
     pub engines_ok: Vec<EngineId>,
     pub failures: Vec<EngineFailure>,
+    pub instant_answers: Vec<InstantAnswer>,
 }

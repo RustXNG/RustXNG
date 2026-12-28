@@ -1,107 +1,107 @@
 {
   "idle": {
-    "rss_mib": 19.79,
-    "hwm_mib": 19.79,
+    "rss_mib": 15.49,
+    "hwm_mib": 15.49,
     "threads": 5,
     "cpu_s": 0.0
   },
   "final": {
-    "rss_mib": 50.07,
-    "hwm_mib": 50.07,
+    "rss_mib": 47.5,
+    "hwm_mib": 47.5,
     "threads": 16,
-    "cpu_s": 0.71
+    "cpu_s": 0.63
   },
   "n": 12,
-  "hit1": 6,
+  "hit1": 5,
   "hit5": 7,
   "hit10": 7,
-  "mrr": 0.521,
-  "median_ms": 1130,
-  "q1_ms": 815,
-  "max_ms": 2103,
+  "mrr": 0.479,
+  "median_ms": 1254,
+  "q1_ms": 888,
+  "max_ms": 1656,
   "rows": [
     {
       "group": "tech",
       "query": "postgres CREATE INDEX CONCURRENTLY invalid index",
       "rank": 1,
-      "ms": 815,
+      "ms": 888,
       "n": 10
     },
     {
       "group": "tech",
       "query": "git rebase --onto example",
       "rank": 1,
-      "ms": 713,
+      "ms": 585,
       "n": 10
     },
     {
       "group": "tech",
       "query": "python subprocess run timeout kill child process",
       "rank": 1,
-      "ms": 910,
+      "ms": 884,
       "n": 10
     },
     {
       "group": "tech",
       "query": "systemd timer OnCalendar syntax",
       "rank": 0,
-      "ms": 1508,
+      "ms": 1475,
       "n": 4
     },
     {
       "group": "tech",
       "query": "docker compose depends_on condition service_healthy",
       "rank": 1,
-      "ms": 668,
+      "ms": 673,
       "n": 10
     },
     {
       "group": "tech",
       "query": "kubernetes pod stuck CrashLoopBackOff debug",
       "rank": 1,
-      "ms": 1616,
+      "ms": 1656,
       "n": 9
     },
     {
       "group": "ja",
       "query": "年末調整 扶養控除 控除額 令和8年",
       "rank": 0,
-      "ms": 1302,
+      "ms": 1246,
       "n": 10
     },
     {
       "group": "ja",
       "query": "高額療養費制度 自己負担限度額 計算",
       "rank": 0,
-      "ms": 999,
+      "ms": 1175,
       "n": 10
     },
     {
       "group": "local",
       "query": "札幌市 プラスチックごみ 分別 出し方",
       "rank": 0,
-      "ms": 2103,
+      "ms": 1605,
       "n": 5
     },
     {
       "group": "en",
       "query": "US passport renewal by mail requirements",
       "rank": 0,
-      "ms": 397,
+      "ms": 1261,
       "n": 10
     },
     {
       "group": "paper",
       "query": "LoRA low-rank adaptation of large language models",
-      "rank": 1,
-      "ms": 1625,
+      "rank": 2,
+      "ms": 1453,
       "n": 10
     },
     {
       "group": "paper",
       "query": "AlphaFold highly accurate protein structure prediction",
       "rank": 4,
-      "ms": 1260,
+      "ms": 1474,
       "n": 10
     }
   ]

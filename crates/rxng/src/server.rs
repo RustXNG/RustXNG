@@ -3,9 +3,11 @@
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::OnceLock;
-use std::time::{Duration, Instant};
+use std::sync::{Arc, OnceLock};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crate::engines;
 use crate::output;
 use crate::runner::{self, SearchContext};
 use crate::types::{EngineErrorKind, EngineId, OutputFormat, SearchReport, SearchRequest, TimeRange};
@@ -13,6 +15,9 @@ use crate::types::{EngineErrorKind, EngineId, OutputFormat, SearchReport, Search
 const MAX_HEAD_BYTES: usize = 16 * 1024;
 const HEADER_DEADLINE: Duration = Duration::from_secs(5);
 const MAX_QUERY_BYTES: usize = 2048;
+const PREWARM_INTERVAL_MS: u64 = 60_000;
+
+static PREWARM_LAST_MS: AtomicU64 = AtomicU64::new(0);
 
 pub fn serve(bind: &str, port: u16, state_dir: Option<&str>, proxy: Option<String>) -> i32 {
     if !matches!(bind, "127.0.0.1" | "localhost" | "::1") {
@@ -32,7 +37,7 @@ pub fn serve(bind: &str, port: u16, state_dir: Option<&str>, proxy: Option<Strin
         return 2;
     }
     // Defer libcurl + SQLite initialization until the first /search request so idle RSS stays minimal.
-    let ctx_cell: OnceLock<SearchContext> = OnceLock::new();
+    let ctx_cell: OnceLock<Arc<SearchContext>> = OnceLock::new();
 
     for stream in listener.incoming() {
         let Ok(mut conn) = stream else {
@@ -46,7 +51,7 @@ pub fn serve(bind: &str, port: u16, state_dir: Option<&str>, proxy: Option<Strin
 }
 
 fn handle_conn(
-    ctx_cell: &OnceLock<SearchContext>,
+    ctx_cell: &OnceLock<Arc<SearchContext>>,
     state_dir: Option<&str>,
     conn: &mut TcpStream,
     default_proxy: Option<&str>,
@@ -164,8 +169,9 @@ fn handle_conn(
                 req.explain = true;
             }
 
-            let ctx = ctx_cell.get_or_init(|| SearchContext::new(state_dir));
+            let ctx = ctx_cell.get_or_init(|| Arc::new(SearchContext::new(state_dir)));
             let report = runner::execute_search(ctx, &req);
+            maybe_spawn_prewarm(ctx, &report, default_proxy);
             let status = search_http_status(&report);
             let body = output::format_report(&report, OutputFormat::Json, req.explain);
             let reason = if status == 200 { "OK" } else { "Service Unavailable" };
@@ -179,6 +185,77 @@ fn handle_conn(
             write_response(conn, 404, "Not Found", "application/json", "{\"error\":\"not found\"}\n");
         }
     }
+}
+
+fn maybe_spawn_prewarm(
+    ctx: &Arc<SearchContext>,
+    report: &SearchReport,
+    proxy: Option<&str>,
+) {
+    let web_failed = report.failures.iter().any(|f| {
+        f.engine.searches_web()
+            && matches!(
+                f.kind,
+                EngineErrorKind::RateLimited | EngineErrorKind::Blocked | EngineErrorKind::Cooldown
+            )
+    });
+    if !web_failed {
+        return;
+    }
+    let engine = {
+        let Some(g) = ctx.guard.as_ref() else {
+            return;
+        };
+        let startpage_missing = g
+            .get_session(EngineId::Startpage.as_str(), "token")
+            .is_none()
+            || g.get_session(EngineId::Startpage.as_str(), "cookie").is_none();
+        if startpage_missing {
+            EngineId::Startpage
+        } else if g
+            .get_session(EngineId::Ddg.as_str(), "cookie")
+            .is_none()
+        {
+            EngineId::Ddg
+        } else {
+            return;
+        }
+    };
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let prev = PREWARM_LAST_MS.load(Ordering::Relaxed);
+    if prev != 0 && now_ms.saturating_sub(prev) < PREWARM_INTERVAL_MS {
+        return;
+    }
+    if PREWARM_LAST_MS
+        .compare_exchange(prev, now_ms.max(1), Ordering::AcqRel, Ordering::Relaxed)
+        .is_err()
+    {
+        return;
+    }
+    let ctx = Arc::clone(ctx);
+    let proxy = proxy.map(str::to_owned);
+    let _ = std::thread::Builder::new()
+        .name("rxng-prewarm".to_owned())
+        .stack_size(512 * 1024)
+        .spawn(move || {
+            let Some((cookie, token)) = engines::prewarm_session(&ctx.pool, engine, proxy) else {
+                return;
+            };
+            let Some(ref g) = ctx.guard else {
+                return;
+            };
+            if !cookie.is_empty() && g.get_session(engine.as_str(), "cookie").is_none() {
+                g.set_session(engine.as_str(), "cookie", &cookie, 1_800);
+            }
+            if let Some(tok) = token {
+                if g.get_session(engine.as_str(), "token").is_none() {
+                    g.set_session(engine.as_str(), "token", &tok, 900);
+                }
+            }
+        });
 }
 
 fn search_http_status(report: &SearchReport) -> u16 {

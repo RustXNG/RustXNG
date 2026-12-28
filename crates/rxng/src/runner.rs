@@ -17,7 +17,8 @@ use crate::types::{
 const CACHE_TTL_SECS: u32 = 600;
 const RELAY_CACHE_TTL_SECS: u32 = 86_400;
 const BUSY_WINDOW_SECS: u32 = 300;
-const YAHOO_SECOND_QUERY_BUSY_CAP: u32 = 18;
+const YAHOO_SECOND_QUERY_BUSY_CAP: u32 = 14;
+const YAHOO_SECOND_QUERY_LATENCY_MS: u32 = 1_500;
 
 pub struct SearchContext {
     pub pool: HttpPool,
@@ -224,12 +225,13 @@ pub fn execute_search(ctx: &SearchContext, req: &SearchRequest) -> SearchReport 
         && ctx.guard.as_ref().is_none_or(|g| {
             g.peek(EngineId::Brave.as_str(), BUSY_WINDOW_SECS).status != ReserveStatus::Cooldown
         });
-    let yahoo_busy = ctx.guard.as_ref().is_some_and(|g| {
-        g.peek(EngineId::YahooJp.as_str(), BUSY_WINDOW_SECS)
-            .busy_count
-            >= YAHOO_SECOND_QUERY_BUSY_CAP
+    let yahoo_throttled = ctx.guard.as_ref().is_some_and(|g| {
+        let busy = g.peek(EngineId::YahooJp.as_str(), BUSY_WINDOW_SECS).busy_count
+            >= YAHOO_SECOND_QUERY_BUSY_CAP;
+        let latency = g.get_latency(EngineId::YahooJp.as_str());
+        busy || (latency > 0 && latency >= YAHOO_SECOND_QUERY_LATENCY_MS)
     });
-    let second_q = if wave1.contains(&EngineId::YahooJp) && !yahoo_busy {
+    let second_q = if wave1.contains(&EngineId::YahooJp) && !yahoo_throttled {
         router::second_query(req, plan.category, brave_asked)
     } else {
         None
@@ -303,6 +305,7 @@ pub fn execute_search(ctx: &SearchContext, req: &SearchRequest) -> SearchReport 
     }
 
     let elapsed_ms = started.elapsed().as_millis().min(u32::MAX as u128) as u32;
+    let instant_answers = engines::compute_instant_answers(&req.query, &ranked);
     SearchReport {
         query: req.query.clone(),
         category: plan.category,
@@ -310,6 +313,7 @@ pub fn execute_search(ctx: &SearchContext, req: &SearchRequest) -> SearchReport 
         results: ranked,
         engines_ok,
         failures,
+        instant_answers,
     }
 }
 

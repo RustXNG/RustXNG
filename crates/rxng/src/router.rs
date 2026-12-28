@@ -23,10 +23,23 @@ const TECH_WORDS: &[&str] = &[
 
 const ACADEMIC_WORDS: &[&str] = &[
     "ablation", "alphafold", "arxiv", "biomedical", "citation", "crispr", "cvpr", "dissertation",
-    "doi", "emnlp", "empirical", "genome", "iclr", "icml", "journal", "literature",
+    "doi", "emnlp", "empirical", "genome", "iclr", "icml", "ieee", "journal", "literature",
     "meta-analysis", "microbiome", "neurips", "paper", "papers", "perovskite", "preprint",
-    "proof", "superconductivity", "survey", "theorem", "tokamak",
+    "proceedings", "proof", "springer", "superconductivity", "survey", "theorem", "tokamak",
 ];
+
+const ACADEMIC_DOMAIN_WORDS: &[&str] = &[
+    "ablation", "abstract", "algorithm", "alphafold", "arxiv", "biology", "biomedical",
+    "citation", "clinical", "conference", "crispr", "cvpr", "dataset", "deep", "dissertation",
+    "distributed", "dna", "doi", "emnlp", "empirical", "genetics", "genome", "iclr", "icml",
+    "ieee", "inference", "journal", "learning", "literature", "machine", "mathematics",
+    "meta-analysis", "microbiome", "molecular", "nature", "neural", "neurips", "optimization",
+    "paper", "papers", "perovskite", "physics", "preprint", "proceedings", "proof", "protein",
+    "quantum", "reinforcement", "rna", "science", "springer", "statistics", "superconductivity",
+    "survey", "systems", "theorem", "tokamak", "training",
+];
+
+const NON_ACADEMIC_CUES: &[&str] = &["error", "fix", "how", "install", "what", "why"];
 
 const DOCS_WORDS: &[&str] = &["docs", "documentation", "manual", "reference"];
 
@@ -137,7 +150,49 @@ pub fn looks_academic(query: &str) -> bool {
     if ACADEMIC_JA.iter().any(|w| query.contains(w)) {
         return true;
     }
-    has_word_in(ACADEMIC_WORDS, query)
+    if has_word_in(ACADEMIC_WORDS, query) {
+        return true;
+    }
+    looks_academic_multiword(query)
+}
+
+fn looks_academic_multiword(query: &str) -> bool {
+    if contains_japanese(query) || query.trim_end().ends_with('?') {
+        return false;
+    }
+    let bytes = query.as_bytes();
+    let mut start = 0usize;
+    let mut i = 0usize;
+    let mut total_words = 0usize;
+    let mut domain_hits: Vec<usize> = Vec::new();
+    while i <= bytes.len() {
+        let in_word = i < bytes.len()
+            && (bytes[i].is_ascii_alphanumeric() || matches!(bytes[i], b'+' | b'#' | b'-' | b'.'));
+        if in_word {
+            i += 1;
+            continue;
+        }
+        if i > start {
+            let word = query[start..i].trim_end_matches(['.', '-']);
+            if !word.is_empty() {
+                total_words += 1;
+                if word.len() <= 24 {
+                    let lower = word.to_ascii_lowercase();
+                    if NON_ACADEMIC_CUES.binary_search(&lower.as_str()).is_ok() {
+                        return false;
+                    }
+                    if let Ok(idx) = ACADEMIC_DOMAIN_WORDS.binary_search(&lower.as_str())
+                        && !domain_hits.contains(&idx)
+                    {
+                        domain_hits.push(idx);
+                    }
+                }
+            }
+        }
+        i += 1;
+        start = i;
+    }
+    total_words >= 6 && domain_hits.len() >= 2
 }
 
 pub fn looks_legal_ja(query: &str) -> bool {
@@ -446,6 +501,39 @@ mod tests {
                 EngineId::Dblp,
             ] {
                 assert!(p.primary.contains(&eng), "missing {eng:?} for {q}");
+            }
+        }
+    }
+
+    #[test]
+    fn multiword_academic_heuristic_and_sorted_tables() {
+        let p_acad = plan(&req("protein structure prediction using deep neural networks"));
+        assert_eq!(p_acad.category, QueryCategory::Academic);
+
+        let p_dist = plan(&req("scalable distributed systems consensus protocol under partitions"));
+        assert_eq!(p_dist.category, QueryCategory::Academic);
+
+        // Question / troubleshooting phrasing must not hijack to Academic.
+        let p_fix = plan(&req("how to fix deep learning cuda training error"));
+        assert_eq!(p_fix.category, QueryCategory::Tech);
+
+        let p_what = plan(&req("what is machine learning and neural network training"));
+        assert_ne!(p_what.category, QueryCategory::Academic);
+
+        let tables: &[(&str, &[&str])] = &[
+            ("TECH_WORDS", TECH_WORDS),
+            ("ACADEMIC_WORDS", ACADEMIC_WORDS),
+            ("ACADEMIC_DOMAIN_WORDS", ACADEMIC_DOMAIN_WORDS),
+            ("NON_ACADEMIC_CUES", NON_ACADEMIC_CUES),
+            ("DOCS_WORDS", DOCS_WORDS),
+            ("NEWS_WORDS_EN", NEWS_WORDS_EN),
+            ("RUST_WORDS", RUST_WORDS),
+            ("HN_WORDS", HN_WORDS),
+            ("WEB_DEV_WORDS", WEB_DEV_WORDS),
+        ];
+        for (name, table) in tables {
+            for pair in table.windows(2) {
+                assert!(pair[0] < pair[1], "{name} not strictly sorted: {:?}", pair);
             }
         }
     }

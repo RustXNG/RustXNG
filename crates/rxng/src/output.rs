@@ -38,6 +38,29 @@ pub fn format_json(report: &SearchReport, explain: bool) -> String {
         out.push_str("]}");
     }
 
+    if !report.instant_answers.is_empty() {
+        out.push_str(",\"instant_answers\":[");
+        for (i, a) in report.instant_answers.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            out.push_str("{\"kind\":");
+            json::push_escaped(&mut out, a.kind);
+            out.push_str(",\"title\":");
+            json::push_escaped(&mut out, &a.title);
+            out.push_str(",\"value\":");
+            json::push_escaped(&mut out, &a.value);
+            out.push_str(",\"source\":");
+            json::push_escaped(&mut out, &a.source);
+            if let Some(ref url) = a.url {
+                out.push_str(",\"url\":");
+                json::push_escaped(&mut out, url);
+            }
+            out.push('}');
+        }
+        out.push(']');
+    }
+
     out.push_str(",\"results\":[");
     for (i, r) in report.results.iter().enumerate() {
         if i > 0 {

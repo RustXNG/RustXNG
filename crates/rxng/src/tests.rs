@@ -233,6 +233,7 @@ fn ranker_puts_primary_docs_first_and_filters_unsolicited_adult_spam() {
         results: ranked,
         engines_ok: vec![EngineId::YahooJp, EngineId::Wikipedia],
         failures: Vec::new(),
+        instant_answers: Vec::new(),
     };
     let rendered = output::format_report(&rep, OutputFormat::Json, true);
     let parsed = json::parse(rendered.as_bytes()).unwrap();

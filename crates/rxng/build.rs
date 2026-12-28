@@ -36,6 +36,7 @@ fn main() {
     let arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
     let os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let x86_64_linux = arch == "x86_64" && os == "linux";
+    let aarch64_linux = arch == "aarch64" && os == "linux";
 
     println!("cargo:rerun-if-changed=build.rs");
 
@@ -72,6 +73,14 @@ fn main() {
             compile_asm(&cc, &src, &obj);
             objects.push(obj);
         }
+    }
+
+    if aarch64_linux {
+        let src = asm_dir.join("kernels_aarch64_neon.S");
+        println!("cargo:rerun-if-changed={}", src.display());
+        let obj = out_dir.join("asm_kernels_aarch64_neon.o");
+        compile_asm(&cc, &src, &obj);
+        objects.push(obj);
     }
 
     let lib = out_dir.join("librxng_native.a");
