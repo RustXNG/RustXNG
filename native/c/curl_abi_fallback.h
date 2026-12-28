@@ -1,0 +1,159 @@
+#ifndef RXNG_CURL_ABI_FALLBACK_H
+#define RXNG_CURL_ABI_FALLBACK_H
+
+#include <stdint.h>
+#include <sys/socket.h>
+
+/* Keep opaque libcurl.so.4 handles independent of runtime object layouts. */
+typedef void CURL;
+typedef void CURLM;
+typedef void CURLSH;
+typedef struct Curl_URL CURLU;
+struct curl_slist;
+struct curl_waitfd;
+
+typedef int curl_socket_t;
+typedef int64_t curl_off_t;
+typedef unsigned int curl_lock_access;
+
+typedef enum {
+    CURLE_OK = 0,
+    CURLE_COULDNT_CONNECT = 7,
+    CURLE_OUT_OF_MEMORY = 27,
+    CURLE_OPERATION_TIMEDOUT = 28,
+    CURLE_BAD_FUNCTION_ARGUMENT = 43,
+    CURLE_TOO_MANY_REDIRECTS = 47,
+} CURLcode;
+
+typedef enum {
+    CURLM_OK = 0,
+} CURLMcode;
+
+typedef enum {
+    CURLSHE_OK = 0,
+} CURLSHcode;
+
+typedef enum {
+    CURLUE_OK = 0,
+    CURLUE_NO_ZONEID = 18,
+} CURLUcode;
+
+typedef enum {
+    CURLOPT_NOBODY = 44,
+    CURLOPT_FOLLOWLOCATION = 52,
+    CURLOPT_HTTPPROXYTUNNEL = 61,
+    CURLOPT_FRESH_CONNECT = 74,
+    CURLOPT_FORBID_REUSE = 75,
+    CURLOPT_HTTP_VERSION = 84,
+    CURLOPT_DNS_CACHE_TIMEOUT = 92,
+    CURLOPT_BUFFERSIZE = 98,
+    CURLOPT_NOSIGNAL = 99,
+    CURLOPT_TCP_NODELAY = 121,
+    CURLOPT_CONNECT_ONLY = 141,
+    CURLOPT_TIMEOUT_MS = 155,
+    CURLOPT_CONNECTTIMEOUT_MS = 156,
+    CURLOPT_PROTOCOLS = 181,
+    CURLOPT_REDIR_PROTOCOLS = 182,
+    CURLOPT_TCP_KEEPALIVE = 213,
+    CURLOPT_PIPEWAIT = 237,
+    CURLOPT_TCP_FASTOPEN = 244,
+    CURLOPT_SUPPRESS_CONNECT_HEADERS = 265,
+    CURLOPT_WRITEDATA = 10001,
+    CURLOPT_PROXY = 10004,
+    CURLOPT_ERRORBUFFER = 10010,
+    CURLOPT_POSTFIELDS = 10015,
+    CURLOPT_REFERER = 10016,
+    CURLOPT_USERAGENT = 10018,
+    CURLOPT_COOKIE = 10022,
+    CURLOPT_HTTPHEADER = 10023,
+    CURLOPT_HEADERDATA = 10029,
+    CURLOPT_SSL_CIPHER_LIST = 10083,
+    CURLOPT_SHARE = 10100,
+    CURLOPT_ACCEPT_ENCODING = 10102,
+    CURLOPT_PRIVATE = 10103,
+    CURLOPT_OPENSOCKETDATA = 10164,
+    CURLOPT_NOPROXY = 10177,
+    CURLOPT_CONNECT_TO = 10243,
+    CURLOPT_TLS13_CIPHERS = 10276,
+    CURLOPT_CURLU = 10282,
+    CURLOPT_PROTOCOLS_STR = 10318,
+    CURLOPT_REDIR_PROTOCOLS_STR = 10319,
+    CURLOPT_WRITEFUNCTION = 20011,
+    CURLOPT_HEADERFUNCTION = 20079,
+    CURLOPT_OPENSOCKETFUNCTION = 20163,
+    CURLOPT_POSTFIELDSIZE_LARGE = 30120,
+} CURLoption;
+
+typedef enum {
+    CURLMOPT_PIPELINING = 3,
+    CURLMOPT_MAX_HOST_CONNECTIONS = 7,
+    CURLMOPT_MAX_TOTAL_CONNECTIONS = 13,
+} CURLMoption;
+
+typedef enum {
+    CURLSHOPT_SHARE = 1,
+    CURLSHOPT_LOCKFUNC = 3,
+    CURLSHOPT_UNLOCKFUNC = 4,
+    CURLSHOPT_USERDATA = 5,
+} CURLSHoption;
+
+typedef enum {
+    CURLINFO_EFFECTIVE_URL = 1048577,
+    CURLINFO_PRIVATE = 1048597,
+    CURLINFO_REDIRECT_URL = 1048607,
+    CURLINFO_RESPONSE_CODE = 2097154,
+} CURLINFO;
+
+typedef enum {
+    CURLUPART_URL = 0,
+    CURLUPART_SCHEME = 1,
+    CURLUPART_HOST = 5,
+    CURLUPART_PORT = 6,
+    CURLUPART_ZONEID = 10,
+} CURLUPart;
+
+typedef enum {
+    CURL_LOCK_DATA_DNS = 3,
+    CURL_LOCK_DATA_SSL_SESSION = 4,
+    CURL_LOCK_DATA_CONNECT = 5,
+    CURL_LOCK_DATA_LAST = 8,
+} curl_lock_data;
+
+typedef enum {
+    CURLSOCKTYPE_IPCXN = 0,
+} curlsocktype;
+
+typedef enum {
+    CURLMSG_DONE = 1,
+} CURLMSG;
+
+#define CURLPIPE_MULTIPLEX 2L
+#define CURLPROTO_HTTP 1
+#define CURLPROTO_HTTPS 2
+#define CURLU_DEFAULT_PORT 1U
+#define CURLU_DISALLOW_USER 32U
+#define CURL_ERROR_SIZE 256
+#define CURL_GLOBAL_DEFAULT 3L
+#define CURL_HTTP_VERSION_1_1 2L
+#define CURL_HTTP_VERSION_2TLS 4L
+#define CURL_HTTP_VERSION_3 30L
+#define CURL_SOCKET_BAD -1
+
+struct curl_sockaddr {
+    int family;
+    int socktype;
+    int protocol;
+    unsigned int addrlen;
+    struct sockaddr addr;
+};
+
+typedef struct CURLMsg {
+    CURLMSG msg;
+    CURL *easy_handle;
+    union {
+        void *whatever;
+        CURLcode result;
+    } data;
+} CURLMsg;
+
+#endif

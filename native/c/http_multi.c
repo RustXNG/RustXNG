@@ -4,8 +4,17 @@
 #include "rxng_native.h"
 
 #include <arpa/inet.h>
+#if !defined(RXNG_FORCE_CURL_ABI_FALLBACK) && defined(__has_include)
+#if __has_include(<curl/curl.h>)
+#define RXNG_SYSTEM_CURL
+#endif
+#endif
+#ifdef RXNG_SYSTEM_CURL
 #define CURL_DISABLE_TYPECHECK
 #include <curl/curl.h>
+#else
+#include "curl_abi_fallback.h"
+#endif
 #include <dlfcn.h>
 #include <limits.h>
 #include <netdb.h>
@@ -20,11 +29,11 @@
 
 /* curl.h declares the *_STR protocol options and CURLUE_NO_ZONEID as enum
  * constants, which #ifdef cannot see; alias them when the header has them. */
-#if LIBCURL_VERSION_NUM >= 0x075500 && !defined(CURLOPT_PROTOCOLS_STR)
+#if (!defined(RXNG_SYSTEM_CURL) || LIBCURL_VERSION_NUM >= 0x075500) && !defined(CURLOPT_PROTOCOLS_STR)
 #define CURLOPT_PROTOCOLS_STR CURLOPT_PROTOCOLS_STR
 #define CURLOPT_REDIR_PROTOCOLS_STR CURLOPT_REDIR_PROTOCOLS_STR
 #endif
-#if LIBCURL_VERSION_NUM >= 0x076500 && !defined(CURLUE_NO_ZONEID)
+#if (!defined(RXNG_SYSTEM_CURL) || LIBCURL_VERSION_NUM >= 0x076500) && !defined(CURLUE_NO_ZONEID)
 #define CURLUE_NO_ZONEID CURLUE_NO_ZONEID
 #endif
 
@@ -860,13 +869,22 @@ static rxng_http_err_t prepare_hop(transfer_t *transfer, CURLSH *share,
     SETOPT(CURLOPT_SHARE, share);
     SETOPT(CURLOPT_CURLU, transfer->url);
     SETOPT(CURLOPT_NOSIGNAL, 1L);
+    /* A runtime older than 7.85 only accepts protocol bitmasks. */
 #ifdef CURLOPT_PROTOCOLS_STR
-    SETOPT(CURLOPT_PROTOCOLS_STR, "http,https");
-    SETOPT(CURLOPT_REDIR_PROTOCOLS_STR, "http,https");
-#else
-    SETOPT(CURLOPT_PROTOCOLS, (long)(CURLPROTO_HTTP | CURLPROTO_HTTPS));
-    SETOPT(CURLOPT_REDIR_PROTOCOLS, (long)(CURLPROTO_HTTP | CURLPROTO_HTTPS));
+    if (curl_api.curl_easy_setopt(easy, CURLOPT_PROTOCOLS_STR, "http,https") != CURLE_OK ||
+        curl_api.curl_easy_setopt(easy, CURLOPT_REDIR_PROTOCOLS_STR, "http,https") != CURLE_OK)
 #endif
+    {
+#if defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+#endif
+        SETOPT(CURLOPT_PROTOCOLS, (long)(CURLPROTO_HTTP | CURLPROTO_HTTPS));
+        SETOPT(CURLOPT_REDIR_PROTOCOLS, (long)(CURLPROTO_HTTP | CURLPROTO_HTTPS));
+#if defined(__GNUC__)
+#pragma GCC diagnostic pop
+#endif
+    }
     SETOPT(CURLOPT_FOLLOWLOCATION, 0L);
     SETOPT(CURLOPT_TIMEOUT_MS, (long)timeout);
     SETOPT(CURLOPT_PRIVATE, transfer);

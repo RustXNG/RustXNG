@@ -263,6 +263,7 @@ fn main() {
     for source in [
         "native/c/rxng_native.h",
         "native/c/http_multi.h",
+        "native/c/curl_abi_fallback.h",
         "native/c/kernels.c",
         "native/c/text_url.c",
         "native/c/sha256_pow.c",

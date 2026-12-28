@@ -33,7 +33,8 @@ def main() -> None:
     ap.add_argument("--out", help="Optional path to write raw JSON output")
     args = ap.parse_args()
 
-    qs = json.load(open(args.questions))["A"]
+    with open(args.questions, encoding="utf-8") as fh:
+        qs = json.load(fh)["A"]
     sample = (
         [q for q in qs if q["group"] == "tech"][:6]
         + [q for q in qs if q["group"] == "ja"][:2]
@@ -51,7 +52,8 @@ def main() -> None:
     )
     for _ in range(100):
         try:
-            urllib.request.urlopen(f"http://127.0.0.1:{args.port}/healthz", timeout=1)
+            with urllib.request.urlopen(f"http://127.0.0.1:{args.port}/healthz", timeout=1):
+                pass
             break
         except Exception:
             time.sleep(0.05)

@@ -44,7 +44,8 @@ def start_server(tool: str, binary: str, state_dir: str) -> subprocess.Popen:
     )
     for _ in range(100):
         try:
-            urllib.request.urlopen(f"http://127.0.0.1:{PORTS[tool]}/healthz", timeout=1)
+            with urllib.request.urlopen(f"http://127.0.0.1:{PORTS[tool]}/healthz", timeout=1):
+                pass
             return proc
         except Exception:
             time.sleep(0.05)
@@ -92,7 +93,6 @@ def summarize(tool: str, rows: list[dict], idle: dict, final: dict, bin_mib: flo
     times = sorted(r["ms"] for r in rows)
     n = len(ranks)
     p95 = times[max(0, int(n * 0.95) - 1)] if times else 0
-    excerpts = [r["excerpt_len"] for r in rows for _ in [0] if r["excerpt_len"] > 0]
     all_excerpts = [l for r in rows for l in r["excerpt_lens"]]
     return {
         "tool": tool,

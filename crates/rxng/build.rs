@@ -61,7 +61,12 @@ fn main() {
         objects.push(obj);
     }
 
-    for hdr in ["rxng_native.h", "guard_sqlite.h", "http_multi.h"] {
+    for hdr in [
+        "rxng_native.h",
+        "guard_sqlite.h",
+        "http_multi.h",
+        "curl_abi_fallback.h",
+    ] {
         println!("cargo:rerun-if-changed={}", c_dir.join(hdr).display());
     }
 
