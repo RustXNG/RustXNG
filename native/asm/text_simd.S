@@ -178,7 +178,41 @@ asm_html_scan_structural:
     vpbroadcastb .Lamp(%rip), %ymm5
     vpbroadcastb .Lquote(%rip), %ymm6
     vpbroadcastb .Lapos(%rip), %ymm7
+    cmpq    $64, %rsi
+    jb      .Lscan_loop
+.Lscan_loop64:
+    /* Two 32B chunks share one movmskb branch per 64 bytes. */
+    vmovdqu (%rdi,%rdx), %ymm0
+    vpcmpeqb %ymm3, %ymm0, %ymm1
+    vpcmpeqb %ymm4, %ymm0, %ymm2
+    vpor    %ymm2, %ymm1, %ymm10
+    vpcmpeqb %ymm5, %ymm0, %ymm1
+    vpcmpeqb %ymm6, %ymm0, %ymm2
+    vpor    %ymm2, %ymm1, %ymm1
+    vpcmpeqb %ymm7, %ymm0, %ymm0
+    vpor    %ymm0, %ymm1, %ymm1
+    vpor    %ymm1, %ymm10, %ymm10
+    vmovdqu 32(%rdi,%rdx), %ymm0
+    vpcmpeqb %ymm3, %ymm0, %ymm1
+    vpcmpeqb %ymm4, %ymm0, %ymm2
+    vpor    %ymm2, %ymm1, %ymm11
+    vpcmpeqb %ymm5, %ymm0, %ymm1
+    vpcmpeqb %ymm6, %ymm0, %ymm2
+    vpor    %ymm2, %ymm1, %ymm1
+    vpcmpeqb %ymm7, %ymm0, %ymm0
+    vpor    %ymm0, %ymm1, %ymm1
+    vpor    %ymm1, %ymm11, %ymm11
+    vpor    %ymm11, %ymm10, %ymm1
+    vpmovmskb %ymm1, %ecx
+    testl   %ecx, %ecx
+    jnz     .Lscan_hit64
+    addq    $64, %rdx
+    subq    $64, %rsi
+    cmpq    $64, %rsi
+    jae     .Lscan_loop64
 .Lscan_loop:
+    cmpq    $32, %rsi
+    jb      .Lscan_tail
     vmovdqu (%rdi,%rdx), %ymm0
     vpcmpeqb %ymm3, %ymm0, %ymm1
     vpcmpeqb %ymm4, %ymm0, %ymm2
@@ -211,6 +245,15 @@ asm_html_scan_structural:
     cmpq    %rax, %rdx
     jb      .Lscan_byte
     jmp     .Lscan_done
+.Lscan_hit64:
+    vpmovmskb %ymm10, %ecx
+    testl   %ecx, %ecx
+    jnz     .Lscan_match
+    vpmovmskb %ymm11, %ecx
+    addq    $32, %rdx
+    tzcntl  %ecx, %ecx
+    addq    %rcx, %rdx
+    jmp     .Lscan_found
 .Lscan_match:
     tzcntl  %ecx, %ecx
     addq    %rcx, %rdx
@@ -235,6 +278,62 @@ asm_memmem_ci:
     xorl    %r8d, %r8d
     cmpq    $32, %rsi
     jb      .Lfind_tail
+    cmpq    $2, %rcx
+    jb      .Lfind_single
+    /* Dual-byte filter: require needle[0] and needle[n-1] to match. */
+    lower_constants
+    vpbroadcastb (%rdx), %ymm5
+    movzbl  -1(%rdx,%rcx), %eax
+    vmovd   %eax, %xmm6
+    vpbroadcastb %xmm6, %ymm6
+.Lfind_dual_loop:
+    /* Both 32B windows stay in bounds while n - start >= 32. */
+    leaq    -1(%rdi,%rcx), %r11
+    vmovdqu (%rdi,%r8), %ymm0
+    lower_chunk
+    vpcmpeqb %ymm5, %ymm0, %ymm0
+    vpmovmskb %ymm0, %r9d
+    vmovdqu (%r11,%r8), %ymm0
+    lower_chunk
+    vpcmpeqb %ymm6, %ymm0, %ymm0
+    vpmovmskb %ymm0, %r10d
+    andl    %r9d, %r10d
+    testl   %r10d, %r10d
+    jz      .Lfind_dual_next
+.Lfind_dual_cand:
+    tzcntl  %r10d, %eax
+    blsr    %r10d, %r10d
+    addq    %r8, %rax
+    leaq    (%rdi,%rax), %r11
+    movl    $1, %r9d
+.Lfind_dual_verify:
+    movzbl  (%r11,%r9), %eax
+    subb    $65, %al
+    cmpb    $26, %al
+    jae     .Lfind_dual_cmp
+    addb    $32, %al
+.Lfind_dual_cmp:
+    addb    $65, %al
+    cmpb    (%rdx,%r9), %al
+    jne     .Lfind_dual_reject
+    incq    %r9
+    cmpq    %rcx, %r9
+    jb      .Lfind_dual_verify
+    subq    %rdi, %r11
+    movq    %r11, %rax
+    jmp     .Lfind_done
+.Lfind_dual_reject:
+    testl   %r10d, %r10d
+    jnz     .Lfind_dual_cand
+.Lfind_dual_next:
+    addq    $32, %r8
+    movq    %rsi, %rax
+    subq    %r8, %rax
+    cmpq    $32, %rax
+    jae     .Lfind_dual_loop
+    movq    %rax, %rsi
+    jmp     .Lfind_tail
+.Lfind_single:
     lower_constants
     vpbroadcastb (%rdx), %ymm5
 .Lfind_loop:
@@ -357,8 +456,9 @@ asm_url_hash64:
     .p2align 5
 /* uint64_t asm_crc32c_hash64(const uint8_t *data, size_t len)
  * rdi = data, rsi = len, return rax. SSE4.2 hardware CRC32C over three
- * interleaved accumulators (24 bytes per iteration). len = 0 never
- * dereferences data. Only caller-saved registers are touched. */
+ * interleaved accumulators (48 and 24 bytes per iteration; qword i always
+ * folds into lane i mod 3). len = 0 never dereferences data. Only
+ * caller-saved registers are touched. */
     .globl asm_crc32c_hash64
     .type asm_crc32c_hash64, @function
 asm_crc32c_hash64:
@@ -371,6 +471,21 @@ asm_crc32c_hash64:
     addq    %r9, %r8
     testq   %rsi, %rsi
     jz      .Lcrc_final
+    cmpq    $48, %rsi
+    jb      .Lcrc_lt48
+.Lcrc_loop48:
+    /* Six independent crc32q chains keep both crc pipes busy. */
+    crc32q  (%rdi), %rax
+    crc32q  8(%rdi), %rcx
+    crc32q  16(%rdi), %r8
+    crc32q  24(%rdi), %rax
+    crc32q  32(%rdi), %rcx
+    crc32q  40(%rdi), %r8
+    addq    $48, %rdi
+    subq    $48, %rsi
+    cmpq    $48, %rsi
+    jae     .Lcrc_loop48
+.Lcrc_lt48:
     cmpq    $24, %rsi
     jb      .Lcrc_q
 .Lcrc_loop24:

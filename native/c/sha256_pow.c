@@ -1,8 +1,19 @@
+#if defined(__linux__)
+/* Feature macros must precede every system header for pthread/sysconf. */
+#define _POSIX_C_SOURCE 200809L
+#endif
+
 #include "rxng_native.h"
 
+#include <stdatomic.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
+
+#if defined(__linux__)
+#include <pthread.h>
+#include <unistd.h>
+#endif
 
 static const uint32_t SHA_K[64] = {
     0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u, 0x3956c25bu, 0x59f111f1u,
@@ -188,6 +199,147 @@ static void hex_encode_state(const uint32_t state[8], char out_hex[65]) {
     out_hex[64] = '\0';
 }
 
+/* Largest nonce with exactly digits_len decimal digits. */
+static uint64_t pow_digit_cap(size_t digits_len) {
+    if (digits_len >= 20) {
+        return UINT64_MAX;
+    }
+    uint64_t cap = 1;
+    for (size_t i = 0; i < digits_len; ++i) {
+        cap *= 10u;
+    }
+    return cap - 1;
+}
+
+/* SHA-NI iterations between cooperative `found` checks. */
+#define POW_SHANI_CHUNK 65536ULL
+/* Generic-path iterations between cooperative `found` checks. */
+#define POW_BURST 4096ULL
+
+/* Scans [start_nonce, start_nonce + max_iters) (cyclically). tail holds the
+ * rem trailing prefix bytes; midstate is the compressed prefix state. When
+ * found is non-NULL the scan aborts early once it becomes nonzero. */
+static int solve_range(const uint8_t *tail, size_t rem, size_t prefix_len,
+                       const uint32_t midstate[8], uint32_t difficulty,
+                       uint64_t start_nonce, uint64_t max_iters, int use_shani,
+                       _Atomic int *found, uint64_t *out_nonce, char out_hex[65]) {
+    uint8_t digits[20];
+    size_t digits_len = 0;
+    format_u64(start_nonce, digits, &digits_len);
+    uint64_t nonce = start_nonce;
+    uint64_t remaining = max_iters;
+    while (remaining > 0) {
+        if (found != NULL && atomic_load_explicit(found, memory_order_relaxed) != 0) {
+            return 0;
+        }
+#if defined(__x86_64__) && defined(__linux__)
+        /* Single-block digests with a fixed digit width run fully in SHA-NI. */
+        if (use_shani && difficulty >= 1 && rem + digits_len <= 55) {
+            uint64_t span = pow_digit_cap(digits_len) - nonce + 1;
+            uint64_t chunk = remaining < span ? remaining : span;
+            if (chunk > POW_SHANI_CHUNK) {
+                chunk = POW_SHANI_CHUNK;
+            }
+            uint8_t block[64];
+            uint32_t state[8];
+            uint64_t hit_iter = 0;
+            memset(block, 0, sizeof(block));
+            if (rem > 0) {
+                memcpy(block, tail, rem);
+            }
+            memcpy(block + rem, digits, digits_len);
+            block[rem + digits_len] = 0x80;
+            write_u64_be(block + 56, ((uint64_t)prefix_len + digits_len) * 8u);
+            if (asm_sha256_pow_scan_shani(midstate, block, rem, rem + digits_len,
+                                          difficulty, chunk, &hit_iter, state)) {
+                *out_nonce = nonce + hit_iter;
+                hex_encode_state(state, out_hex);
+                return 1;
+            }
+            nonce += chunk;
+            remaining -= chunk;
+            if (remaining == 0) {
+                break;
+            }
+            format_u64(nonce, digits, &digits_len);
+            continue;
+        }
+#endif
+        uint64_t burst = remaining < POW_BURST ? remaining : POW_BURST;
+        for (uint64_t i = 0; i < burst; ++i) {
+            size_t tail_len = rem + digits_len;
+            uint32_t state[8];
+            memcpy(state, midstate, sizeof(state));
+            uint8_t buf[128];
+            memset(buf, 0, sizeof(buf));
+            if (rem > 0) {
+                memcpy(buf, tail, rem);
+            }
+            memcpy(buf + rem, digits, digits_len);
+            buf[tail_len] = 0x80;
+            uint64_t bitlen = ((uint64_t)prefix_len + digits_len) * 8u;
+            if (tail_len <= 55) {
+                write_u64_be(buf + 56, bitlen);
+                compress_block(state, buf, use_shani);
+            } else {
+                write_u64_be(buf + 120, bitlen);
+                compress_block(state, buf, use_shani);
+                compress_block(state, buf + 64, use_shani);
+            }
+            if (digest_meets_difficulty(state, difficulty)) {
+                *out_nonce = nonce;
+                hex_encode_state(state, out_hex);
+                return 1;
+            }
+            ++nonce;
+            if (nonce == 0) {
+                digits[0] = '0';
+                digits_len = 1;
+            } else {
+                increment_decimal(digits, &digits_len);
+            }
+        }
+        remaining -= burst;
+    }
+    return 0;
+}
+
+#if defined(__linux__)
+#define POW_MAX_WORKERS 16
+
+typedef struct {
+    const uint8_t *tail;
+    size_t rem;
+    size_t prefix_len;
+    const uint32_t *midstate;
+    uint32_t difficulty;
+    int use_shani;
+    uint64_t start_nonce;
+    uint64_t max_iters;
+    _Atomic int *found;
+    uint64_t *out_nonce;
+    char *out_hex;
+} pow_worker_args;
+
+static void *pow_worker(void *arg) {
+    pow_worker_args *w = arg;
+    uint64_t nonce = 0;
+    char hex[65];
+    if (solve_range(w->tail, w->rem, w->prefix_len, w->midstate, w->difficulty,
+                    w->start_nonce, w->max_iters, w->use_shani, w->found,
+                    &nonce, hex)) {
+        int expected = 0;
+        if (atomic_compare_exchange_strong_explicit(w->found, &expected, 1,
+                                                    memory_order_acq_rel,
+                                                    memory_order_acquire)) {
+            *w->out_nonce = nonce;
+            memcpy(w->out_hex, hex, 65);
+        }
+    }
+    return NULL;
+}
+#endif
+
 int rxng_sha256_pow_solve(const uint8_t *prefix, size_t prefix_len,
                           uint32_t difficulty, uint64_t start_nonce,
                           uint64_t max_iters, uint64_t *out_nonce,
@@ -214,44 +366,56 @@ int rxng_sha256_pow_solve(const uint8_t *prefix, size_t prefix_len,
     if (rem > 0) {
         memcpy(tail, prefix + full_blocks * 64, rem);
     }
-    uint8_t digits[20];
-    size_t digits_len = 0;
-    format_u64(start_nonce, digits, &digits_len);
-    uint64_t nonce = start_nonce;
-    for (uint64_t iter = 0; iter < max_iters; ++iter) {
-        size_t tail_len = rem + digits_len;
-        uint32_t state[8];
-        memcpy(state, midstate, sizeof(state));
-        uint8_t buf[128];
-        memset(buf, 0, sizeof(buf));
-        if (rem > 0) {
-            memcpy(buf, tail, rem);
-        }
-        memcpy(buf + rem, digits, digits_len);
-        buf[tail_len] = 0x80;
-        uint64_t bitlen = ((uint64_t)prefix_len + digits_len) * 8u;
-        if (tail_len <= 55) {
-            write_u64_be(buf + 56, bitlen);
-            compress_block(state, buf, use_shani);
-        } else {
-            write_u64_be(buf + 120, bitlen);
-            compress_block(state, buf, use_shani);
-            compress_block(state, buf + 64, use_shani);
-        }
-        if (digest_meets_difficulty(state, difficulty)) {
-            *out_nonce = nonce;
-            hex_encode_state(state, out_hex);
-            return 1;
-        }
-        if (iter + 1 < max_iters) {
-            ++nonce;
-            if (nonce == 0) {
-                digits[0] = '0';
-                digits_len = 1;
-            } else {
-                increment_decimal(digits, &digits_len);
+#if defined(__linux__)
+    if (difficulty >= 5 && max_iters >= 262144ULL) {
+        long ncpu = sysconf(_SC_NPROCESSORS_ONLN);
+        if (ncpu > 1) {
+            int workers = ncpu < POW_MAX_WORKERS ? (int)ncpu : POW_MAX_WORKERS;
+            uint64_t slice = max_iters / (uint64_t)workers;
+            uint64_t extra = max_iters % (uint64_t)workers;
+            pow_worker_args args[POW_MAX_WORKERS];
+            pthread_t threads[POW_MAX_WORKERS];
+            int failed[POW_MAX_WORKERS] = {0};
+            _Atomic int found;
+            atomic_init(&found, 0);
+            uint64_t next = start_nonce;
+            int spawned = 0;
+            for (int t = 0; t < workers; ++t) {
+                uint64_t count = slice + ((uint64_t)t < extra ? 1u : 0u);
+                args[t].tail = tail;
+                args[t].rem = rem;
+                args[t].prefix_len = prefix_len;
+                args[t].midstate = midstate;
+                args[t].difficulty = difficulty;
+                args[t].use_shani = use_shani;
+                args[t].start_nonce = next;
+                args[t].max_iters = count;
+                args[t].found = &found;
+                args[t].out_nonce = out_nonce;
+                args[t].out_hex = out_hex;
+                next += count;
+                if (t > 0) {
+                    if (pthread_create(&threads[spawned], NULL, pow_worker,
+                                       &args[t]) == 0) {
+                        ++spawned;
+                    } else {
+                        failed[t] = 1;
+                    }
+                }
             }
+            pow_worker(&args[0]);
+            for (int t = 1; t < workers; ++t) {
+                if (failed[t]) {
+                    pow_worker(&args[t]);
+                }
+            }
+            for (int i = 0; i < spawned; ++i) {
+                pthread_join(threads[i], NULL);
+            }
+            return atomic_load_explicit(&found, memory_order_acquire) != 0 ? 1 : 0;
         }
     }
-    return 0;
+#endif
+    return solve_range(tail, rem, prefix_len, midstate, difficulty, start_nonce,
+                       max_iters, use_shani, NULL, out_nonce, out_hex);
 }

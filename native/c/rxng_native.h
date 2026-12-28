@@ -46,6 +46,16 @@ uint32_t asm_simhash_hamming_256(const uint64_t a[4], const uint64_t b[4]);
 
 /* x86_64 SHA-NI hardware SHA-256 block compression and PoW inner loop. */
 void asm_sha256_block_shani(uint32_t state[8], const uint8_t block[64]);
+/* Scans single-block SHA-256 PoW nonces on SHA-NI hardware. block holds
+ * the fully padded final block with the current decimal nonce digits at
+ * [digit_start, digit_end_idx); digits are incremented in place, so the
+ * caller must slice ranges so the digit width never rolls over within a
+ * call. Requires 1 <= difficulty <= 64. Returns 1 on a hit and fills
+ * out_iter (iteration index) and out_state (digest words), else 0. */
+int asm_sha256_pow_scan_shani(const uint32_t midstate[8], uint8_t block[64],
+                              size_t digit_start, size_t digit_end_idx,
+                              uint32_t difficulty, uint64_t max_iters,
+                              uint64_t *out_iter, uint32_t out_state[8]);
 #elif defined(__aarch64__) && defined(__linux__)
 /* aarch64 NEON (ASIMD) vector, RRF, and rank-fuse ASM kernels. */
 float asm_dot_f32(const float *a, const float *b, size_t n);

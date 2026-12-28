@@ -67,10 +67,14 @@ fn asm_c11_native_kernels_roundtrip() {
     assert_eq!(iso_ja, "2026-12-25");
     assert_eq!(ffi::date_from_url("https://example.com/blog/2025/04/12/post").as_deref(), Some("2025-04-12"));
 
-    // Hardware SHA-NI (or C11 fallback) PoW solver.
-    let (nonce, hex) = ffi::solve_sha256_pow(b"anubis-challenge-test", 3, 0, 200_000).unwrap();
-    assert!(hex.starts_with("000"), "nonce={nonce} hex={hex}");
+    // Hardware SHA-NI (or C11 fallback) PoW solver: verify both difficulty and exact digest replay.
+    let (nonce, hex) = ffi::solve_sha256_pow(b"anubis-challenge-test", 4, 0, 500_000).unwrap();
+    assert!(hex.starts_with("0000"), "nonce={nonce} hex={hex}");
     assert_eq!(hex.len(), 64);
+    let (replay_nonce, replay_hex) =
+        ffi::solve_sha256_pow(b"anubis-challenge-test", 0, nonce, 1).unwrap();
+    assert_eq!(replay_nonce, nonce);
+    assert_eq!(replay_hex, hex);
 
     // AVX2 RRF batch scoring.
     let mut out = [0.0f64; 5];

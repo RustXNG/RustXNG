@@ -1,6 +1,7 @@
 //! Zero-latency (< 0.05 ms) official documentation, Japanese public portal catalog,
 //! and optional portable `doc-catalog.rxng` binary catalog loader.
 
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -342,10 +343,37 @@ const CATALOG_HEADER_LEN: usize = 24;
 const CATALOG_RECORD_LEN: usize = 32;
 const CATALOG_TOKEN_LEN: usize = 20;
 
+struct CatalogScratch {
+    epoch: u32,
+    seen: Vec<u32>,
+    scores: Vec<f32>,
+    hits: Vec<u8>,
+    touched: Vec<usize>,
+    tok_buf: Vec<u8>,
+    tok_spans: Vec<(u32, u16)>,
+}
+
+impl CatalogScratch {
+    const fn new() -> Self {
+        Self {
+            epoch: 0,
+            seen: Vec::new(),
+            scores: Vec::new(),
+            hits: Vec::new(),
+            touched: Vec::new(),
+            tok_buf: Vec::new(),
+            tok_spans: Vec::new(),
+        }
+    }
+}
+
+thread_local! {
+    static CATALOG_SCRATCH: RefCell<CatalogScratch> =
+        const { RefCell::new(CatalogScratch::new()) };
+}
+
 #[derive(Clone, Copy)]
 struct CatalogToken {
-    tok_off: usize,
-    tok_len: usize,
     post_off: usize,
     post_len: usize,
     df: usize,
@@ -492,29 +520,43 @@ impl ExternalCatalog {
         let data = self.data();
         let base = self.tok_start + idx.checked_mul(CATALOG_TOKEN_LEN)?;
         Some(CatalogToken {
-            tok_off: read_u32_le(data, base)? as usize,
-            tok_len: read_u32_le(data, base + 4)? as usize,
             post_off: read_u32_le(data, base + 8)? as usize,
             post_len: read_u32_le(data, base + 12)? as usize,
             df: read_u32_le(data, base + 16)? as usize,
         })
     }
 
-    fn find_token(&self, needle: &str) -> Option<CatalogToken> {
-        let needle = needle.as_bytes();
-        let mut lo = 0usize;
+    #[inline]
+    fn raw_token_key(&self, idx: usize) -> Option<(usize, usize)> {
+        let data = self.data();
+        let base = self.tok_start + idx.checked_mul(CATALOG_TOKEN_LEN)?;
+        Some((
+            read_u32_le(data, base)? as usize,
+            read_u32_le(data, base + 4)? as usize,
+        ))
+    }
+
+    fn find_token_from(&self, needle: &[u8], start_lo: usize) -> Result<(usize, CatalogToken), usize> {
+        let mut lo = start_lo.min(self.token_count);
         let mut hi = self.token_count;
         while lo < hi {
             let mid = lo + (hi - lo) / 2;
-            let token = self.token_at(mid)?;
-            let candidate = self.raw_str(token.tok_off, token.tok_len);
+            let Some((tok_off, tok_len)) = self.raw_token_key(mid) else {
+                return Err(lo);
+            };
+            let candidate = self.raw_str(tok_off, tok_len);
             match candidate.cmp(needle) {
                 std::cmp::Ordering::Less => lo = mid + 1,
                 std::cmp::Ordering::Greater => hi = mid,
-                std::cmp::Ordering::Equal => return Some(token),
+                std::cmp::Ordering::Equal => {
+                    return match self.token_at(mid) {
+                        Some(tok) => Ok((mid, tok)),
+                        None => Err(lo),
+                    };
+                }
             }
         }
-        None
+        Err(lo)
     }
 
     fn record_field(&self, rec_id: usize, field: usize) -> &[u8] {
@@ -533,106 +575,157 @@ impl ExternalCatalog {
         if self.record_count == 0 || max_results == 0 {
             return Vec::new();
         }
-        let mut tokens = catalog_tokens(query);
-        tokens.retain(|t| !is_query_stop(t));
-        tokens.sort();
-        tokens.dedup();
-        if tokens.is_empty() {
-            return Vec::new();
-        }
-        tokens.truncate(16);
-
-        let data = self.data();
         let n = self.record_count;
-        let mut scores = vec![0.0f32; n];
-        let mut hits = vec![0u8; n];
-        let mut touched: Vec<usize> = Vec::new();
-        for tok in &tokens {
-            let Some(view) = self.find_token(tok) else {
-                continue;
-            };
-            if view.post_len == 0 {
-                continue;
+        let data = self.data();
+        let limit = max_results.clamp(1, 5);
+
+        CATALOG_SCRATCH.with_borrow_mut(|scratch| {
+            extract_tokens(query, &mut scratch.tok_buf, &mut scratch.tok_spans);
+            if scratch.tok_spans.is_empty() {
+                return Vec::new();
             }
-            let df = view.df.max(1) as f32;
-            let weight = (1.0 + n as f32 / (df + 1.0)).ln();
-            let end = self
-                .post_start
-                .saturating_add(view.post_off)
-                .saturating_add(view.post_len);
-            let mut pos = self.post_start.saturating_add(view.post_off);
-            let mut prev = 0u32;
-            let mut first = true;
-            while pos < end {
-                let mut v = 0u32;
-                let mut shift = 0u32;
-                loop {
-                    if pos >= end {
-                        break;
+            if scratch.tok_spans.len() > 1 {
+                let buf = &scratch.tok_buf;
+                scratch.tok_spans.sort_unstable_by(|&(a_off, a_len), &(b_off, b_len)| {
+                    let a = &buf[a_off as usize..a_off as usize + a_len as usize];
+                    let b = &buf[b_off as usize..b_off as usize + b_len as usize];
+                    a.cmp(b)
+                });
+                scratch.tok_spans.dedup_by(|a, b| {
+                    let sa = &buf[a.0 as usize..a.0 as usize + a.1 as usize];
+                    let sb = &buf[b.0 as usize..b.0 as usize + b.1 as usize];
+                    sa == sb
+                });
+                scratch.tok_spans.truncate(16);
+            }
+
+            // Bump generation stamp; clear `seen` only on u32 wrap-around.
+            scratch.epoch = scratch.epoch.wrapping_add(1);
+            if scratch.epoch == 0 {
+                scratch.seen.fill(0);
+                scratch.epoch = 1;
+            }
+            let epoch = scratch.epoch;
+            if scratch.seen.len() < n {
+                scratch.seen.resize(n, 0);
+                scratch.scores.resize(n, 0.0);
+                scratch.hits.resize(n, 0);
+            }
+            scratch.touched.clear();
+
+            let CatalogScratch {
+                seen,
+                scores,
+                hits,
+                touched,
+                tok_buf,
+                tok_spans,
+                ..
+            } = scratch;
+            let seen = &mut seen[..n];
+            let scores = &mut scores[..n];
+            let hits = &mut hits[..n];
+
+            let mut token_lo = 0usize;
+            for &(off, len) in tok_spans.iter() {
+                let tok = &tok_buf[off as usize..off as usize + len as usize];
+                let view = match self.find_token_from(tok, token_lo) {
+                    Ok((idx, view)) => {
+                        token_lo = idx + 1;
+                        view
                     }
-                    let b = data[pos];
-                    pos += 1;
-                    v |= ((b & 0x7f) as u32) << shift;
-                    if b & 0x80 == 0 {
-                        break;
-                    }
-                    shift += 7;
-                    if shift >= 35 {
-                        break;
-                    }
-                }
-                let id = if first {
-                    first = false;
-                    v
-                } else {
-                    match prev.checked_add(v) {
-                        Some(id) => id,
-                        None => break,
+                    Err(ins) => {
+                        token_lo = ins;
+                        continue;
                     }
                 };
-                prev = id;
-                let idx = id as usize;
-                if idx < n {
-                    if hits[idx] == 0 {
-                        touched.push(idx);
+                if view.post_len == 0 {
+                    continue;
+                }
+                let Some(post_start) = self.post_start.checked_add(view.post_off) else {
+                    continue;
+                };
+                let Some(post_end) = post_start.checked_add(view.post_len) else {
+                    continue;
+                };
+                let Some(posting) = data.get(post_start..post_end) else {
+                    continue;
+                };
+
+                let df = view.df.max(1) as f32;
+                let weight = (1.0 + n as f32 / (df + 1.0)).ln();
+                let mut pos = 0usize;
+                let mut prev = 0u32;
+                while pos < posting.len() {
+                    let b = posting[pos];
+                    pos += 1;
+                    let v = if b < 0x80 {
+                        b as u32
+                    } else {
+                        decode_varint_tail(posting, &mut pos, b)
+                    };
+                    let Some(id) = prev.checked_add(v) else {
+                        break;
+                    };
+                    prev = id;
+                    let idx = id as usize;
+                    if idx < n {
+                        if seen[idx] != epoch {
+                            seen[idx] = epoch;
+                            scores[idx] = weight;
+                            hits[idx] = 1;
+                            touched.push(idx);
+                        } else {
+                            scores[idx] += weight;
+                            hits[idx] = hits[idx].saturating_add(1);
+                        }
                     }
-                    hits[idx] = hits[idx].saturating_add(1);
-                    scores[idx] += weight;
                 }
             }
-        }
-        if tokens.len() >= 2 {
-            touched.retain(|&idx| hits[idx] >= 2);
-        }
-        if touched.is_empty() {
-            return Vec::new();
-        }
-        touched.sort_unstable_by(|&a, &b| {
-            hits[b]
-                .cmp(&hits[a])
-                .then_with(|| scores[b].total_cmp(&scores[a]))
-                .then_with(|| a.cmp(&b))
-        });
-        touched.truncate(max_results.clamp(1, 5));
-        touched
-            .into_iter()
-            .enumerate()
-            .map(|(rank_idx, rec_id)| {
+
+            let min_hits: u8 = if tok_spans.len() >= 2 { 2 } else { 1 };
+            let mut top = [0usize; 5];
+            let mut top_len = 0usize;
+            for &idx in touched.iter() {
+                if hits[idx] < min_hits {
+                    continue;
+                }
+                if top_len < limit {
+                    top[top_len] = idx;
+                    top_len += 1;
+                    let mut i = top_len - 1;
+                    while i > 0 && rank_better(top[i], top[i - 1], hits, scores) {
+                        top.swap(i, i - 1);
+                        i -= 1;
+                    }
+                } else if rank_better(idx, top[limit - 1], hits, scores) {
+                    top[limit - 1] = idx;
+                    let mut i = limit - 1;
+                    while i > 0 && rank_better(top[i], top[i - 1], hits, scores) {
+                        top.swap(i, i - 1);
+                        i -= 1;
+                    }
+                }
+            }
+            if top_len == 0 {
+                return Vec::new();
+            }
+
+            let mut out = Vec::with_capacity(top_len);
+            for (rank_idx, &rec_id) in top[..top_len].iter().enumerate() {
                 let url = std::str::from_utf8(self.record_field(rec_id, 0))
                     .unwrap_or("")
                     .to_owned();
                 let title = std::str::from_utf8(self.record_field(rec_id, 1))
                     .unwrap_or("")
                     .to_owned();
-                let aliases = std::str::from_utf8(self.record_field(rec_id, 2))
-                    .unwrap_or("")
-                    .to_owned();
+                let aliases = std::str::from_utf8(self.record_field(rec_id, 2)).unwrap_or("");
                 let content = if aliases.is_empty() {
                     title.clone()
                 } else {
                     format!("{title} — {aliases}")
                 };
-                (
+                out.push((
                     scores[rec_id] as f64,
                     RawResult {
                         url,
@@ -644,38 +737,136 @@ impl ExternalCatalog {
                         host_hint: String::new(),
                         is_second_query: false,
                     },
-                )
-            })
-            .collect()
+                ));
+            }
+            out
+        })
     }
 }
 
-fn catalog_tokens(text: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut current = String::new();
-    for ch in text.chars().flat_map(char::to_lowercase) {
-        if ch.is_alphanumeric() || ch == '_' {
-            current.push(ch);
-        } else {
-            if current.chars().count() >= 2 && current.chars().count() <= 64 {
-                out.push(std::mem::take(&mut current));
-            } else {
-                current.clear();
-            }
+#[inline]
+fn rank_better(a: usize, b: usize, hits: &[u8], scores: &[f32]) -> bool {
+    match hits[a].cmp(&hits[b]) {
+        std::cmp::Ordering::Greater => true,
+        std::cmp::Ordering::Less => false,
+        std::cmp::Ordering::Equal => match scores[a].total_cmp(&scores[b]) {
+            std::cmp::Ordering::Greater => true,
+            std::cmp::Ordering::Less => false,
+            std::cmp::Ordering::Equal => a < b,
+        },
+    }
+}
+
+#[inline]
+fn decode_varint_tail(posting: &[u8], pos: &mut usize, first: u8) -> u32 {
+    let mut v = (first & 0x7f) as u32;
+    let mut shift = 7u32;
+    while *pos < posting.len() {
+        let b = posting[*pos];
+        *pos += 1;
+        v |= ((b & 0x7f) as u32) << shift;
+        if b & 0x80 == 0 {
+            break;
+        }
+        shift += 7;
+        if shift >= 35 {
+            break;
         }
     }
-    if current.chars().count() >= 2 && current.chars().count() <= 64 {
-        out.push(current);
-    }
-    out
+    v
 }
 
-fn is_query_stop(tok: &str) -> bool {
+#[inline]
+fn push_token_if_valid(bytes: &[u8], tok_buf: &mut Vec<u8>, tok_spans: &mut Vec<(u32, u16)>) {
+    if !is_query_stop_bytes(bytes) {
+        let off = tok_buf.len() as u32;
+        tok_buf.extend_from_slice(bytes);
+        tok_spans.push((off, bytes.len() as u16));
+    }
+}
+
+fn extract_tokens(text: &str, tok_buf: &mut Vec<u8>, tok_spans: &mut Vec<(u32, u16)>) {
+    tok_buf.clear();
+    tok_spans.clear();
+    let mut cur = [0u8; 256];
+    if text.is_ascii() {
+        let mut len = 0usize;
+        for &b in text.as_bytes() {
+            let lc = b.to_ascii_lowercase();
+            if lc.is_ascii_alphanumeric() || lc == b'_' {
+                if len < 64 {
+                    cur[len] = lc;
+                    len += 1;
+                } else {
+                    len = 65;
+                }
+            } else {
+                if (2..=64).contains(&len) {
+                    push_token_if_valid(&cur[..len], tok_buf, tok_spans);
+                }
+                len = 0;
+            }
+        }
+        if (2..=64).contains(&len) {
+            push_token_if_valid(&cur[..len], tok_buf, tok_spans);
+        }
+        return;
+    }
+
+    let mut byte_len = 0usize;
+    let mut char_count = 0usize;
+    for ch in text.chars().flat_map(char::to_lowercase) {
+        if ch.is_alphanumeric() || ch == '_' {
+            if char_count < 64 {
+                let encoded = ch.encode_utf8(&mut cur[byte_len..]);
+                byte_len += encoded.len();
+                char_count += 1;
+            } else {
+                char_count = 65;
+            }
+        } else {
+            if (2..=64).contains(&char_count) {
+                push_token_if_valid(&cur[..byte_len], tok_buf, tok_spans);
+            }
+            byte_len = 0;
+            char_count = 0;
+        }
+    }
+    if (2..=64).contains(&char_count) {
+        push_token_if_valid(&cur[..byte_len], tok_buf, tok_spans);
+    }
+}
+
+fn is_query_stop_bytes(tok: &[u8]) -> bool {
     matches!(
         tok,
-        "a" | "an" | "and" | "are" | "as" | "at" | "be" | "by" | "for" | "from" | "how" | "in"
-            | "is" | "it" | "of" | "on" | "or" | "that" | "the" | "this" | "to" | "what" | "when"
-            | "where" | "which" | "who" | "why" | "with"
+        b"a" | b"an"
+            | b"and"
+            | b"are"
+            | b"as"
+            | b"at"
+            | b"be"
+            | b"by"
+            | b"for"
+            | b"from"
+            | b"how"
+            | b"in"
+            | b"is"
+            | b"it"
+            | b"of"
+            | b"on"
+            | b"or"
+            | b"that"
+            | b"the"
+            | b"this"
+            | b"to"
+            | b"what"
+            | b"when"
+            | b"where"
+            | b"which"
+            | b"who"
+            | b"why"
+            | b"with"
     )
 }
 
@@ -826,6 +1017,141 @@ mod tests {
         out
     }
 
+    fn build_catalog(records: &[(&str, &str, &str, &[&str])]) -> Vec<u8> {
+        let mut blob = Vec::new();
+        let mut intern = |text: &str| -> (u32, u32) {
+            let off = blob.len() as u32;
+            blob.extend_from_slice(text.as_bytes());
+            (off, text.len() as u32)
+        };
+
+        let mut rec_table = Vec::new();
+        let mut postings_map: std::collections::BTreeMap<Vec<u8>, Vec<u32>> =
+            std::collections::BTreeMap::new();
+        for (doc_id, &(url, title, aliases, toks)) in records.iter().enumerate() {
+            for (off, len) in [
+                intern(url),
+                intern(title),
+                intern(aliases),
+                intern("en"),
+            ] {
+                put_u32(&mut rec_table, off);
+                put_u32(&mut rec_table, len);
+            }
+            for &tok in toks {
+                postings_map
+                    .entry(tok.as_bytes().to_vec())
+                    .or_default()
+                    .push(doc_id as u32);
+            }
+        }
+
+        let mut token_table = Vec::new();
+        let mut postings = Vec::new();
+        for (tok, mut doc_ids) in postings_map {
+            doc_ids.sort_unstable();
+            doc_ids.dedup();
+            let tok_off = blob.len() as u32;
+            blob.extend_from_slice(&tok);
+            let tok_len = tok.len() as u32;
+            let post_off = postings.len() as u32;
+            let mut prev = 0u32;
+            for (i, &id) in doc_ids.iter().enumerate() {
+                let mut delta = if i == 0 { id } else { id - prev };
+                prev = id;
+                while delta >= 0x80 {
+                    postings.push(((delta & 0x7f) as u8) | 0x80);
+                    delta >>= 7;
+                }
+                postings.push(delta as u8);
+            }
+            let post_len = postings.len() as u32 - post_off;
+            put_u32(&mut token_table, tok_off);
+            put_u32(&mut token_table, tok_len);
+            put_u32(&mut token_table, post_off);
+            put_u32(&mut token_table, post_len);
+            put_u32(&mut token_table, doc_ids.len() as u32);
+        }
+
+        let token_count = (token_table.len() / CATALOG_TOKEN_LEN) as u32;
+        let mut out = Vec::new();
+        out.extend_from_slice(CATALOG_MAGIC);
+        put_u32(&mut out, records.len() as u32);
+        put_u32(&mut out, blob.len() as u32);
+        put_u32(&mut out, token_count);
+        put_u32(&mut out, postings.len() as u32);
+        out.extend_from_slice(&blob);
+        out.extend_from_slice(&rec_table);
+        out.extend_from_slice(&token_table);
+        out.extend_from_slice(&postings);
+        out
+    }
+
+    fn snapshot_results(hits: &[(f64, RawResult)]) -> Vec<(u64, String, String, String, usize)> {
+        hits.iter()
+            .map(|(score, r)| {
+                (
+                    score.to_bits(),
+                    r.url.clone(),
+                    r.title.clone(),
+                    r.content.clone(),
+                    r.position,
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn epoch_wraparound_bit_identical_zero_leakage() {
+        // Seed small scratch first to exercise resize on a larger catalog too.
+        let small = ExternalCatalog::from_bytes(fixture_catalog()).expect("small fixture");
+        assert_eq!(small.search_scored("tokio select", 4).len(), 1);
+
+        let mut records: Vec<(&str, &str, &str, &[&str])> = vec![
+            ("https://docs.example.org/tokio-select", "Tokio select", "tokio", &["tokio", "select"]),
+            ("https://docs.example.org/tokio-spawn", "Tokio spawn", "tokio", &["tokio", "spawn"]),
+            ("https://docs.example.org/rust-pin", "Rust pin", "rust", &["rust", "pin"]),
+        ];
+        // Pad >130 records so doc 190 exercises multi-byte varint deltas.
+        for _ in 0..187 {
+            records.push(("https://docs.example.org/filler", "Filler", "", &["filler"]));
+        }
+        records.push((
+            "https://docs.example.org/tokio-select-deep",
+            "Tokio select deep",
+            "日本語",
+            &["tokio", "select", "rust", "pin", "日本語"],
+        ));
+
+        let catalog = ExternalCatalog::from_bytes(build_catalog(&records)).expect("large fixture");
+        let base_select = snapshot_results(&catalog.search_scored("tokio select", 5));
+        let base_spawn = snapshot_results(&catalog.search_scored("tokio spawn", 5));
+        let base_pin = snapshot_results(&catalog.search_scored("rust pin", 5));
+        let base_single = snapshot_results(&catalog.search_scored("spawn", 5));
+        let base_unicode = snapshot_results(&catalog.search_scored("Tokio, SELECT! 日本語", 5));
+        assert_eq!(base_select.len(), 2);
+        assert_eq!(base_spawn.len(), 1);
+        assert_eq!(base_pin.len(), 2);
+        assert_eq!(base_single.len(), 1);
+        assert_eq!(base_unicode.len(), 2);
+        assert_eq!(base_unicode[0].1, "https://docs.example.org/tokio-select-deep");
+
+        // Force wrap-around sequence: u32::MAX - 1 -> u32::MAX -> 0 -> 1 -> 2.
+        CATALOG_SCRATCH.with_borrow_mut(|s| s.epoch = u32::MAX - 2);
+        assert_eq!(snapshot_results(&catalog.search_scored("tokio select", 5)), base_select);
+        assert_eq!(snapshot_results(&catalog.search_scored("tokio spawn", 5)), base_spawn);
+        assert_eq!(snapshot_results(&catalog.search_scored("rust pin", 5)), base_pin);
+        assert!(catalog.search_scored("nonexistent", 5).is_empty());
+        assert_eq!(snapshot_results(&catalog.search_scored("Tokio, SELECT! 日本語", 5)), base_unicode);
+
+        // Repeat wrap-around right on a non-matching query to verify no stale hits survive.
+        CATALOG_SCRATCH.with_borrow_mut(|s| s.epoch = u32::MAX - 1);
+        assert_eq!(snapshot_results(&catalog.search_scored("tokio select", 5)), base_select);
+        assert!(catalog.search_scored("nonexistent", 5).is_empty());
+        assert_eq!(snapshot_results(&catalog.search_scored("spawn", 5)), base_single);
+        assert!(catalog.search_scored("the and of", 5).is_empty());
+    }
+
     #[test]
     fn binary_catalog_roundtrip_search() {
         let bytes = fixture_catalog();
@@ -857,14 +1183,46 @@ mod tests {
         }
         let catalog = ExternalCatalog::load_path(Path::new(&path)).expect("load env catalog");
         assert!(catalog.record_count >= 100_000);
-        let started = std::time::Instant::now();
-        let hits = catalog.search_scored("nginx try_files", 8);
-        let elapsed_us = started.elapsed().as_micros();
-        assert!(!hits.is_empty());
+        let queries = [
+            "nginx server",
+            "tokio select",
+            "rust pin",
+            "python asyncio",
+            "git rebase",
+            "docker build",
+            "kubernetes pod",
+            "postgres index",
+            "sqlite wal",
+            "systemd timer",
+        ];
+        // Warm thread-local buffers once before measuring.
+        for q in queries {
+            let hits = catalog.search_scored(q, 8);
+            assert!(!hits.is_empty(), "expected hits for {q}");
+        }
+
+        const ITERS: usize = 1_000;
+        let mut latencies_ns = Vec::with_capacity(ITERS);
+        for i in 0..ITERS {
+            let q = queries[i % queries.len()];
+            let started = std::time::Instant::now();
+            let hits = catalog.search_scored(q, 8);
+            let elapsed_ns = started.elapsed().as_nanos() as u64;
+            std::hint::black_box(&hits);
+            latencies_ns.push(elapsed_ns);
+        }
+        latencies_ns.sort_unstable();
+        let median_ns = latencies_ns[ITERS / 2];
+        let p95_ns = latencies_ns[(ITERS * 95) / 100];
+        let median_us = median_ns as f64 / 1_000.0;
+        let p95_us = p95_ns as f64 / 1_000.0;
         eprintln!(
-            "catalog records={} search_us={} first={}",
-            catalog.record_count, elapsed_us, hits[0].1.url
+            "catalog records={} queries={} median_us={:.2} p95_us={:.2}",
+            catalog.record_count, ITERS, median_us, p95_us
         );
-        assert!(elapsed_us < 2_000, "search took {elapsed_us} us");
+        #[cfg(not(debug_assertions))]
+        assert!(median_us < 25.0, "median search took {median_us:.2} us");
+        #[cfg(debug_assertions)]
+        assert!(median_us < 2_000.0, "debug median search took {median_us:.2} us");
     }
 }

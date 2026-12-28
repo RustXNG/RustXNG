@@ -248,7 +248,35 @@ asm_rrf_score_batch_f64:
     vpcmpeqd %xmm4, %xmm4, %xmm4
     vpslld  $31, %xmm4, %xmm4
     movq    %rcx, %r9
+    andq    $-8, %r9
+    testq   %r9, %r9
+    jz      .Lrrf_vec4
+.Lrrf_loop8:
+    /* Two independent divide chains overlap in the FP divider. */
+    vpxor   (%rdi,%rax,4), %xmm4, %xmm1
+    vcvtdq2pd %xmm1, %ymm1
+    vaddpd  %ymm3, %ymm1, %ymm1
+    vaddpd  %ymm1, %ymm0, %ymm1
+    vmovupd (%rsi,%rax,8), %ymm2
+    vdivpd  %ymm1, %ymm2, %ymm2
+    vpxor   16(%rdi,%rax,4), %xmm4, %xmm5
+    vcvtdq2pd %xmm5, %ymm5
+    vaddpd  %ymm3, %ymm5, %ymm5
+    vaddpd  %ymm5, %ymm0, %ymm5
+    vmovupd 32(%rsi,%rax,8), %ymm6
+    vdivpd  %ymm5, %ymm6, %ymm6
+    vmulpd  (%rdx,%rax,8), %ymm2, %ymm2
+    vmovupd %ymm2, (%r8,%rax,8)
+    vmulpd  32(%rdx,%rax,8), %ymm6, %ymm6
+    vmovupd %ymm6, 32(%r8,%rax,8)
+    addq    $8, %rax
+    cmpq    %r9, %rax
+    jb      .Lrrf_loop8
+.Lrrf_vec4:
+    movq    %rcx, %r9
     andq    $-4, %r9
+    cmpq    %r9, %rax
+    jae     .Lrrf_tail
 .Lrrf_loop:
     /* Undo the signed conversion bias exactly before adding a fractional k. */
     vpxor   (%rdi,%rax,4), %xmm4, %xmm1
