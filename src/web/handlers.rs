@@ -8,6 +8,7 @@ use axum::response::{IntoResponse, Redirect, Response};
 use serde::Deserialize;
 
 use super::limiter::{ClientAddr, LimiterVerdict};
+use super::personalization::{self, History, LICENSES, Profile, TOPICS};
 use super::preferences::{
     ENGINES_SHOWN, IMAGE_PROXY_SHOWN, PLUGINS_SHOWN, Preferences, join_list, split_list,
 };
@@ -96,6 +97,7 @@ pub async fn index(
     State(state): State<AppState>,
     Query(params): Query<SearchParams>,
     peer: ClientAddr,
+    method: Method,
     headers: HeaderMap,
 ) -> Response {
     if params
@@ -104,7 +106,7 @@ pub async fn index(
         .map(|query| !query.trim().is_empty())
         .unwrap_or(false)
     {
-        return run_search(state, params, headers, peer).await;
+        return run_search(state, params, headers, peer, method).await;
     }
     let mode = params
         .mode
@@ -118,9 +120,10 @@ pub async fn search_get(
     State(state): State<AppState>,
     Query(params): Query<SearchParams>,
     peer: ClientAddr,
+    method: Method,
     headers: HeaderMap,
 ) -> Response {
-    run_search(state, params, headers, peer).await
+    run_search(state, params, headers, peer, method).await
 }
 
 /// `POST /search`.
@@ -142,7 +145,7 @@ pub async fn search_post(
             .insert(header::CONTENT_TYPE, content_type.clone());
     }
     match Form::<SearchParams>::from_request(form, &state).await {
-        Ok(Form(params)) => run_search(state, params, headers, peer).await,
+        Ok(Form(params)) => run_search(state, params, headers, peer, Method::POST).await,
         Err(rejection)
             if parse_form(&String::from_utf8_lossy(&body))
                 .iter()
@@ -261,6 +264,7 @@ async fn run_search(
     params: SearchParams,
     headers: HeaderMap,
     peer: ClientAddr,
+    method: Method,
 ) -> Response {
     let searcher = state.searcher.clone();
     let settings = searcher.settings.clone();
@@ -460,6 +464,9 @@ async fn run_search(
         mode,
     };
 
+    if format == "html" && preferences.profile != Profile::default() && request.is_single_source() {
+        preferences.profile = Profile::default();
+    }
     let response = searcher.search(request).await;
     if let Some(error) = &response.error {
         return reject(StatusCode::BAD_REQUEST, error);
@@ -506,15 +513,37 @@ async fn run_search(
         }
         "csv" => super::feeds::csv_response(&response),
         "rss" => super::feeds::rss_response(&state, &response, &raw_query),
-        _ => results_page(
-            &state,
-            &preferences,
-            pinned_theme,
-            &response,
-            &params,
-            &categories,
-            &engines,
-        ),
+        _ => {
+            let mut response = response;
+            let next = personalization::rerank(
+                preferences.profile,
+                preferences.history,
+                &mut response.results,
+            );
+            let mut page = results_page(
+                &state,
+                &preferences,
+                pinned_theme,
+                &response,
+                &params,
+                &categories,
+                &engines,
+            );
+            let secure = is_https_request(&state, &headers, peer.0);
+            if preferences.profile.automatic
+                && response.pageno <= 1
+                && method != Method::HEAD
+                && next != preferences.history
+                && accepts_history_origin(&state, &headers, secure)
+                && !headers.contains_key("sec-purpose")
+                && !headers.contains_key("purpose")
+                && !headers.contains_key("x-moz")
+                && !headers.contains_key("x-purpose")
+            {
+                set_history(&mut page, next, secure);
+            }
+            private_page(page)
+        }
     }
 }
 
@@ -637,6 +666,7 @@ fn results_page(
 
     let autocomplete = autocomplete_for(state, mode, &preferences.autocomplete, params);
     let template = ResultsTemplate {
+        personalized: preferences.profile != Profile::default(),
         instance_name: state.settings().general.instance_name.clone(),
         version: VERSION.to_string(),
         query: response.search_query.clone(),
@@ -936,7 +966,26 @@ pub async fn preferences_get(State(state): State<AppState>, headers: HeaderMap) 
         ],
         &preferences.method,
     );
-    render(PreferencesTemplate {
+    let topics = TOPICS
+        .into_iter()
+        .zip(preferences.profile.priorities)
+        .map(|((key, label), priority)| (key, label, priority))
+        .collect();
+    let licenses = super::select_options(
+        LICENSES
+            .iter()
+            .map(|&id| {
+                (
+                    id.to_owned(),
+                    if id.is_empty() { "No preference" } else { id }.to_owned(),
+                )
+            })
+            .collect(),
+        preferences.profile.license,
+    );
+    private_page(render(PreferencesTemplate {
+        topics,
+        licenses,
         instance_name: settings.general.instance_name.clone(),
         version: VERSION.to_string(),
         preferences,
@@ -953,10 +1002,33 @@ pub async fn preferences_get(State(state): State<AppState>, headers: HeaderMap) 
         disabled_engines,
         enabled_plugins,
         disabled_plugins,
+    }))
+}
+
+fn expected_origin_matches(
+    state: &AppState,
+    headers: &HeaderMap,
+    origin_value: &[u8],
+    is_https: bool,
+) -> bool {
+    let has_configured_base =
+        state.base_url.is_some() || state.settings().server.base_url.is_some();
+    if !has_configured_base && let Some(host) = headers.get(header::HOST) {
+        let Ok(host) = host.to_str() else {
+            return false;
+        };
+        let scheme = if is_https { "https" } else { "http" };
+        return url::Url::parse(&format!("{scheme}://{host}")).is_ok_and(|url| {
+            origin_value.eq_ignore_ascii_case(url.origin().ascii_serialization().as_bytes())
+        });
+    }
+    url::Url::parse(&state.base_url()).is_ok_and(|url| {
+        matches!(url.scheme(), "http" | "https")
+            && origin_value.eq_ignore_ascii_case(url.origin().ascii_serialization().as_bytes())
     })
 }
 
-fn accepts_preference_origin(state: &AppState, headers: &HeaderMap) -> bool {
+fn accepts_preference_origin(state: &AppState, headers: &HeaderMap, is_https: bool) -> bool {
     if headers
         .get_all("sec-fetch-site")
         .iter()
@@ -971,30 +1043,134 @@ fn accepts_preference_origin(state: &AppState, headers: &HeaderMap) -> bool {
     if origins.next().is_some() {
         return false;
     }
-    let target = match (
-        state.settings().server.base_url.as_ref(),
-        headers.get(header::HOST),
-    ) {
-        (None, Some(host)) => {
-            let Ok(host) = host.to_str() else {
-                return false;
-            };
-            format!("http://{host}")
-        }
-        _ => state.base_url(),
-    };
-    url::Url::parse(&target).is_ok_and(|url| {
-        matches!(url.scheme(), "http" | "https")
-            && origin
-                .as_bytes()
-                .eq_ignore_ascii_case(url.origin().ascii_serialization().as_bytes())
-    })
+    expected_origin_matches(state, headers, origin.as_bytes(), is_https)
 }
 
-fn preference_redirect(preferences: &Preferences) -> Response {
+/// Requires positive same-origin evidence before mutating `rank_history` on GET.
+fn accepts_history_origin(state: &AppState, headers: &HeaderMap, is_https: bool) -> bool {
+    let sites: Vec<_> = headers.get_all("sec-fetch-site").iter().collect();
+    let has_same_origin_site = if sites.is_empty() {
+        false
+    } else if sites
+        .iter()
+        .all(|site| site.as_bytes().eq_ignore_ascii_case(b"same-origin"))
+    {
+        true
+    } else if sites.iter().all(|site| {
+        site.as_bytes().eq_ignore_ascii_case(b"same-origin")
+            || site.as_bytes().eq_ignore_ascii_case(b"none")
+    }) {
+        // `none` alone is not same-origin evidence; require Origin or Referer below.
+        false
+    } else {
+        // Reject cross-site, same-site, and unknown fetch metadata.
+        return false;
+    };
+
+    let mut origins = headers.get_all(header::ORIGIN).iter();
+    let mut has_matching_origin = false;
+    if let Some(origin) = origins.next() {
+        if origins.next().is_some()
+            || !expected_origin_matches(state, headers, origin.as_bytes(), is_https)
+        {
+            return false;
+        }
+        has_matching_origin = true;
+    }
+
+    let has_matching_referer = match headers.get(header::REFERER).and_then(|v| v.to_str().ok()) {
+        Some(referer) => url::Url::parse(referer).is_ok_and(|url| {
+            matches!(url.scheme(), "http" | "https")
+                && expected_origin_matches(
+                    state,
+                    headers,
+                    url.origin().ascii_serialization().as_bytes(),
+                    is_https,
+                )
+        }),
+        None => false,
+    };
+    if headers.contains_key(header::REFERER) && !has_matching_referer {
+        return false;
+    }
+
+    has_same_origin_site || has_matching_origin || has_matching_referer
+}
+
+fn is_https_request(state: &AppState, headers: &HeaderMap, peer: Option<std::net::IpAddr>) -> bool {
+    if state.base_url().starts_with("https://") {
+        return true;
+    }
+    if !peer.is_some_and(|ip| state.limiter.is_trusted_proxy(ip)) {
+        return false;
+    }
+    // Use the rightmost header line and rightmost hop (appended by the trusted proxy).
+    if let Some(last_proto) = headers
+        .get_all("x-forwarded-proto")
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|line| line.split(','))
+        .map(str::trim)
+        .rfind(|hop| !hop.is_empty())
+    {
+        return last_proto.eq_ignore_ascii_case("https");
+    }
+    headers
+        .get_all("forwarded")
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|line| line.split(','))
+        .map(str::trim)
+        .rfind(|entry| !entry.is_empty())
+        .is_some_and(|entry| {
+            entry.split(';').any(|param| {
+                param.trim().split_once('=').is_some_and(|(k, v)| {
+                    k.trim().eq_ignore_ascii_case("proto")
+                        && v.trim().trim_matches('"').eq_ignore_ascii_case("https")
+                })
+            })
+        })
+}
+
+fn private_page(mut page: Response) -> Response {
+    page.headers_mut().insert(
+        header::CACHE_CONTROL,
+        header::HeaderValue::from_static("private, no-store"),
+    );
+    page
+}
+
+fn set_history(response: &mut Response, history: History, secure: bool) {
+    let (value, age) = if history == History::default() {
+        (String::new(), 0)
+    } else {
+        (history.encode(), 30 * 86400)
+    };
+    let secure_attr = if secure { "; Secure" } else { "" };
+    let cookie = format!(
+        "{}={value}; Path=/; Max-Age={age}; SameSite=Lax; HttpOnly{secure_attr}",
+        super::preferences::HISTORY
+    );
+    response
+        .headers_mut()
+        .append(header::SET_COOKIE, cookie.parse().expect("hex history"));
+}
+
+fn preference_redirect(preferences: &Preferences, clear_history: bool, secure: bool) -> Response {
     let mut response = Redirect::to("/preferences").into_response();
+    if clear_history {
+        set_history(&mut response, History::default(), secure);
+    }
+    let secure_attr = if secure { "; Secure" } else { "" };
     for (name, value) in preferences.to_cookies() {
-        let cookie = format!("{name}={value}; Path=/; Max-Age=31536000; SameSite=Lax");
+        let http_only = if name == super::preferences::PROFILE {
+            "; HttpOnly"
+        } else {
+            ""
+        };
+        let cookie = format!(
+            "{name}={value}; Path=/; Max-Age=31536000; SameSite=Lax{http_only}{secure_attr}"
+        );
         if let Ok(value) = cookie.parse() {
             response.headers_mut().append(header::SET_COOKIE, value);
         }
@@ -1005,10 +1181,12 @@ fn preference_redirect(preferences: &Preferences) -> Response {
 /// `POST /preferences`.
 pub async fn preferences_post(
     State(state): State<AppState>,
+    peer: ClientAddr,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    if !accepts_preference_origin(&state, &headers) {
+    let secure = is_https_request(&state, &headers, peer.0);
+    if !accepts_preference_origin(&state, &headers, secure) {
         return StatusCode::FORBIDDEN.into_response();
     }
     let settings = state.settings();
@@ -1024,13 +1202,27 @@ pub async fn preferences_post(
             .map(|(_, value)| value.clone())
             .collect()
     };
-
     if value("action").as_deref() == Some("reset") {
         let defaults = Preferences::from_settings(settings);
-        return preference_redirect(&defaults);
+        return preference_redirect(&defaults, true, secure);
     }
 
     let mut preferences = Preferences::from_settings(settings);
+    preferences.profile.automatic = value("learn_topics").as_deref() == Some("on");
+    for ((key, _), level) in TOPICS.iter().zip(&mut preferences.profile.priorities) {
+        *level = match value(&format!("rank_{key}")).as_deref() {
+            Some("up") => 1,
+            Some("down") => -1,
+            None | Some("normal") => 0,
+            _ => return StatusCode::BAD_REQUEST.into_response(),
+        };
+    }
+    if let Some(label) = value("prefer_license") {
+        let Some(license) = LICENSES.iter().copied().find(|&name| name == label) else {
+            return StatusCode::BAD_REQUEST.into_response();
+        };
+        preferences.profile.license = license;
+    }
     if let Some(language) = value("language") {
         preferences.language = language;
     }
@@ -1101,7 +1293,10 @@ pub async fn preferences_post(
         preferences.enabled_plugins = selected_plugins;
     }
 
-    preference_redirect(&preferences)
+    let clear = !preferences.profile.automatic
+        || value("clear_history").is_some_and(|v| !matches!(v.as_str(), "" | "0" | "false"))
+        || !preferences_of(&headers, &state).profile.automatic;
+    preference_redirect(&preferences, clear, secure)
 }
 
 /// `GET /stats`.

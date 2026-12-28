@@ -219,13 +219,21 @@ impl Engine for GitHub {
             if !stars.is_empty() {
                 content.push(format!("{stars} stars"));
             }
-            if !license.is_empty() && license != "NOASSERTION" {
+            let license = if license.eq_ignore_ascii_case("NOASSERTION")
+                || license.eq_ignore_ascii_case("NONE")
+            {
+                String::new()
+            } else {
+                license
+            };
+            if !license.is_empty() {
                 content.push(format!("License: {license}"));
             }
             results.push(
                 ResultBuilder::new(url, full_name)
                     .content(content.join(" | "))
                     .published_date(json_str(item, "updated_at"))
+                    .metadata("license", license)
                     .metadata("stars", stars)
                     .metadata("forks", forks)
                     .metadata("topics", topics)
@@ -278,7 +286,7 @@ mod tests {
     #[test]
     fn keeps_forks_and_topics() {
         let body = serde_json::json!({"items": [{"full_name": "a/b",
-            "html_url": "https://github.com/a/b", "forks_count": 3, "topics": ["cli", "rust"]}]});
+            "html_url": "https://github.com/a/b", "forks_count": 3, "license": {"spdx_id": "MIT"}, "topics": ["cli", "rust"]}]});
         let response = EngineResponse::new(200, SEARCH_URL, body.to_string().into_bytes());
         let config = EngineConfig::new("github", "github", "gh", &["it"]);
         let engine = GitHub::from_config(&config).unwrap();
@@ -287,6 +295,7 @@ mod tests {
         let [EngineItem::Result(result)] = items.as_slice() else {
             panic!("expected one repository");
         };
+        assert_eq!(result.metadata["license"], "MIT");
         assert_eq!(result.metadata["forks"], "3");
         assert_eq!(result.metadata["topics"], "cli, rust");
     }

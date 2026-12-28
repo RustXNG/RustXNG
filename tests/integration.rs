@@ -2527,3 +2527,332 @@ async fn mcp_http_enforces_accept_content_type_and_case_insensitive_bearer() {
     .unwrap();
     assert_eq!(unsupported.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
 }
+
+#[tokio::test]
+async fn search_profiles_are_private_and_can_be_cleared() {
+    let payload = r#"[
+        {"url":"https://example.com/rust","title":[{"value":"Rust examples"}],"extract":[{"value":"Rust guide"}]},
+        {"url":"https://github.com/rust-book","title":[{"value":"Rust projects"}],"extract":[{"value":"Rust guide"}]}
+    ]"#.to_owned();
+    let base = start_fake_engine_with_response(payload).await;
+    let mut settings = settings_for(&base);
+    settings.search.text_match_weight = 5.0;
+    settings.search.authority_weight = 0.0;
+    settings.search.relevance_weight = 0.0;
+    let app = app(settings);
+    let post = |form: &'static str, cookie: &str| {
+        app.clone().oneshot(
+            Request::post("/preferences")
+                .header(header::COOKIE, cookie)
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(form))
+                .unwrap(),
+        )
+    };
+    let saved = post(
+        "rank_tech=up&rank_news=down&learn_topics=on&prefer_license=MIT",
+        "",
+    )
+    .await
+    .unwrap();
+    assert_eq!(saved.status(), StatusCode::SEE_OTHER);
+    let profile_cookie_header = saved
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .find(|v| v.starts_with("rank_profile="))
+        .unwrap();
+    assert!(profile_cookie_header.contains("HttpOnly"));
+    let cookie = profile_cookie_header.split(';').next().unwrap();
+    let (_, prefs) = get_with_cookie(&app, "/preferences", cookie).await;
+    assert!(prefs.contains(r#"name="learn_topics" checked"#));
+    assert!(prefs.contains(r#"value="MIT" selected"#));
+    assert!(prefs.contains(r#"value="down" selected"#));
+    let uri = "/search?q=rust";
+    let (status, neutral, headers) = get_uri(&app, uri).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!headers.contains_key(header::SET_COOKIE));
+    let response = app
+        .clone()
+        .oneshot(
+            Request::get(uri)
+                .header(header::COOKIE, cookie)
+                .header("sec-fetch-site", "same-origin")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        response.headers()[header::CACHE_CONTROL],
+        "private, no-store"
+    );
+    let learned = response.headers()[header::SET_COOKIE].to_str().unwrap();
+    assert!(learned.starts_with("rank_history=") && learned.contains("HttpOnly"));
+    assert!(!learned.contains("rust") && !learned.contains("github"));
+    let personalized = body_text(response).await;
+    assert!(personalized.contains("Search profile active"));
+    let first = |html: &str| {
+        html.find("example.com/rust").unwrap() < html.find("github.com/rust-book").unwrap()
+    };
+    assert!(first(&neutral));
+    assert!(!first(&personalized));
+    assert!(first(&get_uri(&app, uri).await.1));
+
+    let auto = post("learn_topics=on", "").await.unwrap();
+    let auto = auto
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .find(|v| v.starts_with("rank_profile="))
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap();
+    let mut browser = auto.to_owned();
+    for visit in 0..6 {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::get(uri)
+                    .header(header::COOKIE, &browser)
+                    .header("sec-fetch-site", "same-origin")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let learned = response.headers()[header::SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap();
+        browser = format!("{auto}; {learned}");
+        let html = body_text(response).await;
+        if visit == 0 {
+            assert!(first(&html));
+        }
+        if visit == 5 {
+            assert!(!first(&html));
+        }
+    }
+    assert!(first(&get_with_cookie(&app, uri, auto).await.1));
+
+    for (uri, method, site, extra_hdr) in [
+        (
+            "/search?q=rust&format=json",
+            "GET",
+            Some("same-origin"),
+            None,
+        ),
+        (
+            "/search?q=rust&engines=mwmbl",
+            "GET",
+            Some("same-origin"),
+            None,
+        ),
+        ("/search?q=rust&pageno=2", "GET", Some("same-origin"), None),
+        ("/search?q=rust", "HEAD", Some("same-origin"), None),
+        ("/search?q=rust", "GET", Some("cross-site"), None),
+        ("/search?q=rust", "GET", Some("same-site"), None),
+        ("/search?q=rust", "GET", Some("none"), None),
+        ("/search?q=rust", "GET", None, None),
+        (
+            "/search?q=rust",
+            "GET",
+            Some("same-origin"),
+            Some(("x-moz", "prefetch")),
+        ),
+        (
+            "/search?q=rust",
+            "GET",
+            Some("same-origin"),
+            Some(("sec-purpose", "prefetch")),
+        ),
+    ] {
+        let mut builder = Request::builder()
+            .uri(uri)
+            .method(method)
+            .header(header::COOKIE, cookie);
+        if let Some(site) = site {
+            builder = builder.header("sec-fetch-site", site);
+        }
+        if let Some((name, value)) = extra_hdr {
+            builder = builder.header(name, value);
+        }
+        let response = app
+            .clone()
+            .oneshot(builder.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(!response.headers().contains_key(header::SET_COOKIE));
+        if uri.ends_with("json") || uri.ends_with("mwmbl") {
+            assert!(first(&body_text(response).await));
+        }
+    }
+    for form in [
+        "action=reset",
+        "learn_topics=on&clear_history=on",
+        "action=save",
+    ] {
+        let cleared = post(form, cookie).await.unwrap();
+        assert!(
+            cleared
+                .headers()
+                .get_all(header::SET_COOKIE)
+                .iter()
+                .any(|h| {
+                    let value = h.to_str().unwrap();
+                    value.starts_with("rank_history=") && value.contains("Max-Age=0")
+                })
+        );
+    }
+    for form in ["rank_tech=invalid", "prefer_license=unknown"] {
+        assert_eq!(
+            post(form, cookie).await.unwrap().status(),
+            StatusCode::BAD_REQUEST
+        );
+    }
+
+    // HTTPS base_url marks rank cookies Secure and accepts matching https Origin.
+    let mut https_settings = settings_for(&base);
+    https_settings.server.base_url = Some("https://search.example.test".to_owned());
+    let https_app = self::app(https_settings);
+    let saved_https = https_app
+        .clone()
+        .oneshot(
+            Request::post("/preferences")
+                .header(header::ORIGIN, "https://search.example.test")
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from("rank_tech=up&learn_topics=on"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(saved_https.status(), StatusCode::SEE_OTHER);
+    let https_profile = saved_https
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .find(|v| v.starts_with("rank_profile="))
+        .unwrap();
+    assert!(https_profile.contains("HttpOnly") && https_profile.contains("Secure"));
+    let https_search = https_app
+        .oneshot(
+            Request::get(uri)
+                .header(header::COOKIE, https_profile.split(';').next().unwrap())
+                .header("sec-fetch-site", "same-origin")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let https_history = https_search.headers()[header::SET_COOKIE].to_str().unwrap();
+    assert!(
+        https_history.starts_with("rank_history=")
+            && https_history.contains("HttpOnly")
+            && https_history.contains("Secure")
+    );
+
+    // Trusted reverse proxy terminating TLS without explicit server.base_url sets Secure.
+    let mut proxy_settings = settings_for(&base);
+    proxy_settings.server.base_url = None;
+    proxy_settings.server.limiter =
+        rustxng::settings::LimiterSettings::Config(Box::new(rustxng::settings::LimiterConfig {
+            enabled: false,
+            trusted_proxies: vec!["127.0.0.1/32".to_owned()],
+            ..Default::default()
+        }));
+    let proxy_app = self::app(proxy_settings);
+    let mut proxy_post = Request::post("/preferences")
+        .header(header::HOST, "search.proxy.test")
+        .header(header::ORIGIN, "https://search.proxy.test")
+        .header("x-forwarded-proto", "https")
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from("rank_tech=up&learn_topics=on"))
+        .unwrap();
+    proxy_post
+        .extensions_mut()
+        .insert(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+            [127, 0, 0, 1],
+            44321,
+        ))));
+    let proxy_saved = proxy_app.clone().oneshot(proxy_post).await.unwrap();
+    assert_eq!(proxy_saved.status(), StatusCode::SEE_OTHER);
+    let proxy_profile = proxy_saved
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .find(|v| v.starts_with("rank_profile="))
+        .unwrap();
+    assert!(proxy_profile.contains("HttpOnly") && proxy_profile.contains("Secure"));
+    let mut proxy_get = Request::get(uri)
+        .header(header::HOST, "search.proxy.test")
+        .header("x-forwarded-proto", "http, https")
+        .header("sec-fetch-site", "same-origin")
+        .header(header::COOKIE, proxy_profile.split(';').next().unwrap())
+        .body(Body::empty())
+        .unwrap();
+    proxy_get
+        .extensions_mut()
+        .insert(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+            [127, 0, 0, 1],
+            44321,
+        ))));
+    let proxy_search = proxy_app.clone().oneshot(proxy_get).await.unwrap();
+    let proxy_history = proxy_search.headers()[header::SET_COOKIE].to_str().unwrap();
+    assert!(
+        proxy_history.starts_with("rank_history=")
+            && proxy_history.contains("HttpOnly")
+            && proxy_history.contains("Secure")
+    );
+
+    // Trusted proxy using RFC 7239 Forwarded header (rightmost hop wins).
+    let mut fwd_get = Request::get(uri)
+        .header(header::HOST, "search.proxy.test")
+        .header(
+            "forwarded",
+            "for=1.2.3.4;proto=http, for=10.0.0.1;proto=https",
+        )
+        .header("sec-fetch-site", "same-origin")
+        .header(header::COOKIE, proxy_profile.split(';').next().unwrap())
+        .body(Body::empty())
+        .unwrap();
+    fwd_get
+        .extensions_mut()
+        .insert(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+            [127, 0, 0, 1],
+            44322,
+        ))));
+    let fwd_search = proxy_app.clone().oneshot(fwd_get).await.unwrap();
+    let fwd_history = fwd_search.headers()[header::SET_COOKIE].to_str().unwrap();
+    assert!(fwd_history.contains("Secure"));
+
+    // Untrusted peer sending X-Forwarded-Proto: https must NOT mark cookies Secure.
+    let mut untrusted_get = Request::get(uri)
+        .header(header::HOST, "search.proxy.test")
+        .header("x-forwarded-proto", "https")
+        .header("sec-fetch-site", "same-origin")
+        .header(header::COOKIE, proxy_profile.split(';').next().unwrap())
+        .body(Body::empty())
+        .unwrap();
+    untrusted_get
+        .extensions_mut()
+        .insert(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+            [203, 0, 113, 9],
+            44323,
+        ))));
+    let untrusted_search = proxy_app.oneshot(untrusted_get).await.unwrap();
+    let untrusted_history = untrusted_search.headers()[header::SET_COOKIE]
+        .to_str()
+        .unwrap();
+    assert!(
+        untrusted_history.starts_with("rank_history=") && !untrusted_history.contains("Secure")
+    );
+}

@@ -168,6 +168,7 @@ fn main() {
 
     println!("cargo:rustc-link-search=native={}", out_dir.display());
     println!("cargo:rustc-link-lib=static=native_kernels");
+    println!("cargo:rerun-if-changed=native/c/rxng_native.h");
     println!("cargo:rerun-if-changed=native/c/kernels.c");
     println!("cargo:rerun-if-changed=native/asm/kernels_avx2_fma.S");
 }

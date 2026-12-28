@@ -59,6 +59,31 @@
       <label><input type="checkbox" name="image_proxy"{% if preferences.image_proxy %} checked{% endif %}> Proxy image results</label>
     </p>
   </section>
+  <section id="ranking">
+    <h3>Search profile</h3>
+    <p>Adjust the order of closely ranked web results. All sources stay eligible.</p>
+    <div class="topic-priorities">
+{% for topic in topics %}
+      <label>{{ topic.1 }}
+        <select name="rank_{{ topic.0 }}">
+          <option value="normal"{% if topic.2 == 0 %} selected{% endif %}>Normal</option>
+          <option value="up"{% if topic.2 > 0 %} selected{% endif %}>Prefer</option>
+          <option value="down"{% if topic.2 < 0 %} selected{% endif %}>Show lower</option>
+        </select>
+      </label>
+{% endfor %}
+    </div>
+    <p><label>Prefer a reported license
+      <select name="prefer_license">
+{% for option in licenses %}<option value="{{ option.value }}"{% if option.selected %} selected{% endif %}>{{ option.label }}</option>{% endfor %}
+      </select>
+    </label></p>
+    <p>Only matching item labels get a boost. Unknown licenses stay neutral.</p>
+    <p><label><input type="checkbox" name="learn_topics"{% if preferences.profile.automatic %} checked{% endif %}> Learn from recent result topics</label></p>
+    <p>Automatic ranking adjusts topics set to Normal. A 30-day cookie stores six topic weights, without queries, URLs or clicks.</p>
+    <p><label><input type="checkbox" name="clear_history"> Clear learned weights on save</label></p>
+    <button type="submit" name="action" value="save">Save preferences</button>
+  </section>
   <section>
     <h3>Categories</h3>
 {% for category in categories %}

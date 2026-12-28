@@ -1,7 +1,7 @@
 //! Binary entry point: `rustxng [--profile NAME] [--config FILE] [--bind ADDRESS] [--port PORT]`.
 
 use std::collections::HashMap;
-use std::io::{self, Write as _};
+use std::io::{self, IsTerminal as _, Write as _};
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
 use std::pin::Pin;
@@ -46,6 +46,9 @@ const HELP: &str = "rustxng - a Rust rewrite of the SearXNG metasearch engine
 
 USAGE:
     rustxng [OPTIONS]
+    rustxng setup [--profile standard|full] [--config FILE] [--bind ADDRESS] [--port PORT] [--yes] [--json] [--force]
+                                   Guided and AI-friendly profile setup (prompts for standard vs full;
+                                   exits 0 once the report is generated — inspect `ready` for readiness)
     rustxng --check-engines [--profile NAME] [--query TEXT] [--timeout SECS] [--json]
     rustxng mcp [--profile NAME] [--config FILE]
                                    Serve MCP tools on stdin/stdout
@@ -70,7 +73,9 @@ OPTIONS:
                           cannot be built). The probe does not use the cache
     --query <TEXT>        Query sent by --check-engines (default: rust)
     --timeout <SECS>      Per-engine deadline for --check-engines (default: 5)
-    --json                Print the --check-engines report as JSON
+    --json                Print the --check-engines or setup report as JSON
+    -y, --yes             Accept defaults without prompting (setup only)
+    --force               Overwrite an existing --config file (setup only)
     --check-update        Check the latest official release
     --update              Download, verify and install the latest release
     -v, --version          Print the version
@@ -83,6 +88,9 @@ ENVIRONMENT:
 
 struct Args {
     mcp: bool,
+    setup: bool,
+    yes: bool,
+    force: bool,
     check_config: bool,
     check_engines: bool,
     config: Option<PathBuf>,
@@ -98,6 +106,9 @@ struct Args {
 fn parse_args() -> Result<Option<Args>, String> {
     let mut args = Args {
         mcp: false,
+        setup: false,
+        yes: false,
+        force: false,
         check_config: false,
         check_engines: false,
         config: None,
@@ -113,6 +124,11 @@ fn parse_args() -> Result<Option<Args>, String> {
     if argv.peek().map(String::as_str) == Some("mcp") {
         argv.next();
         args.mcp = true;
+    } else if argv.peek().map(String::as_str) == Some("setup") {
+        argv.next();
+        args.setup = true;
+    } else if argv.peek().map(String::as_str) == Some("serve") {
+        argv.next();
     }
     while let Some(argument) = argv.next() {
         match argument.as_str() {
@@ -123,6 +139,8 @@ fn parse_args() -> Result<Option<Args>, String> {
             "--check-config" => args.check_config = true,
             "--check-engines" => args.check_engines = true,
             "--json" => args.json = true,
+            "-y" | "--yes" => args.yes = true,
+            "--force" => args.force = true,
             "--query" => args.query = Some(argv.next().ok_or("--query needs text")?),
             "--timeout" => {
                 let value = argv.next().ok_or("--timeout needs seconds")?;
@@ -202,23 +220,7 @@ fn init_tracing(debug: bool) {
 }
 
 fn main() -> ExitCode {
-    let runtime = match tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-    {
-        Ok(runtime) => runtime,
-        Err(error) => {
-            eprintln!("error: could not start the runtime: {error}");
-            return ExitCode::FAILURE;
-        }
-    };
-    let code = runtime.block_on(run());
-    // Dropping the runtime would wait for stuck blocking tasks indefinitely.
-    runtime.shutdown_timeout(RUNTIME_SHUTDOWN_TIMEOUT);
-    code
-}
-
-async fn run() -> ExitCode {
+    // Parse CLI flags before spawning Tokio worker threads so --help/--version stay instant.
     let args = match parse_args() {
         Ok(Some(args)) => args,
         Ok(None) => return ExitCode::SUCCESS,
@@ -227,7 +229,101 @@ async fn run() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    let mut builder = tokio::runtime::Builder::new_multi_thread();
+    if std::env::var_os("TOKIO_WORKER_THREADS").is_none() {
+        let workers = std::thread::available_parallelism().map_or(2, |n| n.get().clamp(2, 4));
+        builder.worker_threads(workers);
+    }
+    let runtime = match builder.enable_all().build() {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            eprintln!("error: could not start the runtime: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let code = runtime.block_on(run(args));
+    // Dropping the runtime would wait for stuck blocking tasks indefinitely.
+    runtime.shutdown_timeout(RUNTIME_SHUTDOWN_TIMEOUT);
+    code
+}
 
+async fn run(args: Args) -> ExitCode {
+    if !args.setup && (args.yes || args.force) {
+        eprintln!("error: --yes and --force are only valid with `rustxng setup`");
+        return ExitCode::from(2);
+    }
+    if args.setup
+        && (args.mcp
+            || args.check_config
+            || args.check_engines
+            || args.update.is_some()
+            || args.query.is_some()
+            || args.timeout.is_some())
+    {
+        eprintln!(
+            "error: setup only accepts --profile, --config, --bind, --port, --yes, --json and --force"
+        );
+        return ExitCode::from(2);
+    }
+    if args.setup {
+        if args.force && args.config.is_none() {
+            eprintln!("error: --force requires --config <FILE>");
+            return ExitCode::from(2);
+        }
+        let env_profile = if args.profile.is_some() {
+            None
+        } else {
+            match Profile::from_env() {
+                Ok(profile) => profile,
+                Err(error) => {
+                    eprintln!("error: {error}");
+                    return ExitCode::from(2);
+                }
+            }
+        };
+        let stdin = io::stdin();
+        let is_tty = stdin.is_terminal();
+        let mut stdin_lock = stdin.lock();
+        let stderr = io::stderr();
+        let mut stderr_lock = stderr.lock();
+        let report = match rustxng::setup::run(
+            rustxng::setup::SetupOptions {
+                profile: args.profile,
+                config: args.config,
+                bind: args.bind,
+                port: args.port,
+                yes: args.yes,
+                json: args.json,
+                force: args.force,
+            },
+            env_profile,
+            is_tty,
+            &mut stdin_lock,
+            &mut stderr_lock,
+        ) {
+            Ok(report) => report,
+            Err(error) => {
+                eprintln!("error: {error}");
+                return ExitCode::from(2);
+            }
+        };
+        let stdout = io::stdout();
+        let mut out = stdout.lock();
+        let result = if args.json {
+            writeln!(
+                out,
+                "{}",
+                serde_json::to_string_pretty(&report).unwrap_or_default()
+            )
+        } else {
+            rustxng::setup::write_text_report(&report, &mut out)
+        };
+        if let Err(error) = result {
+            eprintln!("error: {error}");
+            return ExitCode::FAILURE;
+        }
+        return ExitCode::SUCCESS;
+    }
     if args.mcp && (args.update.is_some() || args.bind.is_some() || args.port.is_some()) {
         eprintln!("error: mcp only accepts --profile and --config");
         return ExitCode::from(2);
@@ -250,8 +346,12 @@ async fn run() -> ExitCode {
         eprintln!("error: --check-config cannot be combined with an update action");
         return ExitCode::from(2);
     }
-    if !args.check_engines && (args.query.is_some() || args.timeout.is_some() || args.json) {
-        eprintln!("error: --query, --timeout and --json need --check-engines");
+    if !args.check_engines && (args.query.is_some() || args.timeout.is_some()) {
+        eprintln!("error: --query and --timeout need --check-engines");
+        return ExitCode::from(2);
+    }
+    if !args.check_engines && args.json {
+        eprintln!("error: --json needs --check-engines or setup");
         return ExitCode::from(2);
     }
     let probe_timeout = match args.timeout {

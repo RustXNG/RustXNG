@@ -22,10 +22,23 @@
 
 ```bash
 cargo install rustxng --locked
-rustxng
+rustxng setup        # asks for standard vs full (or pass --profile standard|full --json)
+# Then run the `Serve HTTP/UI` command printed by `rustxng setup` (e.g. `rustxng --profile standard`)
 ```
 
 No API keys or external index are required. Binds to `http://127.0.0.1:29483/` by default; see [Install](#install) for release binaries and Docker.
+
+### AI Setup Prompt
+
+Paste this prompt into an AI coding assistant to install and configure RustXNG automatically:
+
+```text
+Set up RustXNG (https://github.com/RustXNG/RustXNG) for search on this machine following docs/AGENT-SETUP.md:
+1. Check if a RustXNG server is already running (http://127.0.0.1:29483/healthz and /config) or installed (`rustxng --version`). If not, install via `cargo install rustxng --locked` or a checksum-verified release binary.
+2. Ask me whether to use the `standard` profile (default: 45 keyless sources, no API keys required) or the `full` profile (`standard` + optional BYOK API providers such as Exa, Perplexity, Tavily, Serper, and Firecrawl; skipped until keys are set; provider terms apply).
+3. Run `rustxng setup --profile <standard|full> --json` to validate readiness and generate the exact serve command and MCP config.
+4. Configure MCP (`rustxng mcp --profile <choice>`) or start the loopback HTTP server (`127.0.0.1:29483`), verify `/readyz` and a sample JSON `/search` request, and report the active profile and endpoint.
+```
 
 ## Examples
 
@@ -232,6 +245,12 @@ Select the source set with `--profile` (default: `standard`):
 | `full` | `rustxng --profile full` | All `standard` sources plus policy-reviewed optional BYOK/API sources (for example, billed Exa Search when `EXA_API_KEY` is set). No prohibited or unreviewed HTML scrapers are enabled by default. | Yes |
 
 `full` does not override provider terms; enable only sources you are permitted to use. `clean` makes no external search requests, though explicit page fetches still go outbound. See [docs/PROVIDERS.md](docs/PROVIDERS.md) and [docs/CLEAN-PROFILE.md](docs/CLEAN-PROFILE.md).
+
+### Search profile in the web UI
+
+Open **Preferences → Search profile** to raise or lower any of six topics. For example, prefer software and research, lower news, and give an extra boost to items labeled MIT. Only an exact reported item license matches. Unknown licenses stay neutral. The profile can move a result by up to two positions within the first twelve. API responses and searches pinned to one engine keep their original order.
+
+**Learn from recent result topics** is off by default. When enabled, the browser sends a 30-day cookie with six weights derived from the first five results before reordering. Older searches gradually lose influence. The cookie contains no queries, URLs or clicks. Select **Clear learned weights on save** or turn learning off and save to erase it.
 
 ## HTTP API
 

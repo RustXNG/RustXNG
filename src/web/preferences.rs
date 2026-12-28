@@ -3,7 +3,11 @@
 //! Preferences are stored in cookies, one cookie per setting, exactly like
 //! upstream (the `searxng_prefs` cookie does not exist).
 
+use super::personalization::{History, Profile};
 use crate::settings::Settings;
+
+pub(super) const PROFILE: &str = "rank_profile";
+pub(super) const HISTORY: &str = "rank_history";
 
 /// Cookie name of a preference (upstream `searx/preferences.py`).
 pub const COOKIE_CATEGORIES: &str = "category";
@@ -33,6 +37,8 @@ pub const IMAGE_PROXY_SHOWN: &str = "image_proxy_off";
 /// The preferences of one visitor.
 #[derive(Debug, Clone)]
 pub struct Preferences {
+    pub profile: Profile,
+    pub(super) history: History,
     pub categories: Vec<String>,
     pub disabled_engines: Vec<String>,
     pub enabled_plugins: Vec<String>,
@@ -54,6 +60,8 @@ impl Preferences {
     /// The defaults from the settings file.
     pub fn from_settings(settings: &Settings) -> Self {
         Self {
+            profile: Profile::default(),
+            history: History::default(),
             categories: vec![crate::categories::GENERAL.to_string()],
             disabled_engines: Vec::new(),
             enabled_plugins: settings.plugins.enabled.clone(),
@@ -84,6 +92,8 @@ impl Preferences {
             let name = parts.next().unwrap_or_default().trim();
             let value = decode(parts.next().unwrap_or_default().trim());
             match name {
+                PROFILE => preferences.profile = Profile::parse(&value).unwrap_or_default(),
+                HISTORY => preferences.history = History::parse(&value).unwrap_or_default(),
                 // upstream calls the cookie "category"; accept the old name too
                 COOKIE_CATEGORIES | "categories" => preferences.categories = split_list(&value),
                 COOKIE_DISABLED_ENGINES => preferences.disabled_engines = split_list(&value),
@@ -117,6 +127,7 @@ impl Preferences {
     /// The `Set-Cookie` headers answering a preferences form submission.
     pub fn to_cookies(&self) -> Vec<(String, String)> {
         let mut cookies = vec![
+            (PROFILE.to_string(), self.profile.encode()),
             (COOKIE_CATEGORIES.to_string(), join_list(&self.categories)),
             (
                 COOKIE_DISABLED_ENGINES.to_string(),

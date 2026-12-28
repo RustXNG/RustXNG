@@ -651,20 +651,31 @@ impl ResultContainer {
             .collect();
 
         let mut signals = rank::RankingSignals::new(query_text, understanding);
-        signals.weigh_terms(query_terms, candidates.iter().map(|copy| &copy.result));
+        let need_text = !query_terms.is_empty() || options.text_match > 0.0;
+        if need_text {
+            for candidate in &mut candidates {
+                let r = &candidate.result;
+                candidate.prepared = Some(rank::PreparedText::new(&r.url, &r.title, &r.content));
+            }
+        }
+        signals.weigh_terms_prepared(
+            query_terms,
+            candidates.iter().filter_map(|copy| copy.prepared.as_ref()),
+        );
         let now = chrono::Utc::now();
         let keep_breakdown = self.explain;
         let score = |candidate: &mut Candidate| {
             let votes = candidate.votes(&weight_of);
+            let prepared = candidate.prepared.as_ref();
             let result = &mut candidate.result;
-            let (relevance, breakdown, unmatched_mdn) = rank::score_candidate(
+            let (relevance, breakdown, unmatched_mdn) = rank::score_candidate_prepared(
                 result,
                 rank::fused_position(&votes),
                 query_terms,
-                query_text,
                 options,
                 &signals,
                 now,
+                prepared,
             );
             result.relevance_score = Some(relevance);
             result.score = breakdown.total();
@@ -1053,6 +1064,8 @@ struct Candidate {
     /// Parallel to `result.engines` and `result.positions`.
     ranks: Vec<SourceRank>,
     host: String,
+    /// Pre-folded heading and body shared between IDF weighting and candidate scoring.
+    prepared: Option<rank::PreparedText>,
     /// Body 4-grams, built once a title matches; `None` inside is too short.
     grams: Option<Option<Vec<u128>>>,
     /// Another copy was merged in, so the score is out of date.
@@ -1065,6 +1078,7 @@ impl Candidate {
             host: content_host(&result.url),
             result,
             ranks,
+            prepared: None,
             grams: None,
             absorbed: false,
         }
@@ -1324,16 +1338,26 @@ pub fn unwrap_redirect(url: &str) -> Option<String> {
     None
 }
 
-/// The host of a URL, lowercased and without a port.
-pub fn host_of(url: &str) -> Option<String> {
+/// The host of a URL, lowercased and without a port, borrowing when already lowercase ASCII.
+pub(crate) fn host_of_cow(url: &str) -> Option<std::borrow::Cow<'_, str>> {
     let rest = url.split_once("://").map(|(_, rest)| rest)?;
     let authority = rest.split(['/', '?', '#']).next()?;
     let host = authority.rsplit('@').next()?.split(':').next()?;
     if host.is_empty() {
         None
+    } else if host
+        .bytes()
+        .all(|b| b.is_ascii() && !b.is_ascii_uppercase())
+    {
+        Some(std::borrow::Cow::Borrowed(host))
     } else {
-        Some(host.to_lowercase())
+        Some(std::borrow::Cow::Owned(host.to_lowercase()))
     }
+}
+
+/// The host of a URL, lowercased and without a port.
+pub fn host_of(url: &str) -> Option<String> {
+    host_of_cow(url).map(std::borrow::Cow::into_owned)
 }
 
 /// Whether [host] is [domain] itself or one of its subdomains.

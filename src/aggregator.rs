@@ -143,7 +143,7 @@ impl SearchRequest {
         }
     }
 
-    fn is_single_source(&self) -> bool {
+    pub(crate) fn is_single_source(&self) -> bool {
         let engines = self.explicit_engines();
         engines
             .first()
@@ -2217,15 +2217,18 @@ impl Searcher {
         let Some(host) = crate::results::canonical_host_for_query(&text) else {
             return results;
         };
+        let on_site = |result: &SearchResult| {
+            crate::results::host_of(&result.url).is_some_and(|h| {
+                h.strip_suffix(host)
+                    .is_some_and(|prefix| prefix.is_empty() || prefix.ends_with('.'))
+            })
+        };
         // Only the top of the list matters: a docs page buried at rank 40 does
         // not answer the query, even if the site is technically present.
         let present = results
             .iter()
             .take(3)
-            .filter(|result| {
-                crate::results::host_of(&result.url)
-                    .is_some_and(|h| h == host || h.ends_with(&format!(".{host}")))
-            })
+            .filter(|result| on_site(result))
             .count();
         if present >= 2 {
             return results;
@@ -2265,19 +2268,18 @@ impl Searcher {
         let terms = crate::results::query_terms(&text);
         // Pick the pages of this site that best match the original query, not
         // merely the ones the scoped pass happened to rank first.
-        let mut candidates: Vec<SearchResult> = response
+        let mut candidates: Vec<_> = response
             .results
             .into_iter()
-            .filter(|candidate| {
-                crate::results::host_of(&candidate.url)
-                    .is_some_and(|h| h == host || h.ends_with(&format!(".{host}")))
+            .filter(on_site)
+            .map(|candidate| {
+                (
+                    crate::results::relevance_score(&candidate, &terms),
+                    candidate,
+                )
             })
             .collect();
-        candidates.sort_by(|a, b| {
-            crate::results::relevance_score(b, &terms)
-                .partial_cmp(&crate::results::relevance_score(a, &terms))
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
+        candidates.sort_by(|(a, _), (b, _)| b.partial_cmp(a).unwrap_or(std::cmp::Ordering::Equal));
         let mut added = 0usize;
         let mut updated = false;
         let mut by_key: std::collections::HashMap<String, usize> = results
@@ -2285,7 +2287,7 @@ impl Searcher {
             .enumerate()
             .map(|(index, result)| (crate::results::dedup_key(&result.url), index))
             .collect();
-        for candidate in candidates {
+        for (_, candidate) in candidates {
             if added >= 3 {
                 break;
             }
@@ -3085,6 +3087,35 @@ mod orchestration_tests {
 
     fn query(text: &str, registry: &EngineRegistry) -> Query {
         Query::parse(text, registry, &[])
+    }
+
+    #[test]
+    fn engine_quality_uses_only_prior_comparable_results() {
+        let searcher = searcher(vec![]);
+        let outcome = |engine: &str, title: &str| EngineOutcome {
+            engine: engine.to_owned(),
+            weight: 1.0,
+            items: Ok(vec![EngineItem::result(SearchResult::new(
+                "https://example.org/page",
+                title,
+            ))]),
+            elapsed: Duration::ZERO,
+            suspended: false,
+            reason: None,
+        };
+        let news = crate::results::query_terms("東京 天気予報");
+        let mut first = [outcome("a", "東京 天気予報"), outcome("b", "Other")];
+        searcher.weight_by_quality(&mut first, &news);
+        assert_eq!(first.map(|o| o.weight), [1.0, 1.0]);
+
+        let tech = crate::results::query_terms("rust traits");
+        let mut alone = [outcome("a", "Other")];
+        searcher.weight_by_quality(&mut alone, &tech);
+        assert_eq!(alone[0].weight, 1.0);
+
+        let mut next = [outcome("a", "Other"), outcome("b", "Rust traits")];
+        searcher.weight_by_quality(&mut next, &tech);
+        assert!(next[0].weight > 1.0 && next[1].weight < 1.0);
     }
 
     fn searcher_for_routes(engine: EngineHandle) -> Searcher {
@@ -4576,6 +4607,38 @@ mod orchestration_tests {
             )
             .await;
         assert!(selected.queries.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn site_retry_ranks_by_original_terms_within_the_named_site() {
+        let mut engine = FakeEngine::build("rust", &["general"], 0, false);
+        Arc::get_mut(&mut engine).unwrap().result_urls = vec![
+            "https://doc.rust-lang.org/book",
+            "https://notdoc.rust-lang.org/rust/traits",
+            "https://en.doc.rust-lang.org/rust/traits",
+        ];
+        let mut searcher = searcher(vec![engine]);
+        Arc::make_mut(&mut searcher.settings)
+            .search
+            .site_scoped_retry = true;
+        let request = SearchRequest::new(query("rust traits", &searcher.registry));
+        let results = searcher
+            .site_scoped_retry(
+                &request,
+                Vec::new(),
+                Instant::now() + Duration::from_secs(10),
+            )
+            .await;
+        assert_eq!(
+            results
+                .iter()
+                .map(|hit| hit.url.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "https://en.doc.rust-lang.org/rust/traits",
+                "https://doc.rust-lang.org/book"
+            ]
+        );
     }
 
     #[tokio::test]

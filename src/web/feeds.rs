@@ -451,38 +451,35 @@ pub const CSV_COLUMNS: &str = "title,url,content,host,engine,score,type";
 
 /// \`format=csv\`: upstream's \`write_csv_response\` columns and row types.
 pub fn csv_response(response: &SearchResponse) -> Response {
-    let mut body = format!("{CSV_COLUMNS}\n");
+    use std::fmt::Write as _;
+    let est = CSV_COLUMNS.len() + 1 + response.results.len() * 192;
+    let mut body = String::with_capacity(est);
+    body.push_str(CSV_COLUMNS);
+    body.push('\n');
     for result in &response.results {
-        body.push_str(&format!(
-            "{},{},{},{},{},{:.6},result\n",
-            csv_field(&result.title),
-            csv_field(&result.url),
-            csv_field(&result.content),
-            csv_field(&host_of(&result.url)),
-            csv_field(&result.engine),
-            result.score,
-        ));
+        push_csv_field(&mut body, &result.title);
+        body.push(',');
+        push_csv_field(&mut body, &result.url);
+        body.push(',');
+        push_csv_field(&mut body, &result.content);
+        body.push(',');
+        let host = host_of(&result.url);
+        push_csv_field(&mut body, &host);
+        body.push(',');
+        push_csv_field(&mut body, &result.engine);
+        let _ = writeln!(body, ",{:.6},result", result.score);
     }
     for answer in &response.answers {
-        body.push_str(&format!(
-            "{},,,,{},0.000000,answer\n",
-            csv_field(answer),
-            csv_field("")
-        ));
+        push_csv_field(&mut body, answer);
+        body.push_str(",,,,\"\",0.000000,answer\n");
     }
     for suggestion in &response.suggestions {
-        body.push_str(&format!(
-            "{},,,,{},0.000000,suggestion\n",
-            csv_field(suggestion),
-            csv_field("")
-        ));
+        push_csv_field(&mut body, suggestion);
+        body.push_str(",,,,\"\",0.000000,suggestion\n");
     }
     for correction in &response.corrections {
-        body.push_str(&format!(
-            "{},,,,{},0.000000,correction\n",
-            csv_field(correction),
-            csv_field("")
-        ));
+        push_csv_field(&mut body, correction);
+        body.push_str(",,,,\"\",0.000000,correction\n");
     }
     let disposition = format!(
         "attachment;Filename=rustxng-{}.csv",
@@ -504,20 +501,52 @@ pub fn csv_response(response: &SearchResponse) -> Response {
 /// Leading characters that make a spreadsheet read the cell as a formula.
 const FORMULA_PREFIXES: [char; 4] = ['=', '+', '-', '@'];
 
+#[cfg(test)]
 fn csv_field(value: &str) -> String {
+    let mut out = String::with_capacity(value.len() + 3);
+    push_csv_field(&mut out, value);
+    out
+}
+
+fn push_csv_field(out: &mut String, value: &str) {
     // Quoting keeps the CSV structure; it does not stop a spreadsheet from
     // evaluating a cell that starts with a formula character (CWE-1236). The
     // apostrophe makes the cell text without changing the visible value.
-    let neutralized = if value.starts_with(FORMULA_PREFIXES) || value.starts_with(['\t', '\r']) {
-        format!("'{value}")
-    } else {
-        value.to_string()
-    };
-    format!("\"{}\"", neutralized.replace('"', "\"\""))
+    out.push('"');
+    if value.starts_with(FORMULA_PREFIXES) || value.starts_with(['\t', '\r']) {
+        out.push('\'');
+    }
+    let mut start = 0;
+    for (idx, _) in value.match_indices('"') {
+        out.push_str(&value[start..idx]);
+        out.push_str("\"\"");
+        start = idx + 1;
+    }
+    out.push_str(&value[start..]);
+    out.push('"');
+}
+
+fn push_xml_escaped(out: &mut String, value: &str) {
+    let mut start = 0;
+    for (idx, b) in value.bytes().enumerate() {
+        let entity = match b {
+            b'&' => "&amp;",
+            b'<' => "&lt;",
+            b'>' => "&gt;",
+            b'"' => "&quot;",
+            b'\'' => "&apos;",
+            _ => continue,
+        };
+        out.push_str(&value[start..idx]);
+        out.push_str(entity);
+        start = idx + 1;
+    }
+    out.push_str(&value[start..]);
 }
 
 /// `format=rss`: an RSS 2.0 feed with one item per result.
 pub fn rss_response(state: &AppState, response: &SearchResponse, raw_query: &str) -> Response {
+    use std::fmt::Write as _;
     let base = state.base_url();
     let instance = &state.settings().general.instance_name;
     let search_url = format!(
@@ -525,46 +554,48 @@ pub fn rss_response(state: &AppState, response: &SearchResponse, raw_query: &str
         base.trim_end_matches('/'),
         encode(raw_query)
     );
-    let mut xml = String::from(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<rss version=\"2.0\" xmlns:opensearch=\"http://a9.com/-/spec/opensearch/1.1/\">\n<channel>\n",
+    let mut xml = String::with_capacity(512 + response.results.len() * 320);
+    xml.push_str(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<rss version=\"2.0\" xmlns:opensearch=\"http://a9.com/-/spec/opensearch/1.1/\">\n<channel>\n<title>",
     );
-    xml.push_str(&format!("<title>{}</title>\n", escape(instance)));
-    xml.push_str(&format!(
-        "<link>{}</link>\n<description>Search results for \"{}\" - {}</description>\n",
-        escape(&search_url),
-        escape(raw_query),
-        escape(instance)
-    ));
+    push_xml_escaped(&mut xml, instance);
+    xml.push_str("</title>\n<link>");
+    push_xml_escaped(&mut xml, &search_url);
+    xml.push_str("</link>\n<description>Search results for \"");
+    push_xml_escaped(&mut xml, raw_query);
+    xml.push_str("\" - ");
+    push_xml_escaped(&mut xml, instance);
+    xml.push_str("</description>\n");
     let items_per_page = response.results.len();
     let start_index = (response.pageno.saturating_sub(1) as usize)
         .saturating_mul(items_per_page)
         .saturating_add(1);
-    xml.push_str(&format!(
+    let _ = write!(
+        xml,
         "<opensearch:totalResults>{}</opensearch:totalResults>\n<opensearch:startIndex>{}</opensearch:startIndex>\n<opensearch:itemsPerPage>{}</opensearch:itemsPerPage>\n",
-        response.number_of_results,
-        start_index,
-        items_per_page
-    ));
+        response.number_of_results, start_index, items_per_page
+    );
+    let mut escaped_url = String::new();
     for result in &response.results {
-        xml.push_str("<item>\n");
-        xml.push_str(&format!("<title>{}</title>\n", escape(&result.title)));
-        xml.push_str(&format!("<link>{}</link>\n", escape(&result.url)));
-        xml.push_str(&format!(
-            "<description>{}</description>\n",
-            escape(&result.content)
-        ));
-        xml.push_str(&format!(
-            "<guid isPermaLink=\"true\">{}</guid>\n",
-            escape(&result.url)
-        ));
+        escaped_url.clear();
+        push_xml_escaped(&mut escaped_url, &result.url);
+        xml.push_str("<item>\n<title>");
+        push_xml_escaped(&mut xml, &result.title);
+        xml.push_str("</title>\n<link>");
+        xml.push_str(&escaped_url);
+        xml.push_str("</link>\n<description>");
+        push_xml_escaped(&mut xml, &result.content);
+        xml.push_str("</description>\n<guid isPermaLink=\"true\">");
+        xml.push_str(&escaped_url);
+        xml.push_str("</guid>\n");
         if let Some(date) = &result.published_date {
-            xml.push_str(&format!("<pubDate>{}</pubDate>\n", escape(date)));
+            xml.push_str("<pubDate>");
+            push_xml_escaped(&mut xml, date);
+            xml.push_str("</pubDate>\n");
         }
-        xml.push_str(&format!(
-            "<category>{}</category>\n",
-            escape(&result.category)
-        ));
-        xml.push_str("</item>\n");
+        xml.push_str("<category>");
+        push_xml_escaped(&mut xml, &result.category);
+        xml.push_str("</category>\n</item>\n");
     }
     xml.push_str("</channel>\n</rss>\n");
     ([(header::CONTENT_TYPE, "text/xml; charset=utf-8")], xml).into_response()

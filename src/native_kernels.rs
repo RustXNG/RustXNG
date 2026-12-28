@@ -4,7 +4,7 @@
 //! compiles `native/c/kernels.c` and `native/asm/kernels_avx2_fma.S` (x86_64
 //! Linux only) into a static library, and this module wraps every entry point
 //! with slice-length and bounds validation plus a runtime AVX2+FMA check that
-//! falls back to plain Rust.
+//! falls back to plain Rust or a baseline C11 scalar kernel.
 
 mod ffi {
     unsafe extern "C" {
@@ -32,6 +32,14 @@ mod ffi {
             dim: usize,
             count: usize,
             out: *mut f32,
+        );
+        pub(crate) fn rxng_rrf_score_batch_f64(
+            ranks: *const u32,
+            weights: *const f64,
+            mults: *const f64,
+            k: f64,
+            n: usize,
+            out: *mut f64,
         );
     }
 }
@@ -157,6 +165,36 @@ pub fn c_score_accum_f32(ids: &[u32], weights: &[f32], scores: &mut [f32]) {
             scores.as_mut_ptr(),
             scores.len(),
         )
+    }
+}
+
+/// Computes `out[i] = (weights[i] / (k + ranks[i])) * mults[i]` via AVX2 ASM or C11 fallback.
+pub fn rrf_score_batch_f64(ranks: &[u32], weights: &[f64], mults: &[f64], k: f64, out: &mut [f64]) {
+    let n = ranks
+        .len()
+        .min(weights.len())
+        .min(mults.len())
+        .min(out.len());
+    if n == 0 {
+        return;
+    }
+    #[cfg(test)]
+    if FORCE_SCALAR.get() {
+        for i in 0..n {
+            out[i] = (weights[i] / (k + ranks[i] as f64)) * mults[i];
+        }
+        return;
+    }
+    // SAFETY: all four slices have at least `n` elements.
+    unsafe {
+        ffi::rxng_rrf_score_batch_f64(
+            ranks.as_ptr(),
+            weights.as_ptr(),
+            mults.as_ptr(),
+            k,
+            n,
+            out.as_mut_ptr(),
+        );
     }
 }
 
@@ -387,5 +425,22 @@ mod tests {
         assert_eq!(asm_dot_f32(&a, &b), 2.0);
         assert_eq!(c_dot_f32(&b, &a), 2.0);
         assert_eq!(asm_dot_f32(&b, &a), 2.0);
+    }
+
+    #[test]
+    fn rrf_dispatch_matches_scalar_for_unsigned_ranks_and_partial_batches() {
+        let ranks = [0, 1, u32::MAX, 1 << 31, 42, 2, 7, 3, u32::MAX];
+        let weights = [0.85, 1.0, 1.15, 0.9, f64::NAN, f64::INFINITY, 2.0, 0.0, 0.5];
+        for n in 0..=ranks.len() {
+            let mut reference = [42.0; 10];
+            let mut actual = reference;
+            FORCE_SCALAR.set(true);
+            rrf_score_batch_f64(&ranks, &weights[..n], &[1.5; 9], 6.25, &mut reference);
+            FORCE_SCALAR.set(false);
+            rrf_score_batch_f64(&ranks, &weights[..n], &[1.5; 9], 6.25, &mut actual);
+            for (x, y) in actual.into_iter().zip(reference) {
+                assert!(x.to_bits() == y.to_bits() || x.is_nan() && y.is_nan());
+            }
+        }
     }
 }
