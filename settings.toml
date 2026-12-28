@@ -84,7 +84,7 @@ staged_min_results = 10
 # parallel 検索で、最初のエンジンが応答したあと次の応答を待つ猶予（秒）。
 # 応答しないエンジンが検索全体を timeout_limit まで引き延ばすのを防ぐ。
 # 0 で従来どおり全エンジンの完了を待つ。
-early_stop_grace = 0.75
+early_stop_grace = 0.65
 # include_raw_content=1 のとき上位何件まで本文を取得するか（多いほど豊か・遅い）。
 raw_content_limit = 5
 # 本文の文字数上限。8,000文字を超える指定も可能。
@@ -126,8 +126,9 @@ max_results_per_domain = 3
 # 実行し、公式リファレンスページを取りこぼさないようにする。
 # 100 問ベンチでは全体として逆効果（hit@1 68→62）だったため既定は false。
 # 特定サイトのリファレンスを狙う用途では true にすると見つかりやすい。
-site_scoped_retry = false
+site_scoped_retry = true
 
+official_sites_wait_ms = 350
 # 意味（埋め込み）リランキング。
 # OpenAI 互換の embeddings エンドポイントを指す。tools/embed_server.py
 # （ローカル・高速・キー不要）か、クラウドの embeddings API を指定。
@@ -213,13 +214,13 @@ host_spacing_overrides = { "api.dblp.org" = 550, "api.semanticscholar.org" = 100
 request_timeout = 4.0
 max_request_timeout = 20.0
 useragent_suffix = ""
-pool_connections = 100
-pool_maxsize = 20
+pool_connections = 16
+pool_maxsize = 16
 enable_http2 = true
 verify = true
 retries = 1
 max_redirects = 20
-keepalive_expiry = 5.0
+keepalive_expiry = 90.0
 using_tor_proxy = false
 
 # 上流へ出るときのプロキシ。指定した scheme のリクエストがこのプロキシを通る。
@@ -241,7 +242,7 @@ url = "redis://127.0.0.1:6379/0"
 ttl = 300
 # include_raw_content のページ本文もキャッシュするため、8 MB だとページが
 # 早々に押し出される。32 MB に広げて繰り返しの検索・本文取得を速く保つ。
-max_bytes = 33554432
+max_bytes = 16777216
 
 # Deep research: GET /research?q=... がサブクエリを計画し、複数回検索して
 # ページ本文を集め、LLM があれば引用付き markdown レポートを生成する。
@@ -339,6 +340,7 @@ name = "mwmbl"
 engine = "mwmbl"
 shortcut = "mwm"
 categories = ["general"]
+timeout = 1.4
 
 [[engines]]
 name = "wikipedia"
@@ -358,7 +360,7 @@ categories = ["general"]
 name = "wikipedia any words"
 engine = "wikipedia_any"
 shortcut = "wpa"
-categories = ["general"]
+categories = ["wikimedia"]
 
 [[engines]]
 name = "wikidata"
@@ -429,12 +431,14 @@ name = "arxiv"
 engine = "arxiv"
 shortcut = "arx"
 categories = ["science", "scientific publications"]
+timeout = 2.3
 
 [[engines]]
 name = "crossref"
 engine = "crossref"
 shortcut = "cr"
 categories = ["science", "scientific publications"]
+timeout = 2.2
 
 [[engines]]
 name = "cinii"
@@ -449,12 +453,14 @@ name = "ndl search"
 engine = "ndl_search"
 shortcut = "ndl"
 categories = ["general", "science"]
+timeout = 2.1
 
 [[engines]]
 name = "semantic scholar"
 engine = "semantic_scholar"
 shortcut = "se"
 categories = ["science", "scientific publications"]
+timeout = 1.8
 
 [[engines]]
 name = "openstreetmap"
@@ -587,9 +593,8 @@ engine = "json_engine"
 # Reviewed: MDN's own search endpoint, a public keyless JSON API; content is
 # CC-BY-SA. `locale` follows the query language so ja/ko pages are covered.
 shortcut = "mdn"
-# MDN's index is web-dev only, so it answers in general searches too without
-# polluting non-technical queries (it returns nothing for them).
-categories = ["general", "it"]
+# MDN is web-dev specific; keep it in `it` and expand on technical queries.
+categories = ["it"]
 paging = true
 language_support = true
 # `page` must always carry a number; en maps to MDN's canonical en-US.
@@ -634,6 +639,7 @@ name = "wiby"
 engine = "json_engine"
 shortcut = "wib"
 categories = ["general", "blogs"]
+timeout = 1.8
 paging = true
 search_url = "https://wiby.me/json/?q={query}&p={pageno}"
 url_query = "URL"
@@ -1168,6 +1174,7 @@ name = "europepmc"
 engine = "europepmc"
 shortcut = "epmc"
 categories = ["science", "scientific publications"]
+timeout = 2.2
 paging = true
 
 [[engines]]

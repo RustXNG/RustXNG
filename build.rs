@@ -158,16 +158,64 @@ fn main() {
     run(Command::new(&plan.cc).args(&plan.c_args));
     run(Command::new(&plan.cc).args(&plan.asm_args));
 
+    // Compile the extended C11 + AVX2/BMI2/SHA-NI ASM modules into the same static archive.
+    let mut objects = vec![plan.c_object.clone(), plan.asm_object.clone()];
+    let clang_target = (!host.is_empty() && host != target && is_clang(&plan.cc))
+        .then(|| format!("--target={target}"));
+    for (name, src) in [
+        ("c_text_url.o", "native/c/text_url.c"),
+        ("c_sha256_pow.o", "native/c/sha256_pow.c"),
+    ] {
+        let obj = out_dir.join(name);
+        let mut cmd = Command::new(&plan.cc);
+        if let Some(flag) = &clang_target {
+            cmd.arg(flag);
+        }
+        cmd.args([
+            "-O3",
+            "-fPIC",
+            "-std=c11",
+            "-Wall",
+            "-Wextra",
+            "-Inative/c",
+            "-c",
+            src,
+            "-o",
+        ])
+        .arg(&obj);
+        run(&mut cmd);
+        objects.push(obj);
+    }
+    for (name, src) in [
+        ("asm_text_simd.o", "native/asm/text_simd.S"),
+        ("asm_sha256_pow.o", "native/asm/sha256_pow.S"),
+    ] {
+        let obj = out_dir.join(name);
+        let mut cmd = Command::new(&plan.cc);
+        if let Some(flag) = &clang_target {
+            cmd.arg(flag);
+        }
+        cmd.args(["-O3", "-fPIC", "-c", src, "-o"]).arg(&obj);
+        run(&mut cmd);
+        objects.push(obj);
+    }
+
     // Rebuild the archive from scratch so reruns never keep stale members.
     let _ = std::fs::remove_file(&plan.lib);
-    run(Command::new(&plan.ar)
-        .arg("rcs")
-        .arg(&plan.lib)
-        .arg(&plan.c_object)
-        .arg(&plan.asm_object));
+    let mut ar_cmd = Command::new(&plan.ar);
+    ar_cmd.arg("rcs").arg(&plan.lib);
+    for obj in &objects {
+        ar_cmd.arg(obj);
+    }
+    run(&mut ar_cmd);
 
     println!("cargo:rustc-link-search=native={}", out_dir.display());
     println!("cargo:rustc-link-lib=static=native_kernels");
+    println!("cargo:rerun-if-changed=native/c/rxng_native.h");
     println!("cargo:rerun-if-changed=native/c/kernels.c");
+    println!("cargo:rerun-if-changed=native/c/text_url.c");
+    println!("cargo:rerun-if-changed=native/c/sha256_pow.c");
     println!("cargo:rerun-if-changed=native/asm/kernels_avx2_fma.S");
+    println!("cargo:rerun-if-changed=native/asm/text_simd.S");
+    println!("cargo:rerun-if-changed=native/asm/sha256_pow.S");
 }

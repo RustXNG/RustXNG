@@ -141,6 +141,9 @@ impl Engine for Bing {
             }
             results.push(builder.build());
         }
+        if results.is_empty() && select_one(&html, "#b_captcha, .b_captcha")?.is_some() {
+            return Err(EngineError::Captcha);
+        }
         Ok(results)
     }
 }
@@ -156,6 +159,25 @@ mod tests {
             .extra
             .insert("mkt".into(), toml::Value::String(market.into()));
         config
+    }
+
+    #[test]
+    fn challenge_text_and_translations_are_valid_results() {
+        let engine = Bing::from_config(&config("bing", "bi", "en-GB")).unwrap();
+        let query = Query::parse("CAFÉ", &EngineRegistry::default(), &[]);
+        for title in ["café", "coffee shop", "Solve this puzzle with b_captcha"] {
+            let html = format!(
+                r#"<li class="b_algo"><h2><a href="https://example.com/">{title}</a></h2></li>"#
+            );
+            let response = EngineResponse::new(200, BASE_URL, html.into_bytes());
+            assert_eq!(engine.parse(&response, &query).unwrap().len(), 1);
+        }
+        let challenge =
+            EngineResponse::new(200, BASE_URL, br#"<div id="b_captcha"></div>"#.to_vec());
+        assert!(matches!(
+            engine.parse(&challenge, &query),
+            Err(EngineError::Captcha)
+        ));
     }
 
     #[test]

@@ -4,9 +4,10 @@
 //! request timeout, proxies, a redirect limit, retries on transport errors
 //! and a response cache.
 
-use std::collections::BTreeMap;
-use std::sync::Arc;
-use std::time::Duration;
+use std::collections::{BTreeMap, HashMap};
+use std::net::SocketAddr;
+use std::sync::{Arc, OnceLock, RwLock};
+use std::time::{Duration, Instant};
 
 use hyper_util::client::proxy::matcher::Matcher;
 use reqwest::dns::Resolve;
@@ -122,14 +123,15 @@ fn evict_host_slots(slots: &mut HostSlots, now: tokio::time::Instant) {
 /// The HTTP client used by every engine.
 pub struct Network {
     client: reqwest::Client,
-    credentialed_client: reqwest::Client,
+    credentialed_client: OnceLock<Result<reqwest::Client, String>>,
     /// Direct-only client for third-party media; no engine host exemptions.
-    media_client: reqwest::Client,
+    media_client: OnceLock<Result<reqwest::Client, String>>,
     media_proxy_blocked: bool,
     /// Clients that always use one proxy. Direct requests never use these.
     proxied: std::sync::Mutex<std::collections::HashMap<ProxyKey, reqwest::Client>>,
     /// Settings kept so a proxied client can be rebuilt on demand.
     outgoing: crate::settings::Outgoing,
+    resolver: Arc<dyn Resolve>,
     suffix: String,
     retries: u32,
     /// Fixed, honest User-Agent used when `identified_ua` is enabled.
@@ -210,12 +212,110 @@ fn redirect_allowed(
     crate::fetch::is_fetchable(target)
 }
 
-/// Hand the shared resolver to reqwest, whose builder wants a sized type.
-struct SharedResolver(Arc<dyn Resolve>);
+/// How long a resolved DNS answer stays usable.
+const DNS_CACHE_TTL: Duration = Duration::from_secs(300);
 
-impl Resolve for SharedResolver {
+/// Upper bound on cached hostnames to keep memory predictable.
+const DNS_CACHE_MAX_ENTRIES: usize = 512;
+
+/// Thread-safe, bounded TTL cache in front of DNS resolution.
+pub struct CachedDnsResolver {
+    cache: Arc<RwLock<HashMap<String, (Instant, Arc<[SocketAddr]>)>>>,
+    inner: Option<Arc<dyn Resolve>>,
+}
+
+impl CachedDnsResolver {
+    pub fn new() -> Self {
+        Self {
+            cache: Arc::new(RwLock::new(HashMap::new())),
+            inner: None,
+        }
+    }
+
+    fn wrapping(inner: Arc<dyn Resolve>) -> Self {
+        Self {
+            cache: Arc::new(RwLock::new(HashMap::new())),
+            inner: Some(inner),
+        }
+    }
+
+    fn insert_into(
+        cache: &RwLock<HashMap<String, (Instant, Arc<[SocketAddr]>)>>,
+        host: String,
+        addresses: Arc<[SocketAddr]>,
+    ) {
+        let now = Instant::now();
+        let expires_at = now + DNS_CACHE_TTL;
+        let mut cache = cache.write().unwrap_or_else(|error| error.into_inner());
+        if !cache.contains_key(&host) && cache.len() >= DNS_CACHE_MAX_ENTRIES {
+            cache.retain(|_, (expires_at, _)| *expires_at > now);
+            if cache.len() >= DNS_CACHE_MAX_ENTRIES {
+                let oldest = cache
+                    .iter()
+                    .min_by_key(|(_, (expires_at, _))| *expires_at)
+                    .map(|(host, _)| host.clone());
+                if let Some(oldest) = oldest {
+                    cache.remove(&oldest);
+                }
+            }
+        }
+        cache.insert(host, (expires_at, addresses));
+    }
+
+    #[cfg(test)]
+    fn insert(&self, host: String, addresses: Arc<[SocketAddr]>) {
+        Self::insert_into(&self.cache, host, addresses);
+    }
+}
+
+impl Default for CachedDnsResolver {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Resolve for CachedDnsResolver {
     fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
-        self.0.resolve(name)
+        let host = name.as_str().to_ascii_lowercase();
+        let now = Instant::now();
+        let cached = {
+            let cache = self.cache.read().unwrap_or_else(|error| error.into_inner());
+            cache.get(&host).and_then(|(expires_at, addresses)| {
+                (*expires_at > now).then(|| Arc::clone(addresses))
+            })
+        };
+        if let Some(addresses) = cached {
+            return Box::pin(async move {
+                let addresses = addresses.to_vec();
+                Ok(Box::new(addresses.into_iter()) as reqwest::dns::Addrs)
+            });
+        }
+        let inner = self.inner.clone();
+        let cache = Arc::clone(&self.cache);
+        Box::pin(async move {
+            let addresses: Arc<[SocketAddr]> = match inner {
+                Some(inner) => {
+                    let answer = inner.resolve(name).await?;
+                    answer.collect::<Vec<_>>().into()
+                }
+                None => tokio::net::lookup_host((host.as_str(), 0))
+                    .await?
+                    .collect::<Vec<_>>()
+                    .into(),
+            };
+            // Concurrent misses may have filled the entry while this lookup ran.
+            let now = Instant::now();
+            let existing = {
+                let cache = cache.read().unwrap_or_else(|error| error.into_inner());
+                cache.get(&host).and_then(|(expires_at, cached)| {
+                    (*expires_at > now).then(|| Arc::clone(cached))
+                })
+            };
+            let addresses = existing.unwrap_or(addresses);
+            CachedDnsResolver::insert_into(&cache, host, Arc::clone(&addresses));
+            let addresses = addresses.to_vec();
+            Ok(Box::new(addresses.into_iter()) as reqwest::dns::Addrs)
+        })
     }
 }
 
@@ -428,11 +528,19 @@ fn build_client(
         .connect_timeout(Duration::from_secs_f64(
             (outgoing.request_timeout / 2.0).clamp(1.0, 5.0),
         ))
-        .pool_max_idle_per_host(outgoing.pool_connections)
+        .pool_max_idle_per_host(
+            outgoing
+                .pool_maxsize
+                .min(outgoing.pool_connections)
+                .clamp(1, 16),
+        )
         .pool_idle_timeout(
             Duration::try_from_secs_f64(outgoing.keepalive_expiry)
                 .map_err(|_| NetworkError::Build("invalid outgoing.keepalive_expiry".into()))?,
         )
+        .tcp_nodelay(true)
+        .tcp_keepalive(Some(Duration::from_secs(30)))
+        .http2_adaptive_window(true)
         .danger_accept_invalid_certs(!outgoing.verify)
         .user_agent(default_user_agent());
     if let Some(path) = &outgoing.ca_bundle {
@@ -460,12 +568,16 @@ fn build_client(
         }
         builder = builder
             .no_proxy()
-            .dns_resolver(Arc::new(SharedResolver(resolver)));
-    } else if let Some(proxy) = extra_proxy {
-        builder = builder.proxy(proxy);
+            .dns_resolver(Arc::new(CachedDnsResolver::wrapping(resolver)));
     } else {
-        for (scheme, address) in &outgoing.proxies {
-            builder = builder.proxy(configured_proxy(scheme, address)?);
+        // A later `.resolve()` override in reqwest still takes priority.
+        builder = builder.dns_resolver(Arc::new(CachedDnsResolver::new()));
+        if let Some(proxy) = extra_proxy {
+            builder = builder.proxy(proxy);
+        } else {
+            for (scheme, address) in &outgoing.proxies {
+                builder = builder.proxy(configured_proxy(scheme, address)?);
+            }
         }
     }
     builder
@@ -486,7 +598,9 @@ pub(crate) fn api_client(
 impl Network {
     #[cfg(test)]
     pub(crate) fn with_test_media_client(mut self, client: reqwest::Client) -> Self {
-        self.media_client = client;
+        let cell = OnceLock::new();
+        let _ = cell.set(Ok(client));
+        self.media_client = cell;
         self.media_proxy_blocked = false;
         self
     }
@@ -497,32 +611,44 @@ impl Network {
         let resolver = crate::fetch::validated_resolver(hosts.clone());
         let engine_hosts = Arc::new(hosts.into_iter().collect::<std::collections::BTreeSet<_>>());
         let system_proxy = Arc::new(Matcher::from_system());
-        let build_direct = |credentialed| {
-            build_client(
-                outgoing,
-                None,
-                engine_redirect_policy(
-                    outgoing.max_redirects,
-                    outgoing.proxies.is_empty().then(|| system_proxy.clone()),
-                    engine_hosts.clone(),
-                    credentialed,
-                ),
-                Some(resolver.clone()),
-            )
-        };
-        let client = build_direct(false)?;
-        let credentialed_client = build_direct(true)?;
-        let (media_client, media_proxy_blocked) =
-            crate::fetch::public_client(outgoing, &[]).map_err(NetworkError::Build)?;
+        let client = build_client(
+            outgoing,
+            None,
+            engine_redirect_policy(
+                outgoing.max_redirects,
+                outgoing.proxies.is_empty().then(|| system_proxy.clone()),
+                engine_hosts.clone(),
+                false,
+            ),
+            Some(resolver.clone()),
+        )?;
+        // Compute media proxy gate eagerly without constructing the media client at startup.
+        let media_proxy_blocked = !outgoing.proxies.is_empty()
+            || outgoing.using_tor_proxy
+            || [
+                "HTTP_PROXY",
+                "HTTPS_PROXY",
+                "ALL_PROXY",
+                "http_proxy",
+                "https_proxy",
+                "all_proxy",
+            ]
+            .iter()
+            .any(|name| {
+                std::env::var(name)
+                    .ok()
+                    .is_some_and(|value| !value.trim().is_empty())
+            });
         Ok(Self {
             client,
-            credentialed_client,
+            credentialed_client: OnceLock::new(),
             system_proxy,
             engine_hosts,
-            media_client,
+            media_client: OnceLock::new(),
             media_proxy_blocked,
             proxied: std::sync::Mutex::new(std::collections::HashMap::new()),
             outgoing: outgoing.clone(),
+            resolver,
             suffix: outgoing.useragent_suffix.clone(),
             retries: outgoing.retries,
             api_agent: identified_user_agent(&outgoing.contact),
@@ -648,11 +774,43 @@ impl Network {
                 });
             }
         }
-        Ok(if credentialed {
-            self.credentialed_client.clone()
+        if credentialed {
+            self.credentialed_client()
         } else {
-            self.client.clone()
-        })
+            Ok(self.client.clone())
+        }
+    }
+
+    fn credentialed_client(&self) -> Result<reqwest::Client, NetworkError> {
+        self.credentialed_client
+            .get_or_init(|| {
+                build_client(
+                    &self.outgoing,
+                    None,
+                    engine_redirect_policy(
+                        self.outgoing.max_redirects,
+                        self.outgoing
+                            .proxies
+                            .is_empty()
+                            .then(|| self.system_proxy.clone()),
+                        self.engine_hosts.clone(),
+                        true,
+                    ),
+                    Some(self.resolver.clone()),
+                )
+                .map_err(|error| error.to_string())
+            })
+            .clone()
+            .map_err(NetworkError::Build)
+    }
+
+    fn media_client(&self) -> Result<reqwest::Client, NetworkError> {
+        self.media_client
+            .get_or_init(|| {
+                crate::fetch::public_client(&self.outgoing, &[]).map(|(client, _)| client)
+            })
+            .clone()
+            .map_err(NetworkError::Build)
     }
 
     fn proxy_client(
@@ -836,7 +994,7 @@ impl Network {
                     .await
                     .map_err(|_| NetworkError::Timeout)?
                     .map_err(|_| NetworkError::Build("media fetch slots are closed".into()))?;
-            (self.media_client.clone(), Some(slot))
+            (self.media_client()?, Some(slot))
         } else {
             let configured = self
                 .engine_hosts
@@ -1335,6 +1493,80 @@ mod tests {
     use futures::StreamExt;
     use http_body_util::{BodyStream, Full, StreamBody};
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct CountingResolver {
+        calls: Arc<AtomicUsize>,
+        answer: SocketAddr,
+    }
+
+    impl Resolve for CountingResolver {
+        fn resolve(&self, _: reqwest::dns::Name) -> reqwest::dns::Resolving {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            let answer = self.answer;
+            Box::pin(async move { Ok(Box::new([answer].into_iter()) as reqwest::dns::Addrs) })
+        }
+    }
+
+    fn counting_resolver(answer: SocketAddr) -> (Arc<AtomicUsize>, Arc<dyn Resolve>) {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let resolver = Arc::new(CountingResolver {
+            calls: Arc::clone(&calls),
+            answer,
+        });
+        (calls, resolver)
+    }
+
+    #[tokio::test]
+    async fn dns_cache_hits_case_insensitively() {
+        let (calls, inner) = counting_resolver("203.0.113.7:0".parse().unwrap());
+        let resolver = CachedDnsResolver::wrapping(inner);
+        let upper: reqwest::dns::Name = "Example.COM".parse().unwrap();
+        let lower: reqwest::dns::Name = "example.com".parse().unwrap();
+        let first: Vec<_> = resolver.resolve(upper).await.unwrap().collect();
+        let second: Vec<_> = resolver.resolve(lower).await.unwrap().collect();
+        assert_eq!(first, second);
+        assert_eq!(first, vec!["203.0.113.7:0".parse().unwrap()]);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(resolver.cache.read().unwrap().contains_key("example.com"));
+    }
+
+    #[tokio::test]
+    async fn dns_cache_expires_entries() {
+        let (calls, inner) = counting_resolver("203.0.113.8:0".parse().unwrap());
+        let resolver = CachedDnsResolver::wrapping(inner);
+        let expired: Arc<[SocketAddr]> = Arc::from(vec!["192.0.2.1:0".parse().unwrap()]);
+        resolver.cache.write().unwrap().insert(
+            "refresh.example".into(),
+            (Instant::now() - Duration::from_secs(1), expired),
+        );
+        let name: reqwest::dns::Name = "refresh.example".parse().unwrap();
+        let resolved: Vec<_> = resolver.resolve(name).await.unwrap().collect();
+        assert_eq!(resolved, vec!["203.0.113.8:0".parse().unwrap()]);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        let cache = resolver.cache.read().unwrap();
+        assert!(cache["refresh.example"].0 > Instant::now());
+    }
+
+    #[test]
+    fn dns_cache_capacity_stays_bounded() {
+        let resolver = CachedDnsResolver::new();
+        let address: Arc<[SocketAddr]> = Arc::from(vec!["203.0.113.9:0".parse().unwrap()]);
+        let now = Instant::now();
+        {
+            let mut cache = resolver.cache.write().unwrap();
+            for index in 0..DNS_CACHE_MAX_ENTRIES {
+                cache.insert(
+                    format!("host{index}.example"),
+                    (now + DNS_CACHE_TTL, Arc::clone(&address)),
+                );
+            }
+            assert_eq!(cache.len(), DNS_CACHE_MAX_ENTRIES);
+        }
+        resolver.insert("overflow.example".into(), Arc::clone(&address));
+        let cache = resolver.cache.read().unwrap();
+        assert_eq!(cache.len(), DNS_CACHE_MAX_ENTRIES);
+        assert!(cache.contains_key("overflow.example"));
+    }
 
     fn split_response() -> reqwest::Response {
         let first = BodyStream::new(Full::new(Bytes::from_static(b"abc")));

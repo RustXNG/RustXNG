@@ -1,0 +1,273 @@
+//! Lean loopback HTTP/1.1 server (`rxng serve`), compatible with SearXNG & RustXNG `/search`.
+//! Runs single-threaded when idle (~3 MiB VmRSS) and returns HTTP 503 on total engine outage.
+
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+
+use crate::output;
+use crate::runner::{self, SearchContext};
+use crate::types::{EngineErrorKind, EngineId, OutputFormat, SearchReport, SearchRequest, TimeRange};
+
+const MAX_HEAD_BYTES: usize = 16 * 1024;
+const HEADER_DEADLINE: Duration = Duration::from_secs(5);
+const MAX_QUERY_BYTES: usize = 2048;
+
+pub fn serve(bind: &str, port: u16, state_dir: Option<&str>, proxy: Option<String>) -> i32 {
+    if !matches!(bind, "127.0.0.1" | "localhost" | "::1") {
+        eprintln!("error: serve only binds loopback addresses (127.0.0.1, localhost, ::1)");
+        return 2;
+    }
+    let addr = format!("{bind}:{port}");
+    let listener = match TcpListener::bind(&addr) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("error: bind {addr}: {e}");
+            return 1;
+        }
+    };
+    if !listener.local_addr().is_ok_and(|a| a.ip().is_loopback()) {
+        eprintln!("error: resolved bind address is not loopback");
+        return 2;
+    }
+    // Defer libcurl + SQLite initialization until the first /search request so idle RSS stays minimal.
+    let ctx_cell: OnceLock<SearchContext> = OnceLock::new();
+
+    for stream in listener.incoming() {
+        let Ok(mut conn) = stream else {
+            continue;
+        };
+        let _ = conn.set_read_timeout(Some(Duration::from_secs(5)));
+        let _ = conn.set_write_timeout(Some(Duration::from_secs(10)));
+        handle_conn(&ctx_cell, state_dir, &mut conn, proxy.as_deref());
+    }
+    0
+}
+
+fn handle_conn(
+    ctx_cell: &OnceLock<SearchContext>,
+    state_dir: Option<&str>,
+    conn: &mut TcpStream,
+    default_proxy: Option<&str>,
+) {
+    let mut buf = [0u8; MAX_HEAD_BYTES];
+    let mut total = 0usize;
+    let deadline = Instant::now() + HEADER_DEADLINE;
+    loop {
+        let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
+            write_response(conn, 408, "Request Timeout", "application/json", "{\"error\":\"timeout\"}\n");
+            return;
+        };
+        let _ = conn.set_read_timeout(Some(rem));
+        if total >= buf.len() {
+            write_response(conn, 431, "Request Header Fields Too Large", "application/json", "{\"error\":\"headers too large\"}\n");
+            return;
+        }
+        match conn.read(&mut buf[total..]) {
+            Ok(0) => return,
+            Ok(n) => {
+                total += n;
+                if buf[..total].windows(4).any(|w| w == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            Err(_) => {
+                write_response(conn, 408, "Request Timeout", "application/json", "{\"error\":\"timeout\"}\n");
+                return;
+            }
+        }
+    }
+
+    let head = String::from_utf8_lossy(&buf[..total]);
+    let Some(req_line) = head.lines().next() else {
+        write_response(conn, 400, "Bad Request", "application/json", "{\"error\":\"bad request\"}\n");
+        return;
+    };
+    // Reject non-loopback Host headers to prevent DNS-rebinding abuse.
+    for hdr_line in head.lines().skip(1) {
+        if let Some((name, val)) = hdr_line.split_once(':') {
+            if name.trim().eq_ignore_ascii_case("host") && !is_loopback_host(val.trim()) {
+                write_response(conn, 403, "Forbidden", "application/json", "{\"error\":\"forbidden host\"}\n");
+                return;
+            }
+        }
+    }
+    let mut parts = req_line.split_whitespace();
+    let method = parts.next().unwrap_or("");
+    let target = parts.next().unwrap_or("/");
+    if method != "GET" && method != "HEAD" {
+        let body = "{\"error\":\"method not allowed\"}\n";
+        let resp = format!(
+            "HTTP/1.1 405 Method Not Allowed\r\nAllow: GET, HEAD\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let _ = conn.write_all(resp.as_bytes());
+        return;
+    }
+
+    let (path, query_str) = target.split_once('?').unwrap_or((target, ""));
+    match path {
+        "/" | "/healthz" | "/readyz" => {
+            let body = "{\"status\":\"ok\"}\n";
+            if method == "HEAD" {
+                write_head(conn, 200, "OK", "application/json", body.len());
+            } else {
+                write_response(conn, 200, "OK", "application/json", body);
+            }
+        }
+        "/search" => {
+            let params = parse_query_params(query_str);
+            let q = params.get("q").map(String::as_str).unwrap_or("").trim();
+            if q.is_empty() || q.len() > MAX_QUERY_BYTES {
+                write_response(conn, 400, "Bad Request", "application/json", "{\"error\":\"invalid q parameter\"}\n");
+                return;
+            }
+            let mut req = SearchRequest {
+                query: q.to_owned(),
+                proxy: default_proxy.map(str::to_owned),
+                ..SearchRequest::default()
+            };
+            if let Some(mr) = params.get("max_results").and_then(|v| v.parse::<usize>().ok()) {
+                req.max_results = mr.clamp(1, 30);
+            }
+            if let Some(mpd) = params.get("max_per_domain").and_then(|v| v.parse::<usize>().ok()) {
+                req.max_per_domain = mpd;
+            }
+            if let Some(mc) = params.get("max_chars").and_then(|v| v.parse::<usize>().ok()) {
+                req.max_chars = mc;
+            }
+            if let Some(inc) = params.get("include_domains") {
+                req.include_domains = split_csv(inc);
+            }
+            if let Some(exc) = params.get("exclude_domains") {
+                req.exclude_domains = split_csv(exc);
+            }
+            if let Some(engs) = params.get("engines") {
+                req.engines = split_csv(engs)
+                    .into_iter()
+                    .filter_map(|e| EngineId::parse(&e))
+                    .collect();
+            }
+            if let Some(lang) = params.get("language") {
+                if !lang.eq_ignore_ascii_case("auto") && !lang.eq_ignore_ascii_case("all") {
+                    req.language = Some(lang.clone());
+                }
+            }
+            if let Some(tr) = params.get("time_range").and_then(|s| TimeRange::parse(s)) {
+                req.time_range = tr;
+            }
+            if params.get("no_cache").is_some_and(|v| v == "1" || v == "true") {
+                req.no_cache = true;
+            }
+            if params.get("explain").is_some_and(|v| v == "1" || v == "true") {
+                req.explain = true;
+            }
+
+            let ctx = ctx_cell.get_or_init(|| SearchContext::new(state_dir));
+            let report = runner::execute_search(ctx, &req);
+            let status = search_http_status(&report);
+            let body = output::format_report(&report, OutputFormat::Json, req.explain);
+            let reason = if status == 200 { "OK" } else { "Service Unavailable" };
+            if method == "HEAD" {
+                write_head(conn, status, reason, "application/json; charset=utf-8", body.len());
+            } else {
+                write_response(conn, status, reason, "application/json; charset=utf-8", &body);
+            }
+        }
+        _ => {
+            write_response(conn, 404, "Not Found", "application/json", "{\"error\":\"not found\"}\n");
+        }
+    }
+}
+
+fn search_http_status(report: &SearchReport) -> u16 {
+    let external_ok = report.engines_ok.iter().any(|e| *e != EngineId::DocCatalog);
+    let has_hard_fail = report
+        .failures
+        .iter()
+        .any(|f| f.kind != EngineErrorKind::Empty);
+    if report.results.is_empty() && !external_ok && has_hard_fail {
+        503
+    } else {
+        200
+    }
+}
+
+fn write_head(conn: &mut TcpStream, code: u16, reason: &str, ct: &str, len: usize) {
+    let hdr = format!(
+        "HTTP/1.1 {code} {reason}\r\nContent-Type: {ct}\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n"
+    );
+    let _ = conn.write_all(hdr.as_bytes());
+}
+
+fn write_response(conn: &mut TcpStream, code: u16, reason: &str, ct: &str, body: &str) {
+    let hdr = format!(
+        "HTTP/1.1 {code} {reason}\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    let _ = conn.write_all(hdr.as_bytes());
+    let _ = conn.write_all(body.as_bytes());
+}
+
+fn split_csv(s: &str) -> Vec<String> {
+    s.split(',')
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+fn parse_query_params(qs: &str) -> std::collections::HashMap<String, String> {
+    let mut map = std::collections::HashMap::new();
+    for pair in qs.split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+        map.insert(percent_decode(k), percent_decode(v));
+    }
+    map
+}
+
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'+' {
+            out.push(b' ');
+            i += 1;
+        } else if b[i] == b'%' && i + 2 < b.len() {
+            if let (Some(h), Some(l)) = (hex(b[i + 1]), hex(b[i + 2])) {
+                out.push((h << 4) | l);
+                i += 3;
+                continue;
+            }
+            out.push(b[i]);
+            i += 1;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn is_loopback_host(host_hdr: &str) -> bool {
+    let h = if let Some(rest) = host_hdr.strip_prefix('[') {
+        rest.split(']').next().unwrap_or("")
+    } else {
+        host_hdr.split(':').next().unwrap_or("")
+    };
+    h.eq_ignore_ascii_case("localhost") || h == "127.0.0.1" || h == "::1"
+}
+
+fn hex(c: u8) -> Option<u8> {
+    match c {
+        b'0'..=b'9' => Some(c - b'0'),
+        b'a'..=b'f' => Some(c - b'a' + 10),
+        b'A'..=b'F' => Some(c - b'A' + 10),
+        _ => None,
+    }
+}

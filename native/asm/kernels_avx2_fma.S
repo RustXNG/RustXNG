@@ -236,4 +236,110 @@ asm_dot_batch_f32:
     ret
     .size asm_dot_batch_f32, .-asm_dot_batch_f32
 
+    .p2align 5
+    .globl asm_rrf_score_batch_f64
+    .type asm_rrf_score_batch_f64, @function
+asm_rrf_score_batch_f64:
+    xorl    %eax, %eax
+    cmpq    $4, %rcx
+    jb      .Lrrf_tail
+    vbroadcastsd %xmm0, %ymm0
+    vbroadcastsd .Lrrf_bias(%rip), %ymm3
+    vpcmpeqd %xmm4, %xmm4, %xmm4
+    vpslld  $31, %xmm4, %xmm4
+    movq    %rcx, %r9
+    andq    $-4, %r9
+.Lrrf_loop:
+    /* Undo the signed conversion bias exactly before adding a fractional k. */
+    vpxor   (%rdi,%rax,4), %xmm4, %xmm1
+    vcvtdq2pd %xmm1, %ymm1
+    vaddpd  %ymm3, %ymm1, %ymm1
+    vaddpd  %ymm1, %ymm0, %ymm1
+    vmovupd (%rsi,%rax,8), %ymm2
+    vdivpd  %ymm1, %ymm2, %ymm2
+    vmulpd  (%rdx,%rax,8), %ymm2, %ymm2
+    vmovupd %ymm2, (%r8,%rax,8)
+    addq    $4, %rax
+    cmpq    %r9, %rax
+    jb      .Lrrf_loop
+.Lrrf_tail:
+    cmpq    %rcx, %rax
+    je      .Lrrf_done
+.Lrrf_scalar:
+    movl    (%rdi,%rax,4), %r9d
+    vcvtsi2sdq %r9, %xmm0, %xmm1
+    vaddsd  %xmm1, %xmm0, %xmm1
+    vmovsd  (%rsi,%rax,8), %xmm2
+    vdivsd  %xmm1, %xmm2, %xmm2
+    vmulsd  (%rdx,%rax,8), %xmm2, %xmm2
+    vmovsd  %xmm2, (%r8,%rax,8)
+    incq    %rax
+    cmpq    %rcx, %rax
+    jb      .Lrrf_scalar
+.Lrrf_done:
+    vzeroupper
+    ret
+    .size asm_rrf_score_batch_f64, .-asm_rrf_score_batch_f64
+
+    .p2align 5
+/* void asm_rank_fuse_batch_f64(const double *base, const double *authority,
+ *                              const double *bonus, const double *decay,
+ *                              size_t n, double *out)
+ * rdi = base, rsi = authority, rdx = bonus, rcx = decay, r8 = n, r9 = out.
+ * out[i] = (base[i] * authority[i] + bonus[i]) * decay[i]; safe on n = 0.
+ * Only caller-saved registers are touched. */
+    .globl asm_rank_fuse_batch_f64
+    .type asm_rank_fuse_batch_f64, @function
+asm_rank_fuse_batch_f64:
+    xorl    %eax, %eax
+    cmpq    $8, %r8
+    jb      .Lrf_vec4
+.Lrf_loop8:
+    vmovupd     (%rsi,%rax,8), %ymm0
+    vmovupd     (%rdx,%rax,8), %ymm1
+    vfmadd231pd (%rdi,%rax,8), %ymm0, %ymm1
+    vmulpd      (%rcx,%rax,8), %ymm1, %ymm1
+    vmovupd     %ymm1, (%r9,%rax,8)
+    vmovupd     32(%rsi,%rax,8), %ymm0
+    vmovupd     32(%rdx,%rax,8), %ymm1
+    vfmadd231pd 32(%rdi,%rax,8), %ymm0, %ymm1
+    vmulpd      32(%rcx,%rax,8), %ymm1, %ymm1
+    vmovupd     %ymm1, 32(%r9,%rax,8)
+    addq    $8, %rax
+    leaq    -8(%r8), %r10
+    cmpq    %r10, %rax
+    jbe     .Lrf_loop8
+.Lrf_vec4:
+    movq    %r8, %r10
+    subq    %rax, %r10
+    cmpq    $4, %r10
+    jb      .Lrf_tail
+    vmovupd     (%rsi,%rax,8), %ymm0
+    vmovupd     (%rdx,%rax,8), %ymm1
+    vfmadd231pd (%rdi,%rax,8), %ymm0, %ymm1
+    vmulpd      (%rcx,%rax,8), %ymm1, %ymm1
+    vmovupd     %ymm1, (%r9,%rax,8)
+    addq    $4, %rax
+.Lrf_tail:
+    cmpq    %r8, %rax
+    je      .Lrf_done
+.Lrf_scalar:
+    vmovsd      (%rsi,%rax,8), %xmm0
+    vmovsd      (%rdx,%rax,8), %xmm1
+    vfmadd231sd (%rdi,%rax,8), %xmm0, %xmm1
+    vmulsd      (%rcx,%rax,8), %xmm1, %xmm1
+    vmovsd      %xmm1, (%r9,%rax,8)
+    incq    %rax
+    cmpq    %r8, %rax
+    jb      .Lrf_scalar
+.Lrf_done:
+    vzeroupper
+    ret
+    .size asm_rank_fuse_batch_f64, .-asm_rank_fuse_batch_f64
+
+    .section .rodata
+    .p2align 3
+.Lrrf_bias:
+    .double 2147483648.0
+
     .section .note.GNU-stack,"",@progbits

@@ -1,4 +1,5 @@
 /target
+/crates/rxng/target/
 **/*.rs.bk
 *.log
 .env

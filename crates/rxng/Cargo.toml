@@ -1,0 +1,22 @@
+[workspace]
+
+[package]
+name = "rxng"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+license = "AGPL-3.0-or-later"
+description = "Ultra-lean ASM/C11/Rust metasearch CLI, HTTP server, and MCP server"
+
+[[bin]]
+name = "rxng"
+path = "src/main.rs"
+
+[dependencies]
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = true
+panic = "abort"

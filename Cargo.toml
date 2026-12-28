@@ -106,4 +106,4 @@ manual_is_multiple_of = "allow"
 [profile.release]
 lto = "thin"
 codegen-units = 1
-strip = "debuginfo"
+strip = "symbols"

@@ -5,9 +5,10 @@
 //! no I/O, configuration lookup or container state. The caller supplies one
 //! reference time for the entire batch.
 
+use std::cell::OnceCell;
 use std::collections::HashMap;
 
-use super::{RankingOptions, SearchResult, content_host, domain_matches, host_of};
+use super::{RankingOptions, SearchResult, content_host, domain_matches, host_of_cow};
 use crate::localindex::tokenizer::fold_width;
 use crate::query::{
     CJK_STOP_TERMS, Freshness, JA_ENDINGS, JA_PARTICLES, KO_PARTICLES, QueryUnderstanding,
@@ -285,48 +286,143 @@ fn inflections(term: &str) -> (&str, &'static [&'static str]) {
     }
 }
 
+/// First ASCII case-insensitive occurrence of an ASCII-lowercase `needle`.
+///
+/// Every caller scans text that was already lowercased by `PreparedText`, so
+/// the fold never changes which positions match; it only lets the SIMD kernel
+/// replace the byte-by-byte scan.
+pub(super) fn find_ci(hay: &[u8], needle: &[u8]) -> Option<usize> {
+    #[cfg(feature = "native-kernels")]
+    {
+        crate::native_kernels::memmem_ci(hay, needle)
+    }
+    #[cfg(not(feature = "native-kernels"))]
+    {
+        if needle.is_empty() {
+            return Some(0);
+        }
+        if hay.len() < needle.len() {
+            return None;
+        }
+        let first = needle[0];
+        'scan: for start in 0..=hay.len() - needle.len() {
+            if hay[start].to_ascii_lowercase() != first {
+                continue;
+            }
+            for (offset, &expected) in needle.iter().enumerate() {
+                if hay[start + offset].to_ascii_lowercase() != expected {
+                    continue 'scan;
+                }
+            }
+            return Some(start);
+        }
+        None
+    }
+}
+
+/// Whether `text` contains `needle`, ASCII case-insensitively for ASCII needles.
+fn contains_ci(text: &str, needle: &str) -> bool {
+    if needle.is_ascii() {
+        let owned;
+        let needle = if needle.bytes().all(|b| b.is_ascii_lowercase()) {
+            needle.as_bytes()
+        } else {
+            owned = needle.as_bytes().to_ascii_lowercase();
+            owned.as_slice()
+        };
+        return find_ci(text.as_bytes(), needle).is_some();
+    }
+    text.contains(needle)
+}
+
 /// Finds up to `limit` byte ranges where `root` plus an ending is a word.
 ///
 /// A change between letters and digits is a boundary too, so "python" is in
 /// "python3" and "9110" in "rfc9110", but "3.12" is not in "13.12".
 fn word_ranges(text: &str, root: &str, endings: &[&str], limit: usize) -> Vec<(usize, usize)> {
-    let digit = |c: Option<char>| c.is_some_and(|c| c.is_ascii_digit());
     let first = root.chars().next();
     let last = root.chars().next_back();
     let short = root.len() < 3 && root.chars().all(is_latin);
     let mut ranges = Vec::new();
-    for (start, _) in text.match_indices(root) {
-        let mut before = text[..start].chars().rev();
-        let previous = before.next();
-        let starts_word = match previous {
-            Some(c) if is_latin(c) && first.is_some_and(is_latin) => {
-                digit(previous) != digit(first) && (!short || digit(first))
-            }
-            Some('.') => !(digit(first) && digit(before.next())),
-            Some('&' | '\'') => root.len() > 1,
-            _ => true,
-        };
-        if !starts_word {
-            continue;
-        }
-        let end = endings.iter().find_map(|ending| {
-            let tail = text[start + root.len()..].strip_prefix(ending)?;
-            let next = tail.chars().next();
-            let ends_word = match next {
-                Some(c) if is_latin(c) => !short && ending.is_empty() && digit(next) != digit(last),
-                Some('+' | '#' | '&' | '\'') => root.len() > 1,
-                _ => true,
-            };
-            ends_word.then_some(start + root.len() + ending.len())
-        });
-        if let Some(end) = end {
-            ranges.push((start, end));
-            if ranges.len() == limit {
+    if root.is_empty() || !root.is_ascii() {
+        // Empty or non-ASCII roots keep the exact standard-library scan.
+        for (start, _) in text.match_indices(root) {
+            if push_word_range(text, root, endings, start, first, last, short, &mut ranges)
+                && ranges.len() == limit
+            {
                 break;
             }
         }
+        return ranges;
+    }
+    let needle = root.as_bytes();
+    let owned;
+    let needle = if needle.iter().all(|b| b.is_ascii_lowercase()) {
+        needle
+    } else {
+        owned = needle.to_ascii_lowercase();
+        owned.as_slice()
+    };
+    let bytes = text.as_bytes();
+    let mut from = 0;
+    while ranges.len() < limit {
+        let Some(found) = find_ci(&bytes[from..], needle) else {
+            break;
+        };
+        let start = from + found;
+        if push_word_range(text, root, endings, start, first, last, short, &mut ranges)
+            && ranges.len() == limit
+        {
+            break;
+        }
+        // Advance past the match, like the non-overlapping standard scan.
+        from = start + needle.len();
     }
     ranges
+}
+
+/// Checks one candidate position; returns whether a range was recorded.
+fn push_word_range(
+    text: &str,
+    root: &str,
+    endings: &[&str],
+    start: usize,
+    first: Option<char>,
+    last: Option<char>,
+    short: bool,
+    ranges: &mut Vec<(usize, usize)>,
+) -> bool {
+    let digit = |c: Option<char>| c.is_some_and(|c| c.is_ascii_digit());
+    let mut before = text[..start].chars().rev();
+    let previous = before.next();
+    let starts_word = match previous {
+        Some(c) if is_latin(c) && first.is_some_and(is_latin) => {
+            digit(previous) != digit(first) && (!short || digit(first))
+        }
+        Some('.') => !(digit(first) && digit(before.next())),
+        Some('&' | '\'') => root.len() > 1,
+        _ => true,
+    };
+    if !starts_word {
+        return false;
+    }
+    let end = endings.iter().find_map(|ending| {
+        let tail = text[start + root.len()..].strip_prefix(ending)?;
+        let next = tail.chars().next();
+        let ends_word = match next {
+            Some(c) if is_latin(c) => !short && ending.is_empty() && digit(next) != digit(last),
+            Some('+' | '#' | '&' | '\'') => root.len() > 1,
+            _ => true,
+        };
+        ends_word.then_some(start + root.len() + ending.len())
+    });
+    match end {
+        Some(end) => {
+            ranges.push((start, end));
+            true
+        }
+        None => false,
+    }
 }
 
 /// Finds up to `limit` byte ranges of a query term in lowercase text.
@@ -409,7 +505,7 @@ fn matches_host_alias(host: &str, term: &str) -> bool {
 
 /// Matches `term` when joined with another query term as a whole word (e.g. `createindex`).
 fn matches_joined_pair(text: &str, term: &str, terms: &[String]) -> bool {
-    if term.len() < 2 || !is_latin_name(term) || !text.contains(term) {
+    if term.len() < 2 || !is_latin_name(term) || !contains_ci(text, term) {
         return false;
     }
     terms.iter().any(|other| {
@@ -516,14 +612,36 @@ fn guide_page(text: &PreparedText) -> bool {
     })
 }
 
-struct PreparedText {
+/// The heading and body a result is scored against, lowercased once per batch.
+pub(super) struct PreparedText {
     heading: String,
     url_len: usize,
     body: String,
 }
 
+/// First 600 characters of `content`, width-folded and lowercased once.
+pub(super) fn lower_snippet(content: &str) -> String {
+    // Truncate before case conversion, which can expand a Unicode scalar.
+    let snippet = if content.len() <= 600 {
+        content
+    } else {
+        let end = content
+            .char_indices()
+            .nth(600)
+            .map_or(content.len(), |(i, _)| i);
+        &content[..end]
+    };
+    fold_width(snippet).to_lowercase()
+}
+
 impl PreparedText {
     fn new(url: &str, title: &str, content: &str) -> Self {
+        Self::with_body(url, title, lower_snippet(content))
+    }
+
+    /// Builds from a body [`lower_snippet`] already prepared, so a batch can
+    /// reuse the snippet `choose_snippet` folded while picking the winner.
+    pub(super) fn with_body(url: &str, title: &str, body: String) -> Self {
         let mut heading =
             fold_width(&percent_encoding::percent_decode_str(url).decode_utf8_lossy())
                 .to_lowercase();
@@ -531,21 +649,20 @@ impl PreparedText {
         heading.reserve(1 + title.len());
         heading.push(' ');
         heading.push_str(&fold_width(title).to_lowercase());
-        // Truncate before case conversion, which can expand a Unicode scalar.
-        let snippet = if content.len() <= 600 {
-            content
-        } else {
-            let end = content
-                .char_indices()
-                .nth(600)
-                .map_or(content.len(), |(i, _)| i);
-            &content[..end]
-        };
         Self {
             heading,
             url_len,
-            body: fold_width(snippet).to_lowercase(),
+            body,
         }
+    }
+
+    fn proximity(&self, terms: &[String], signals: &RankingSignals) -> (f64, f64) {
+        if !signals.analyzed || terms.len() < 2 {
+            return (0.0, 0.0);
+        }
+        let title = proximity(self.title(), terms, signals);
+        let body = proximity(&self.body, terms, signals);
+        (title.max(body), 0.7 * title + 0.3 * body)
     }
 
     fn title(&self) -> &str {
@@ -558,7 +675,7 @@ fn relevance(url: &str, title: &str, content: &str, terms: &[String]) -> f64 {
         return 0.0;
     }
     let text = PreparedText::new(url, title, content);
-    prepared_relevance(url, &text, terms, false, &RankingSignals::default())
+    prepared_relevance(url, &text, terms, false, &RankingSignals::default(), 0.0)
 }
 
 fn prepared_relevance(
@@ -567,6 +684,7 @@ fn prepared_relevance(
     terms: &[String],
     official_site: bool,
     signals: &RankingSignals,
+    tightness: f64,
 ) -> f64 {
     if terms.is_empty() {
         return 0.0;
@@ -586,7 +704,7 @@ fn prepared_relevance(
             .filter(|segment| !segment.is_empty())
             .count()
     };
-    let host = host_of(url);
+    let host = host_of_cow(url);
     let hit_heading = |term: &str| {
         matches_term(heading, term)
             || host.as_deref().is_some_and(|h| matches_host_alias(h, term))
@@ -640,7 +758,6 @@ fn prepared_relevance(
     // matches apart. Unanalyzed ranking keeps the weights of its replay.
     let (body_weight, depth_weight, focus_bonus) = if signals.analyzed && terms.len() > 1 {
         let title = text.title();
-        let tightness = proximity(title, terms, signals).max(proximity(body, terms, signals));
         let precision = title_precision(title, terms);
         (0.25, 0.2, 0.1 * tightness + 0.1 * precision)
     } else {
@@ -695,10 +812,9 @@ fn is_latin_name(term: &str) -> bool {
     term.is_ascii() && term.bytes().any(|b| b.is_ascii_alphabetic())
 }
 
-/// Share of the query terms a snippet contains.
-pub(super) fn snippet_coverage(snippet: &str, terms: &[String]) -> f64 {
-    let body = PreparedText::new("", "", snippet).body;
-    let hits = terms.iter().filter(|term| matches_term(&body, term));
+/// Share of the query terms a prepared (lowercased) snippet body contains.
+pub(super) fn snippet_coverage(body: &str, terms: &[String]) -> f64 {
+    let hits = terms.iter().filter(|term| matches_term(body, term));
     hits.count() as f64 / terms.len().max(1) as f64
 }
 
@@ -720,13 +836,17 @@ fn is_unmatched_mdn_result(result: &SearchResult, text: &PreparedText, terms: &[
         .filter(|t| !require_ascii || is_latin_name(t))
         .peekable();
     required.peek().is_some()
-        && !required.any(|term| text.heading.contains(term) || text.body.contains(term))
+        && !required.any(|term| contains_ci(&text.heading, term) || contains_ci(&text.body, term))
 }
 
 /// Prepared once per result set. Explicit years do not imply a preference
 /// for pages published near today's date.
 #[derive(Default)]
 pub(super) struct RankingSignals<'a> {
+    query: &'a str,
+    /// Query lowercased once: per-result penalties used to redo it per result.
+    lower: String,
+    authority: OnceCell<AuthorityQuery>,
     recent: bool,
     introductory: bool,
     focus: Vec<&'a str>,
@@ -739,11 +859,13 @@ pub(super) struct RankingSignals<'a> {
 }
 
 impl<'a> RankingSignals<'a> {
-    pub(super) fn new(text: &str, understanding: Option<&'a QueryUnderstanding>) -> Self {
+    pub(super) fn new(text: &'a str, understanding: Option<&'a QueryUnderstanding>) -> Self {
         let lower = text.to_lowercase();
         let introductory = introductory_query(&lower);
         let Some(query) = understanding else {
             return Self {
+                query: text,
+                lower,
                 introductory,
                 ..Self::default()
             };
@@ -752,12 +874,16 @@ impl<'a> RankingSignals<'a> {
         focus.extend(query.entities.iter().map(String::as_str));
         focus.sort_unstable();
         focus.dedup();
+        let page_intent = Some(PageIntent::new(&lower));
         Self {
+            query: text,
+            lower,
+            authority: OnceCell::new(),
             recent: query.freshness == Freshness::Recent,
             introductory,
             focus,
             hints: query.ranking_hints(),
-            page_intent: Some(PageIntent::new(lower)),
+            page_intent,
             analyzed: true,
             weights: Vec::new(),
         }
@@ -768,10 +894,13 @@ impl<'a> RankingSignals<'a> {
     }
 
     /// Weights each term by its BM25 inverse document frequency in the pool.
+    ///
+    /// The pool is the batch's prepared texts: building them again here would
+    /// redo the fold and lowercase of every result.
     pub(super) fn weigh_terms<'r>(
         &mut self,
         terms: &[String],
-        pool: impl Iterator<Item = &'r SearchResult>,
+        pool: impl Iterator<Item = &'r PreparedText>,
     ) {
         // Fewer pages than this say nothing about how rare a term is.
         const MIN_POOL: usize = 5;
@@ -782,9 +911,8 @@ impl<'a> RankingSignals<'a> {
         }
         let mut frequency = vec![0_usize; terms.len()];
         let mut pages = 0;
-        for result in pool {
+        for text in pool {
             pages += 1;
-            let text = PreparedText::new(&result.url, &result.title, &result.content);
             for (count, term) in frequency.iter_mut().zip(terms) {
                 *count += usize::from(
                     matches_term(&text.heading, term) || matches_term(&text.body, term),
@@ -807,7 +935,7 @@ impl<'a> RankingSignals<'a> {
 }
 
 /// Title and snippet coverage plus at most 0.2 for focus terms and 0.15 each
-/// for equivalent concepts, balanced coverage of subquestions and proximity.
+/// for equivalent concepts and balanced coverage of subquestions.
 fn text_match(title: &str, snippet: &str, terms: &[String], signals: &RankingSignals) -> f64 {
     let coverage = |term: &str| {
         let heading = if matches_term(title, term) || matches_joined_pair(title, term, terms) {
@@ -862,12 +990,7 @@ fn text_match(title: &str, snippet: &str, terms: &[String], signals: &RankingSig
         .map(|terms| terms.iter().map(|term| evidence(term)).sum::<f64>() / terms.len() as f64)
         .reduce(f64::min)
         .unwrap_or_default();
-    let phrase = if signals.analyzed {
-        0.7 * proximity(title, terms, signals) + 0.3 * proximity(snippet, terms, signals)
-    } else {
-        0.0
-    };
-    base + 0.2 * bonus + 0.15 * expansion + 0.15 * balance + 0.15 * phrase
+    base + 0.2 * bonus + 0.15 * expansion + 0.15 * balance
 }
 
 /// Agreement of independent sources, in 0.0 ..= 1.0.
@@ -895,14 +1018,39 @@ pub(super) fn fused_position(votes: &[f64]) -> f64 {
 /// RRF with k=60, normalized by the maximum sum for this many sources.
 /// The consensus term already rewards more votes, so only discount late hits.
 fn normalized_rrf(positions: &[u32]) -> f64 {
+    const MAX_VOTES: usize = 64;
     if positions.is_empty() {
         return 0.0;
+    }
+    // Mults of 1.0 keep the kernel bit-identical to the scalar 61/(60 + p).
+    if positions.len() <= MAX_VOTES && positions.iter().all(|&p| p >= 1) {
+        static WEIGHTS: [f64; MAX_VOTES] = [61.0; MAX_VOTES];
+        static MULTS: [f64; MAX_VOTES] = [1.0; MAX_VOTES];
+        let mut votes = [0.0; MAX_VOTES];
+        rrf_score_batch(positions, &WEIGHTS, &MULTS, 60.0, &mut votes);
+        return votes[..positions.len()].iter().sum::<f64>() / positions.len() as f64;
     }
     positions
         .iter()
         .map(|&p| 61.0 / (60.0 + f64::from(p.max(1))))
         .sum::<f64>()
         / positions.len() as f64
+}
+
+/// The native RRF batch kernel, with a scalar fallback computing the same
+/// `(weight / (k + rank)) * mult` terms in the same order.
+fn rrf_score_batch(ranks: &[u32], weights: &[f64], mults: &[f64], k: f64, out: &mut [f64]) {
+    let n = ranks
+        .len()
+        .min(weights.len())
+        .min(mults.len())
+        .min(out.len());
+    #[cfg(feature = "native-kernels")]
+    crate::native_kernels::rrf_score_batch_f64(&ranks[..n], &weights[..n], &mults[..n], k, out);
+    #[cfg(not(feature = "native-kernels"))]
+    for i in 0..n {
+        out[i] = (weights[i] / (k + f64::from(ranks[i]))) * mults[i];
+    }
 }
 
 /// UTC for dates without a zone. Unknown, future and partial dates are neutral.
@@ -946,7 +1094,7 @@ fn stuffed(text: &str) -> bool {
 
 fn spam_penalty(title: &str, snippet: &str, url: &str) -> f64 {
     let content = stuffed(title) || stuffed(snippet);
-    let domain = host_of(url).is_some_and(|host| {
+    let domain = host_of_cow(url).is_some_and(|host| {
         host.split('.')
             .any(|label| !label.starts_with("xn--") && stuffed(label))
     });
@@ -999,15 +1147,44 @@ impl ScoreBreakdown {
     }
 }
 
+#[cfg(test)]
 pub(super) fn score_candidate(
     result: &SearchResult,
     position: f64,
     terms: &[String],
-    query: &str,
     options: &RankingOptions,
     signals: &RankingSignals,
     now: DateTime<Utc>,
 ) -> (f64, ScoreBreakdown, bool) {
+    let text_weight = if (0.0..=1000.0).contains(&options.text_match) {
+        options.text_match
+    } else {
+        0.0
+    };
+    let text = (!terms.is_empty() || text_weight > 0.0)
+        .then(|| PreparedText::new(&result.url, &result.title, &result.content));
+    score_candidate_with(
+        result,
+        text.as_ref(),
+        position,
+        terms,
+        options,
+        signals,
+        now,
+    )
+}
+
+/// [score_candidate] over text the caller prepared once for the whole batch.
+pub(super) fn score_candidate_with(
+    result: &SearchResult,
+    text: Option<&PreparedText>,
+    position: f64,
+    terms: &[String],
+    options: &RankingOptions,
+    signals: &RankingSignals,
+    now: DateTime<Utc>,
+) -> (f64, ScoreBreakdown, bool) {
+    let query = signals.query;
     let bounded = |weight: f64| {
         if (0.0..=1000.0).contains(&weight) {
             weight
@@ -1019,14 +1196,15 @@ pub(super) fn score_candidate(
     let consensus_weight = bounded(options.consensus);
     let text_weight = bounded(options.text_match);
     let authority_weight = bounded(options.authority);
-    let text = (!terms.is_empty() || text_weight > 0.0)
-        .then(|| PreparedText::new(&result.url, &result.title, &result.content));
-    let rel = text.as_ref().map_or(0.0, |text| {
+    let (tightness, phrase) = text
+        .as_ref()
+        .map_or((0.0, 0.0), |text| text.proximity(terms, signals));
+    let rel = text.map_or(0.0, |text| {
         let official = result.engines.iter().any(|e| e == "official site");
-        prepared_relevance(&result.url, text, terms, official, signals)
+        prepared_relevance(&result.url, text, terms, official, signals, tightness)
     });
     // Scale existing coverage so a guide with no matches earns nothing.
-    let guide_factor = if signals.introductory && text.as_ref().is_some_and(guide_page) {
+    let guide_factor = if signals.introductory && text.is_some_and(guide_page) {
         1.02
     } else {
         1.0
@@ -1049,33 +1227,35 @@ pub(super) fn score_candidate(
             consensus_weight * consensus(result.engines.len()) * normalized_rrf(&result.positions);
     }
     if text_weight > 0.0
-        && let Some(text) = &text
+        && let Some(text) = text
     {
-        score.text_match = text_weight * text_match(text.title(), &text.body, terms, signals);
+        score.text_match =
+            text_weight * (text_match(text.title(), &text.body, terms, signals) + 0.15 * phrase);
         let recency_weight = if signals.recent { 1.0 } else { 0.5 };
         score.freshness =
             recency_weight * score.text_match * freshness(result.published_date.as_deref(), now);
         score.spam_penalty = text_weight * spam_penalty(text.title(), &text.body, &result.url);
     }
     if authority_weight > 0.0 {
+        let authority = signals.authority.get_or_init(|| AuthorityQuery::new(query));
         let mut raw = if let Some(intent) = &signals.page_intent {
-            intent.adjust_authority(result, authority(query, &result.url))
+            intent.adjust_authority(result, authority.score(&result.url, canonical_matches))
         } else {
             // Unanalyzed ranking preserves the original host set for offline replay.
-            authority_with(query, &result.url, |host, domain| {
+            authority.score(&result.url, |host, domain| {
                 domain != "postgresql.jp" && exact_site_matches(host, domain)
             })
         };
         // Apply the page-type demotion before the resolver floor: a resolver
         // URL is the page the query named, so it keeps the full canonical lift.
-        raw += glossary_stub_penalty(query, &result.url);
-        if let Some(floor) = official_authority_floor(query, result, rel) {
+        raw += glossary_stub_penalty(&signals.lower, &result.url);
+        if let Some(floor) = official_authority_floor(authority, result, rel) {
             raw = raw.max(floor);
         }
-        raw += mdn_off_topic_penalty(query, &result.url)
-            + tag_archive_penalty(query, &result.url)
-            + generic_wikipedia_penalty(query, &result.url, &result.title)
-            + live_utility_authority_adjustment(query, &result.url);
+        raw += mdn_off_topic_penalty(&signals.lower, &result.url)
+            + tag_archive_penalty(&signals.lower, &result.url)
+            + generic_wikipedia_penalty(&signals.lower, &result.url, &result.title)
+            + live_utility_authority_adjustment(&authority.lower, &result.url);
         if result.engines.iter().any(|engine| engine == "resolver") {
             raw = raw.max(1.0);
         }
@@ -1574,8 +1754,8 @@ struct PageIntent {
 }
 
 impl PageIntent {
-    fn new(lower: String) -> Self {
-        let asks = |terms: &[&str]| terms.iter().any(|term| contains_concept(&lower, term));
+    fn new(lower: &str) -> Self {
+        let asks = |terms: &[&str]| terms.iter().any(|term| contains_concept(lower, term));
         Self {
             list: asks(&["list", "一覧", "목록"]),
             faq: asks(&["faq", "frequently asked", "よくある質問"]),
@@ -1591,7 +1771,7 @@ impl PageIntent {
             github_query: lower
                 .split_whitespace()
                 .any(|word| word == "github")
-                .then_some(lower),
+                .then(|| lower.to_owned()),
         }
     }
 
@@ -1605,7 +1785,7 @@ impl PageIntent {
             .and_then(|(_, rest)| rest.find('/').map(|start| &rest[start..]))
             .unwrap_or("");
         if let Some(lower) = &self.github_query
-            && host_of(url).as_deref() == Some("github.com")
+            && host_of_cow(url).as_deref() == Some("github.com")
             && let Some((owner, repo)) = path
                 .trim_start_matches('/')
                 .trim_end_matches('/')
@@ -1629,7 +1809,7 @@ impl PageIntent {
         }
 
         if (path.starts_with("/wiki/List_of_") || result.title.starts_with("List of "))
-            && host_of(url).is_some_and(|host| domain_matches(&host, "wikipedia.org"))
+            && host_of_cow(url).is_some_and(|host| domain_matches(&host, "wikipedia.org"))
             && !self.list
         {
             raw -= 0.1;
@@ -1650,20 +1830,16 @@ impl PageIntent {
 /// Demotion for glossary stub pages (`/glossary/` in the path): they are short
 /// definitions, not the reference or API material a documentation query wants.
 /// Definition-seeking queries (per [`DEFINITION_MARKERS`]) pay nothing.
-fn glossary_stub_penalty(query: &str, url: &str) -> f64 {
-    let lower_url = url.to_lowercase();
-    let path = lower_url
-        .split_once("://")
-        .map_or(lower_url.as_str(), |(_, rest)| {
-            rest.split(['?', '#']).next().unwrap_or(rest)
-        });
-    if !path.contains("/glossary/") {
+fn glossary_stub_penalty(lower: &str, url: &str) -> f64 {
+    let path = url.split_once("://").map_or(url, |(_, rest)| {
+        rest.split(['?', '#']).next().unwrap_or(rest)
+    });
+    if !contains_ci(path, "/glossary/") {
         return 0.0;
     }
-    let lower_query = query.to_lowercase();
     if DEFINITION_MARKERS
         .iter()
-        .any(|marker| lower_query.contains(marker))
+        .any(|marker| lower.contains(marker))
     {
         return 0.0;
     }
@@ -1814,12 +1990,11 @@ const NON_TECH_WORDS: &[&str] = &[
 /// MDN matches on incidental words (公式, library, time) of regional or
 /// pricing queries; demote it when the query names such a topic and shows no
 /// web-dev signal. An unknown word such as "querySelector" is not evidence.
-fn mdn_off_topic_penalty(query: &str, url: &str) -> f64 {
-    if host_of(url).as_deref() != Some("developer.mozilla.org") {
+fn mdn_off_topic_penalty(lower: &str, url: &str) -> f64 {
+    if host_of_cow(url).as_deref() != Some("developer.mozilla.org") {
         return 0.0;
     }
-    let lower = query.to_lowercase();
-    let tech = ascii_words(&lower).any(|word| WEB_DEV_WORDS.contains(&word))
+    let tech = ascii_words(lower).any(|word| WEB_DEV_WORDS.contains(&word))
         || WEB_DEV_CJK.iter().any(|word| lower.contains(word));
     if tech {
         return 0.0;
@@ -1829,21 +2004,17 @@ fn mdn_off_topic_penalty(query: &str, url: &str) -> f64 {
 }
 
 /// Demotes `/tag/`, `/tags/` and `/category/` archive pages unless asked for.
-fn tag_archive_penalty(query: &str, url: &str) -> f64 {
-    let lower_url = url.to_lowercase();
-    let rest = lower_url
-        .split_once("://")
-        .map_or(lower_url.as_str(), |(_, rest)| rest);
+fn tag_archive_penalty(lower: &str, url: &str) -> f64 {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
     let path = rest.split(['?', '#']).next().unwrap_or(rest);
     let path = path.find('/').map_or("", |at| &path[at..]);
     if !["/tag/", "/tags/", "/category/"]
         .iter()
-        .any(|segment| path.contains(segment))
+        .any(|segment| contains_ci(path, segment))
     {
         return 0.0;
     }
-    let lower = query.to_lowercase();
-    if ascii_words(&lower).any(|word| matches!(word, "tag" | "tags" | "category"))
+    if ascii_words(lower).any(|word| matches!(word, "tag" | "tags" | "category"))
         || lower.contains("タグ")
         || lower.contains("カテゴリ")
     {
@@ -1873,25 +2044,30 @@ fn official_intent(lower: &str) -> bool {
 
 /// Raw authority floor for official-site and public-agency hits on
 /// official, pricing or facility queries.
-fn official_authority_floor(query: &str, result: &SearchResult, rel: f64) -> Option<f64> {
-    let lower = query.to_lowercase();
-    if !official_intent(&lower) {
+fn official_authority_floor(
+    query: &AuthorityQuery,
+    result: &SearchResult,
+    rel: f64,
+) -> Option<f64> {
+    if !query.official {
         return None;
     }
     let official = result
         .engines
         .iter()
         .any(|engine| engine == "official site");
-    // Hosts the query names via AUTHORITIES keep the plain relevance guard.
-    let named = canonical_host_for_query(query).is_some() && authority(query, &result.url) >= 1.0;
-    let min_rel = if named { 0.0 } else { 0.25 };
-    let public = rel > min_rel
-        && host_of(&result.url).is_some_and(|host| {
+    let public = rel > 0.0
+        && host_of_cow(&result.url).is_some_and(|host| {
             [".go.jp", ".gov", ".lg.jp"]
                 .iter()
                 .any(|suffix| host.ends_with(suffix))
         });
-    (official || public).then_some(0.95)
+    // Replay uses stricter host matching for scores, but not for this floor.
+    (official
+        || (public
+            && (rel > 0.25
+                || (query.named.is_some() && query.score(&result.url, canonical_matches) >= 1.0))))
+        .then_some(0.95)
 }
 
 const GENERIC_SUBJECT_FILLER: &[&str] = &[
@@ -1930,32 +2106,31 @@ const GENERIC_SUBJECT_FILLER: &[&str] = &[
 
 /// Demotes Wikipedia articles that mention none of the Latin subject words of
 /// the query (generic topic hits, not the named product).
-fn generic_wikipedia_penalty(query: &str, url: &str, title: &str) -> f64 {
-    if !host_of(url).is_some_and(|host| host.ends_with(".wikipedia.org")) {
+fn generic_wikipedia_penalty(lower: &str, url: &str, title: &str) -> f64 {
+    if !host_of_cow(url).is_some_and(|host| host.ends_with(".wikipedia.org")) {
         return 0.0;
     }
-    let lower = query.to_lowercase();
-    if lower.contains("wikipedia") || ascii_words(&lower).any(|word| word == "wiki") {
+    if lower.contains("wikipedia") || ascii_words(lower).any(|word| word == "wiki") {
         return 0.0;
     }
     let intent = ["料金", "価格", "手数料"]
         .iter()
         .any(|word| lower.contains(word))
-        || ascii_words(&lower).any(|word| matches!(word, "pricing" | "price" | "official"))
-        || mentions_official_ja(&lower)
-        || mentions_plan_ja(&lower);
+        || ascii_words(lower).any(|word| matches!(word, "pricing" | "price" | "official"))
+        || mentions_official_ja(lower)
+        || mentions_plan_ja(lower);
     // Mixed-language queries without pricing intent often want the localized article.
     if !intent && !lower.is_ascii() {
         return 0.0;
     }
-    let subjects: Vec<&str> = ascii_words(&lower)
+    let subjects: Vec<&str> = ascii_words(lower)
         .filter(|word| word.len() >= 3 && !GENERIC_SUBJECT_FILLER.contains(word))
         .collect();
     if subjects.is_empty() {
         return 0.0;
     }
-    let haystack = format!("{url} {title}").to_lowercase();
-    if subjects.iter().any(|word| haystack.contains(word)) {
+    let haystack = format!("{url} {title}");
+    if subjects.iter().any(|word| contains_ci(&haystack, word)) {
         0.0
     } else {
         -0.35
@@ -1965,17 +2140,19 @@ fn generic_wikipedia_penalty(query: &str, url: &str, title: &str) -> f64 {
 /// Adjusts authority on Japanese live-utility queries (weather forecasts and
 /// stock quotes) so primary Japanese forecast/finance portals beat unrelated
 /// overseas sites and encyclopedia pages.
-fn live_utility_authority_adjustment(query: &str, url: &str) -> f64 {
-    let Some(host) = host_of(url) else {
-        return 0.0;
-    };
-    let lower = query.to_lowercase();
-    if lower.contains("wikipedia")
-        || ascii_words(&lower).any(|word| word == "wiki")
+fn live_utility_authority_adjustment(lower: &str, url: &str) -> f64 {
+    if !["天気", "気温", "株価"]
+        .iter()
+        .any(|term| lower.contains(term))
+        || lower.contains("wikipedia")
+        || ascii_words(lower).any(|word| word == "wiki")
         || ["とは", "意味", "仕組み"].iter().any(|w| lower.contains(w))
     {
         return 0.0;
     }
+    let Some(host) = host_of_cow(url) else {
+        return 0.0;
+    };
     const JA_WEATHER_DOMAINS: &[&str] = &[
         "jma.go.jp",
         "tenki.jp",
@@ -2026,7 +2203,9 @@ fn live_utility_authority_adjustment(query: &str, url: &str) -> f64 {
 /// Japanese or Korean query; those editions only add noise to the merged
 /// results.
 pub(crate) fn wikipedia_language_penalty(query: &str, url: &str) -> f64 {
-    let Some(host) = host_of(url) else { return 0.0 };
+    let Some(host) = host_of_cow(url) else {
+        return 0.0;
+    };
     let Some(subdomain) = host.strip_suffix(".wikipedia.org") else {
         return 0.0;
     };
@@ -2341,52 +2520,64 @@ fn canonical_host_score(lower: &str, domain: &str, pricing: bool) -> (usize, usi
     (matching, pricing_pref, depth_pref)
 }
 
-/// How authoritative a result is for this query, in 0.0 ..= 1.0.
-///
-/// A named site's canonical hosts score 1.0, its mirror copies score 0.0 and
-/// everything else sits in the middle. This is what separates "the official
-/// page" from "a tutorial that quotes it".
-pub(crate) fn authority(query: &str, url: &str) -> f64 {
-    authority_with(query, url, canonical_matches)
+struct AuthorityQuery {
+    lower: String,
+    named: Option<(&'static Authority, &'static str)>,
+    libraries: Vec<&'static str>,
+    pricing: bool,
+    official: bool,
 }
 
-fn authority_with(query: &str, url: &str, matches: impl Fn(&str, &str) -> bool) -> f64 {
-    let lower = query.to_lowercase();
-    let host = match host_of(url) {
-        Some(host) => host,
-        None => return 0.5,
-    };
-    let is_mirror = || MIRRORS.iter().any(|domain| domain_matches(&host, domain));
-    let Some((authority, preferred)) = named_canonical(&lower) else {
-        return if is_mirror() { 0.2 } else { 0.5 };
-    };
-    if matches(&host, preferred) {
-        return 1.0;
+impl AuthorityQuery {
+    fn new(query: &str) -> Self {
+        let lower = query.to_lowercase();
+        let named = named_canonical(&lower);
+        let libraries =
+            named.map_or_else(Vec::new, |(site, _)| specific_library_hosts(&lower, site));
+        Self {
+            named,
+            libraries,
+            pricing: is_pricing_query(&lower),
+            official: official_intent(&lower),
+            lower,
+        }
     }
-    let pricing = is_pricing_query(&lower);
-    if let Some(score) = authority
-        .canonical
-        .iter()
-        .filter(|domain| matches(&host, domain))
-        .map(|domain| canonical_host_score(&lower, domain, pricing))
-        .max()
-    {
-        return if score == canonical_host_score(&lower, preferred, pricing) {
-            1.0
-        } else {
-            0.85
+
+    fn score(&self, url: &str, matches: impl Fn(&str, &str) -> bool) -> f64 {
+        let host = match host_of_cow(url) {
+            Some(host) => host,
+            None => return 0.5,
         };
+        let is_mirror = || MIRRORS.iter().any(|domain| domain_matches(&host, domain));
+        let Some((authority, preferred)) = self.named else {
+            return if is_mirror() { 0.2 } else { 0.5 };
+        };
+        if matches(&host, preferred) {
+            return 1.0;
+        }
+        let lower = self.lower.as_str();
+        let pricing = self.pricing;
+        if let Some(score) = authority
+            .canonical
+            .iter()
+            .filter(|domain| matches(&host, domain))
+            .map(|domain| canonical_host_score(lower, domain, pricing))
+            .max()
+        {
+            return if score == canonical_host_score(lower, preferred, pricing) {
+                1.0
+            } else {
+                0.85
+            };
+        }
+        if self.libraries.iter().any(|domain| matches(&host, domain)) {
+            return 1.0;
+        }
+        if host == "developer.mozilla.org" && non_web_topic(lower) {
+            return 0.395;
+        }
+        if is_mirror() { 0.0 } else { 0.4 }
     }
-    if specific_library_hosts(&lower, authority)
-        .iter()
-        .any(|domain| matches(&host, domain))
-    {
-        return 1.0;
-    }
-    if host == "developer.mozilla.org" && non_web_topic(&lower) {
-        return 0.395;
-    }
-    if is_mirror() { 0.0 } else { 0.4 }
 }
 
 fn non_web_topic(lower: &str) -> bool {
@@ -2475,6 +2666,10 @@ mod tests {
     use super::super::ResultContainer;
     use crate::engine::EngineItem;
 
+    fn authority(query: &str, url: &str) -> f64 {
+        AuthorityQuery::new(query).score(url, canonical_matches)
+    }
+
     fn authority_total(query: &str, url: &str, title: &str, engines: &[&str]) -> f64 {
         let result = SearchResult {
             url: url.into(),
@@ -2492,7 +2687,6 @@ mod tests {
             &result,
             0.0,
             &query_terms(query),
-            query,
             &options,
             &RankingSignals::new(query, None),
             Utc::now(),
@@ -2622,7 +2816,10 @@ mod tests {
     fn generic_wikipedia_loses_to_named_product_on_pricing_queries() {
         let query = "OpenAI API 料金 公式";
         let wiki = "https://ja.wikipedia.org/wiki/アプリケーションプログラミングインタフェース";
-        assert_eq!(generic_wikipedia_penalty(query, wiki, "API"), -0.35);
+        assert_eq!(
+            generic_wikipedia_penalty(&query.to_lowercase(), wiki, "API"),
+            -0.35
+        );
         assert!(
             authority_total(
                 query,
@@ -2633,13 +2830,20 @@ mod tests {
         );
         let query = "Supabase 料金 プラン";
         let kiro = "https://ja.wikipedia.org/wiki/Kiro";
-        assert_eq!(generic_wikipedia_penalty(query, kiro, "Kiro"), -0.35);
+        assert_eq!(
+            generic_wikipedia_penalty(&query.to_lowercase(), kiro, "Kiro"),
+            -0.35
+        );
         assert!(
             authority_total(query, "https://supabase.com/pricing", "Pricing", &["bing"])
                 > authority_total(query, kiro, "Kiro", &["wikipedia"])
         );
         assert_eq!(
-            generic_wikipedia_penalty(query, "https://en.wikipedia.org/wiki/Supabase", "Supabase"),
+            generic_wikipedia_penalty(
+                &query.to_lowercase(),
+                "https://en.wikipedia.org/wiki/Supabase",
+                "Supabase"
+            ),
             0.0
         );
         assert_eq!(generic_wikipedia_penalty("Rust 入門", kiro, "Kiro"), 0.0);
@@ -2688,7 +2892,6 @@ mod tests {
                 &result,
                 1.0,
                 &query_terms(query),
-                query,
                 &options,
                 &RankingSignals::new(query, None),
                 Utc::now(),
@@ -2781,9 +2984,8 @@ mod tests {
                 &hit,
                 1.0,
                 &query_terms(query),
-                query,
                 &options,
-                &RankingSignals::default(),
+                &RankingSignals::new(query, None),
                 now,
             )
             .1
@@ -2805,7 +3007,7 @@ mod tests {
         let score = |title: &str, signals: &RankingSignals| {
             let mut hit = SearchResult::new("https://a.test", title);
             hit.published_date = Some("2026-05-01".into());
-            score_candidate(&hit, 1.0, &query_terms(text), text, &options, signals, now).1
+            score_candidate(&hit, 1.0, &query_terms(text), &options, signals, now).1
         };
         let exact = score("rust release", &signals);
         let split = score("release of rust", &signals);
@@ -3147,6 +3349,43 @@ mod tests {
     }
 
     #[test]
+    fn authority_is_lazy_and_preserves_replay_host_rules() {
+        let query = "PostgreSQL 公式";
+        let analysis = QueryUnderstanding::analyze(query);
+        let terms = query_terms(query);
+        let now = Utc::now();
+        for (understanding, expected) in [(None, 0.4), (Some(&analysis), 1.0)] {
+            let signals = RankingSignals::new(query, understanding);
+            let score = |url, authority| {
+                let result = SearchResult::new(url, "PostgreSQL");
+                let options = RankingOptions {
+                    authority,
+                    ..Default::default()
+                };
+                score_candidate(&result, 1.0, &terms, &options, &signals, now)
+                    .1
+                    .authority
+            };
+            assert_eq!(score("https://postgresql.jp/", 0.0), 0.0);
+            assert!(signals.authority.get().is_none());
+            assert_eq!(score("https://postgresql.jp/", 1.0), expected - 0.5);
+            assert_eq!(score("https://example.org/", 1.0), 0.4 - 0.5);
+            assert_eq!(score("https://postgresql.org/", 1.0), 0.5);
+        }
+    }
+
+    #[test]
+    fn public_authority_floor_requires_relevance_unless_official() {
+        let query = AuthorityQuery::new("気象庁の公式サイト");
+        let floor = |host, rel| official_authority_floor(&query, &SearchResult::new(host, ""), rel);
+        assert_eq!(floor("https://jma.go.jp/", 0.0), None);
+        assert_eq!(floor("https://jma.go.jp/", 0.25), Some(0.95));
+        assert_eq!(floor("https://example.gov/", 0.25), None);
+        assert_eq!(floor("https://example.gov/", 0.26), Some(0.95));
+        assert_eq!(floor("https://example.org/", 1.0), None);
+    }
+
+    #[test]
     fn localized_docs_share_authority_only_across_known_locales() {
         assert_eq!(authority("react hooks", "https://ko.react.dev/learn"), 1.0);
         assert_eq!(
@@ -3305,9 +3544,8 @@ mod tests {
                 &result,
                 f64::INFINITY,
                 &query_terms("rust"),
-                "rust",
                 &options,
-                &RankingSignals::default(),
+                &RankingSignals::new("rust", None),
                 Utc::now(),
             );
             assert_eq!(breakdown.total(), 0.0);
@@ -3461,7 +3699,6 @@ mod tests {
             &SearchResult::new(url, title),
             1.0,
             &query_terms(query),
-            query,
             &RankingOptions {
                 authority: 8.0,
                 relevance: 4.0,
@@ -3582,9 +3819,8 @@ mod tests {
                 &result,
                 1.0,
                 &query_terms(query),
-                query,
                 &options,
-                &RankingSignals::default(),
+                &RankingSignals::new(query, None),
                 Utc::now(),
             )
             .1
@@ -3775,7 +4011,7 @@ mod tests {
             };
             let signals = RankingSignals::new(query, None);
             let terms = query_terms(query);
-            score_candidate(&hit, 1.0, &terms, query, &options, &signals, Utc::now()).1
+            score_candidate(&hit, 1.0, &terms, &options, &signals, Utc::now()).1
         };
         let official = score(
             "https://www.jaxa.jp/",
@@ -3866,7 +4102,6 @@ mod tests {
                 &result,
                 1.0,
                 &query_terms(query),
-                query,
                 &options,
                 &RankingSignals::new(query, None),
                 Utc::now(),
@@ -3945,7 +4180,6 @@ mod tests {
                 &result,
                 1.0,
                 &query_terms(query),
-                query,
                 &options,
                 &RankingSignals::new(query, None),
                 Utc::now(),
@@ -4314,7 +4548,7 @@ mod tests {
         assert_eq!(wikipedia_language_penalty("沈没船 引揚", ja), 0.0);
     }
 
-    fn analyzed<'a>(query: &str, analysis: &'a QueryUnderstanding) -> RankingSignals<'a> {
+    fn analyzed<'a>(query: &'a str, analysis: &'a QueryUnderstanding) -> RankingSignals<'a> {
         RankingSignals::new(query, Some(analysis))
     }
 
@@ -4327,6 +4561,10 @@ mod tests {
             .map(|n| SearchResult::new(format!("https://a.test/{n}"), "rust page"))
             .collect();
         pool.push(SearchResult::new("https://a.test/t", "tokio"));
+        let pool: Vec<PreparedText> = pool
+            .iter()
+            .map(|result| PreparedText::new(&result.url, &result.title, &result.content))
+            .collect();
 
         let mut signals = analyzed(query, &analysis);
         signals.weigh_terms(&terms, pool.iter());
@@ -4339,7 +4577,14 @@ mod tests {
         );
         let score = |title: &str| {
             let text = PreparedText::new("https://b.test/p", title, "");
-            prepared_relevance("https://b.test/p", &text, &terms, false, &signals)
+            prepared_relevance(
+                "https://b.test/p",
+                &text,
+                &terms,
+                false,
+                &signals,
+                text.proximity(&terms, &signals).0,
+            )
         };
         assert!(score("tokio guide") > score("rust guide"));
 
@@ -4384,7 +4629,14 @@ mod tests {
         let signals = analyzed(query, &analysis);
         let score = |title: &str| {
             let text = PreparedText::new("https://a.test/p", title, "");
-            prepared_relevance("https://a.test/p", &text, &terms, false, &signals)
+            prepared_relevance(
+                "https://a.test/p",
+                &text,
+                &terms,
+                false,
+                &signals,
+                text.proximity(&terms, &signals).0,
+            )
         };
         assert!(score("Alan Turing") > score("Alan Turing Memorial Garden"));
         assert_eq!(title_precision("alan turing", &terms), 1.0);

@@ -14,6 +14,39 @@ pub use rank::{
     relevance_score,
 };
 
+/// Hasher for short-lived string keys (dedup keys, titles): the native
+/// `hash64_fast` kernel (FNV-1a fallback) beats SipHash on every probe, and no
+/// map here ever exposes its iteration order.
+#[derive(Default)]
+struct KeyHasher(u64);
+
+impl std::hash::Hasher for KeyHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        let hashed = key_hash64(bytes);
+        self.0 = (self.0.rotate_left(5) ^ hashed).wrapping_mul(0x2545_F491_4F6C_DD1D);
+    }
+
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
+fn key_hash64(bytes: &[u8]) -> u64 {
+    #[cfg(feature = "native-kernels")]
+    {
+        crate::native_kernels::hash64_fast(bytes)
+    }
+    #[cfg(not(feature = "native-kernels"))]
+    {
+        bytes.iter().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+            (hash ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3)
+        })
+    }
+}
+
+/// A `HashMap` keyed by strings with [`KeyHasher`].
+type FastHashMap<V> = HashMap<String, V, std::hash::BuildHasherDefault<KeyHasher>>;
+
 pub(crate) use rank::diversify_for_query;
 use rank::order_results;
 
@@ -306,7 +339,7 @@ impl Default for DedupPolicy {
 #[derive(Debug, Default)]
 pub struct ResultContainer {
     main: Vec<SearchResult>,
-    index: HashMap<String, usize>,
+    index: FastHashMap<usize>,
     source_ranks: Vec<Vec<SourceRank>>,
     /// Snippets that lost to a longer one before the query terms were known.
     other_snippets: Vec<Vec<String>>,
@@ -636,7 +669,16 @@ impl ResultContainer {
             .sort_by_key(|infobox| infobox.img_src.is_none());
 
         // Filter first: a copy on an excluded domain must not absorb an
-        // eligible one.
+        // eligible one. The prepared text is built once here and reused by
+        // term weighing, scoring and the re-score after merges.
+        let bounded = |weight: f64| {
+            if (0.0..=1000.0).contains(&weight) {
+                weight
+            } else {
+                0.0
+            }
+        };
+        let wants_text = !query_terms.is_empty() || bounded(options.text_match) > 0.0;
         let mut candidates: Vec<Candidate> = std::mem::take(&mut self.main)
             .into_iter()
             .zip(std::mem::take(&mut self.source_ranks))
@@ -645,23 +687,31 @@ impl ResultContainer {
                 domain_allowed(&result.url, &self.include_domains, &self.exclude_domains)
             })
             .map(|((mut result, ranks), snippets)| {
-                choose_snippet(&mut result, snippets, query_terms);
-                Candidate::new(result, ranks)
+                let prepared = wants_text.then(|| {
+                    let body = choose_snippet(&mut result, snippets, query_terms);
+                    rank::PreparedText::with_body(&result.url, &result.title, body)
+                });
+                Candidate::with_prepared(result, ranks, prepared)
             })
             .collect();
 
         let mut signals = rank::RankingSignals::new(query_text, understanding);
-        signals.weigh_terms(query_terms, candidates.iter().map(|copy| &copy.result));
+        // Term weighing only runs with at least two terms, which also implies
+        // every candidate was prepared, so nothing is dropped by the filter.
+        signals.weigh_terms(
+            query_terms,
+            candidates.iter().filter_map(|copy| copy.prepared.as_ref()),
+        );
         let now = chrono::Utc::now();
         let keep_breakdown = self.explain;
         let score = |candidate: &mut Candidate| {
             let votes = candidate.votes(&weight_of);
             let result = &mut candidate.result;
-            let (relevance, breakdown, unmatched_mdn) = rank::score_candidate(
+            let (relevance, breakdown, unmatched_mdn) = rank::score_candidate_with(
                 result,
+                candidate.prepared.as_ref(),
                 rank::fused_position(&votes),
                 query_terms,
-                query_text,
                 options,
                 &signals,
                 now,
@@ -811,11 +861,107 @@ fn source_family(engines: &[String]) -> &'static str {
 
 /// Allow web links and relative Recoll paths.
 fn is_web_url(value: &str) -> bool {
+    // No scheme at all: the parser can only report a relative URL.
+    if !value.bytes().any(|b| b == b':') {
+        return !value.trim().is_empty();
+    }
+    // Schemes that never carry a web page, however engines spell them.
+    for prefix in [
+        "javascript:",
+        "data:",
+        "vbscript:",
+        "file:",
+        "mailto:",
+        "blob:",
+        "about:",
+        "magnet:",
+    ] {
+        if value.len() >= prefix.len()
+            && value.as_bytes()[..prefix.len()].eq_ignore_ascii_case(prefix.as_bytes())
+        {
+            return false;
+        }
+    }
+    // A plain http(s) host needs no parser; anything unusual still parses.
+    if let Some(rest) = http_authority(value)
+        && plain_web_authority(rest)
+    {
+        return true;
+    }
     match url::Url::parse(value) {
         Ok(url) => matches!(url.scheme(), "http" | "https"),
         Err(url::ParseError::RelativeUrlWithoutBase) => !value.trim().is_empty(),
         Err(_) => false,
     }
+}
+
+/// The authority of a `http(s)://` URL, when the whole value is printable.
+fn http_authority(value: &str) -> Option<&str> {
+    let prefix = if value.len() >= 8 && value.as_bytes()[..8].eq_ignore_ascii_case(b"https://") {
+        &value[..8]
+    } else if value.len() >= 7 && value.as_bytes()[..7].eq_ignore_ascii_case(b"http://") {
+        &value[..7]
+    } else {
+        return None;
+    };
+    let rest = &value[prefix.len()..];
+    // Control characters and spaces fail the parser; anything printable goes on.
+    if rest.is_empty() || !value.bytes().all(|b| b > b' ' && b != 0x7f) {
+        return None;
+    }
+    Some(rest.split(['/', '?', '#']).next().unwrap_or(rest))
+}
+
+/// True only for authorities whose parse is guaranteed to stay a domain, so
+/// the fast path never disagrees with `url::Url::parse`.
+fn plain_web_authority(authority: &str) -> bool {
+    if authority
+        .bytes()
+        .any(|b| matches!(b, b'@' | b'[' | b']' | b'%'))
+    {
+        return false;
+    }
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((host, port)) => (host, Some(port)),
+        None => (authority, None),
+    };
+    let port_ok = match port {
+        // Ports beyond u16 fail the parser.
+        Some(port) => {
+            !port.is_empty()
+                && port.len() <= 5
+                && port.bytes().all(|b| b.is_ascii_digit())
+                && port.parse::<u32>().is_ok_and(|number| number <= 65535)
+        }
+        None => true,
+    };
+    port_ok && plain_host(host)
+}
+
+/// ASCII domain labels the IDNA rules always accept unchanged.
+fn plain_host(host: &str) -> bool {
+    if host.is_empty() || !host.is_ascii() {
+        return false;
+    }
+    let labels: Vec<&str> = host.split('.').collect();
+    // A numeric last label makes the parser try an IPv4 address instead.
+    if labels
+        .last()
+        .is_some_and(|label| label.bytes().any(|b| b.is_ascii_digit()))
+    {
+        return false;
+    }
+    labels.iter().all(|label| {
+        let bytes = label.as_bytes();
+        !label.is_empty()
+            && label.len() <= 63
+            && bytes[0].is_ascii_alphanumeric()
+            && bytes[bytes.len() - 1].is_ascii_alphanumeric()
+            && bytes
+                .iter()
+                .all(|b| b.is_ascii_alphanumeric() || *b == b'-')
+            && !label.starts_with("xn--")
+    })
 }
 
 /// How strongly one spelling of a document is preferred for display when
@@ -1032,19 +1178,25 @@ fn title_numbers(title: &str) -> Vec<String> {
 }
 
 /// Picks the snippet covering the most query terms; ties keep the longest.
-fn choose_snippet(result: &mut SearchResult, others: Vec<String>, terms: &[String]) {
+/// Returns the prepared (lowercased) body of the snippet that stayed, so the
+/// scoring pass does not fold the same content again.
+fn choose_snippet(result: &mut SearchResult, others: Vec<String>, terms: &[String]) -> String {
+    let mut best_body = rank::lower_snippet(&result.content);
     if others.is_empty() || terms.is_empty() {
-        return;
+        return best_body;
     }
-    let mut best = rank::snippet_coverage(&result.content, terms);
+    let mut best = rank::snippet_coverage(&best_body, terms);
     for snippet in others {
-        let coverage = rank::snippet_coverage(&snippet, terms);
+        let body = rank::lower_snippet(&snippet);
+        let coverage = rank::snippet_coverage(&body, terms);
         let longer = || snippet.chars().count() > result.content.chars().count();
         if coverage > best || (coverage == best && longer()) {
             best = coverage;
             result.content = snippet;
+            best_body = body;
         }
     }
+    best_body
 }
 
 /// A result being consolidated, with the votes behind its engines.
@@ -1055,19 +1207,45 @@ struct Candidate {
     host: String,
     /// Body 4-grams, built once a title matches; `None` inside is too short.
     grams: Option<Option<Vec<u128>>>,
+    /// The result's prepared text, built once and reused by every scoring pass.
+    prepared: Option<rank::PreparedText>,
+    /// Normalized title and its digit runs, built once for both merge passes.
+    dedup_title: Option<(String, Vec<String>)>,
     /// Another copy was merged in, so the score is out of date.
     absorbed: bool,
 }
 
 impl Candidate {
+    #[cfg(test)]
     fn new(result: SearchResult, ranks: Vec<SourceRank>) -> Self {
+        Self::with_prepared(result, ranks, None)
+    }
+
+    fn with_prepared(
+        result: SearchResult,
+        ranks: Vec<SourceRank>,
+        prepared: Option<rank::PreparedText>,
+    ) -> Self {
         Self {
             host: content_host(&result.url),
             result,
             ranks,
             grams: None,
+            prepared,
+            dedup_title: None,
             absorbed: false,
         }
+    }
+
+    /// The normalized title and its digit runs, computed once per candidate.
+    fn dedup_title(&mut self) -> (&str, &[String]) {
+        let (title, numbers) = self.dedup_title.get_or_insert_with(|| {
+            (
+                normalize_title_for_dedup(&self.result.title),
+                title_numbers(&self.result.title),
+            )
+        });
+        (title.as_str(), numbers.as_slice())
     }
 
     /// Each engine's weight over its position, or all of it for a direct hit.
@@ -1144,20 +1322,23 @@ fn merge_copies(candidates: &mut Vec<Candidate>, same_site: bool) {
         return;
     }
     // Only results with one title are compared, which keeps this near linear.
-    let mut buckets: HashMap<String, Vec<usize>> = HashMap::new();
+    let mut buckets: FastHashMap<Vec<usize>> = HashMap::default();
     let mut keep: Vec<Candidate> = Vec::with_capacity(candidates.len());
     'candidates: for mut candidate in candidates.drain(..) {
-        let title = normalize_title_for_dedup(&candidate.result.title);
-        if title.is_empty() || candidate.host.is_empty() {
+        if candidate.dedup_title().0.is_empty() || candidate.host.is_empty() {
             keep.push(candidate);
             continue;
         }
-        let indices = buckets.entry(title).or_default();
+        let key = candidate.dedup_title().0.to_owned();
+        let indices = buckets.entry(key).or_default();
         for &index in indices.iter() {
             let existing = &mut keep[index];
-            if (existing.host == candidate.host) != same_site
-                || title_numbers(&existing.result.title) != title_numbers(&candidate.result.title)
-            {
+            if (existing.host == candidate.host) != same_site {
+                continue;
+            }
+            // Drop both title borrows before the body grams are built.
+            let same_numbers = existing.dedup_title().1 == candidate.dedup_title().1;
+            if !same_numbers {
                 continue;
             }
             let (Some(left), Some(right)) = (existing.body(), candidate.body()) else {
@@ -1285,6 +1466,11 @@ fn body_grams(content: &str) -> Option<Vec<u128>> {
 /// target (the result must be dropped), and the input unchanged otherwise.
 pub fn unwrap_redirect(url: &str) -> Option<String> {
     let trimmed = url.trim();
+    if !is_wrapper_url(trimmed) {
+        // Only wrapper hosts have their own query parameter for the target;
+        // every other URL is returned exactly as it came in.
+        return Some(trimmed.to_string());
+    }
     let Ok(parsed) = url::Url::parse(trimmed) else {
         return Some(trimmed.to_string());
     };
@@ -1324,15 +1510,48 @@ pub fn unwrap_redirect(url: &str) -> Option<String> {
     None
 }
 
+/// Host substrings of every redirector wrapper, case-insensitively. A URL
+/// without any of them cannot be a wrapper, so it skips the parse entirely.
+const WRAPPER_MARKERS: &[&str] = &[
+    "google",
+    "duckduckgo.com",
+    "bing.com",
+    "l.facebook.com",
+    "link.zhihu.com",
+    "link.juejin.cn",
+];
+
+fn is_wrapper_url(url: &str) -> bool {
+    WRAPPER_MARKERS
+        .iter()
+        .any(|marker| rank::find_ci(url.as_bytes(), marker.as_bytes()).is_some())
+}
+
 /// The host of a URL, lowercased and without a port.
 pub fn host_of(url: &str) -> Option<String> {
+    host_of_cow(url).map(std::borrow::Cow::into_owned)
+}
+
+/// [host_of] borrowing the input when the host is already lowercase, which is
+/// the common case; scoring probes this several times per result.
+pub(crate) fn host_of_cow(url: &str) -> Option<std::borrow::Cow<'_, str>> {
     let rest = url.split_once("://").map(|(_, rest)| rest)?;
     let authority = rest.split(['/', '?', '#']).next()?;
     let host = authority.rsplit('@').next()?.split(':').next()?;
     if host.is_empty() {
-        None
+        return None;
+    }
+    Some(lower_cow(host))
+}
+
+/// Lowercase without allocating when the text is ASCII and already lowercase.
+fn lower_cow(text: &str) -> std::borrow::Cow<'_, str> {
+    // Only pure lowercase ASCII is safe to borrow; Unicode case mapping can
+    // expand or change non-ASCII scalars.
+    if text.is_ascii() && !text.bytes().any(|b| b.is_ascii_uppercase()) {
+        std::borrow::Cow::Borrowed(text)
     } else {
-        Some(host.to_lowercase())
+        std::borrow::Cow::Owned(text.to_lowercase())
     }
 }
 
@@ -1421,14 +1640,23 @@ fn dedup_key_with(url: &str, strip_variants: bool) -> String {
     let Ok(mut parsed) = url::Url::parse(trimmed) else {
         return trimmed.to_lowercase();
     };
+    dedup_key_of(&mut parsed, strip_variants)
+}
+
+/// [dedup_key] from an already parsed URL, so variant lookups need no reparse.
+fn dedup_key_of(parsed: &mut url::Url, strip_variants: bool) -> String {
     let route = parsed.fragment().and_then(hash_route);
     parsed.set_fragment(None);
     let _ = parsed.set_scheme("https");
-    let mut host = parsed.host_str().unwrap_or_default().to_lowercase();
-    let wiki_title = host.ends_with(".wikipedia.org") && parsed.path().starts_with("/wiki/");
+    let wiki_title = parsed
+        .host_str()
+        .is_some_and(|host| lower_cow(host).ends_with(".wikipedia.org"))
+        && parsed.path().starts_with("/wiki/");
     if strip_variants {
-        strip_copy_markers(&mut parsed, !wiki_title);
+        strip_copy_markers(parsed, !wiki_title);
     }
+    // Re-read after the marker strip; the host never changes there.
+    let mut host = lower_cow(parsed.host_str().unwrap_or_default());
     let mut path = normalize_percent_encoding(parsed.path().trim_end_matches('/'));
     if strip_variants {
         normalize_document_key(&mut host, &mut path);
@@ -1437,16 +1665,21 @@ fn dedup_key_with(url: &str, strip_variants: bool) -> String {
     // scheme, and `set_scheme` does not renormalise, so compare explicitly.
     let authority = match parsed.port().filter(|port| *port != 443) {
         Some(port) => format!("{host}:{port}"),
-        None => host,
+        None => host.into_owned(),
     };
-    let mut serializer = url::form_urlencoded::Serializer::new(String::new());
-    for (key, value) in parsed.query_pairs() {
-        if is_tracking_param(&key) {
-            continue;
+    let query = match parsed.query() {
+        Some(query) if !query.is_empty() => {
+            let mut serializer = url::form_urlencoded::Serializer::new(String::new());
+            for (key, value) in parsed.query_pairs() {
+                if is_tracking_param(&key) {
+                    continue;
+                }
+                serializer.append_pair(&key, &value);
+            }
+            serializer.finish()
         }
-        serializer.append_pair(&key, &value);
-    }
-    let query = serializer.finish();
+        _ => String::new(),
+    };
     if strip_variants
         && query.is_empty()
         && route.is_none()
@@ -1482,11 +1715,15 @@ fn index_directory(path: &str) -> Option<&str> {
         .then_some(directory)
 }
 
-fn normalize_document_key(host: &mut String, path: &mut String) {
-    if let Some(directory) = index_directory(path) {
-        path.truncate(directory.len());
+fn normalize_document_key(
+    host: &mut std::borrow::Cow<'_, str>,
+    path: &mut std::borrow::Cow<'_, str>,
+) {
+    if let Some(directory) = index_directory(&path) {
+        let end = directory.len();
+        path.to_mut().truncate(end);
     }
-    match host.as_str() {
+    match host.as_ref() {
         // Every publisher of one RFC serves the same document, so their keys
         // fold onto the preferred spelling at rfc-editor.org.
         "rfc-editor.org"
@@ -1499,25 +1736,25 @@ fn normalize_document_key(host: &mut String, path: &mut String) {
         | "www.ietf.org" => {
             let stem = match path.rsplit_once('.') {
                 Some((stem, "html" | "txt" | "xml")) => stem,
-                _ => path.as_str(),
+                _ => path.as_ref(),
             };
             if let Some(number) = rfc_number(stem) {
-                *path = format!("/rfc/rfc{number}");
+                *path = format!("/rfc/rfc{number}").into();
                 *host = "rfc-editor.org".into();
             }
         }
         // PEPs moved from python.org/dev/peps to their own host.
         "peps.python.org" | "www.peps.python.org" | "python.org" | "www.python.org" => {
-            if let Some(number) = pep_number(path) {
-                *path = format!("/pep-{number}");
+            if let Some(number) = pep_number(&path) {
+                *path = format!("/pep-{number}").into();
                 *host = "peps.python.org".into();
             }
         }
         // A paper's abstract, its versioned abstract and its PDF are one page.
         "arxiv.org" | "www.arxiv.org" => {
             *host = "arxiv.org".into();
-            if let Some(id) = arxiv_paper(path) {
-                *path = format!("/abs/{id}");
+            if let Some(id) = arxiv_paper(&path) {
+                *path = format!("/abs/{id}").into();
             }
         }
         // dx.doi.org is the historic resolver alias of doi.org.
@@ -1533,7 +1770,7 @@ fn normalize_document_key(host: &mut String, path: &mut String) {
                 && !repo.contains('/')
             {
                 *host = "github.com".into();
-                path.make_ascii_lowercase();
+                path.to_mut().make_ascii_lowercase();
             }
         }
         "kernel.org" | "www.kernel.org" => {
@@ -1542,7 +1779,7 @@ fn normalize_document_key(host: &mut String, path: &mut String) {
                 .strip_prefix(PREFIX)
                 .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
             {
-                path.replace_range(..PREFIX.len(), "");
+                path.to_mut().replace_range(..PREFIX.len(), "");
                 *host = "docs.kernel.org".into();
             }
         }
@@ -1551,11 +1788,12 @@ fn normalize_document_key(host: &mut String, path: &mut String) {
             || host.starts_with("doc.")
             || host.ends_with(".readthedocs.io")
             || host.ends_with(".readthedocs.org")
-            || matches!(host.as_str(), "sphinx-doc.org" | "www.sphinx-doc.org") =>
+            || matches!(host.as_ref(), "sphinx-doc.org" | "www.sphinx-doc.org") =>
         {
             // Numeric releases and language directories identify separate manuals.
-            if path == "/en/latest" || path.starts_with("/en/latest/") {
-                path.replace_range(.."/en/latest".len(), "/en/stable");
+            if path.starts_with("/en/latest/") || &**path == "/en/latest" {
+                path.to_mut()
+                    .replace_range(.."/en/latest".len(), "/en/stable");
             }
         }
         _ => {}
@@ -1564,7 +1802,10 @@ fn normalize_document_key(host: &mut String, path: &mut String) {
 
 /// Decodes escaped unreserved characters and uppercases the other escapes,
 /// so providers that encode one path differently share a key (RFC 3986, 6.2.2).
-fn normalize_percent_encoding(path: &str) -> String {
+fn normalize_percent_encoding(path: &str) -> std::borrow::Cow<'_, str> {
+    if !path.contains('%') {
+        return std::borrow::Cow::Borrowed(path);
+    }
     let mut out = String::with_capacity(path.len());
     let mut rest = path;
     while let Some(start) = rest.find('%') {
@@ -1589,7 +1830,7 @@ fn normalize_percent_encoding(path: &str) -> String {
         rest = &rest[start + 3..];
     }
     out.push_str(rest);
-    out
+    std::borrow::Cow::Owned(out)
 }
 
 fn www_variant_key(url: &str) -> Option<String> {
@@ -1602,7 +1843,7 @@ fn www_variant_key(url: &str) -> Option<String> {
         None => return None,
     };
     parsed.set_host(Some(&alias)).ok()?;
-    Some(dedup_key(parsed.as_str()))
+    Some(dedup_key_of(&mut parsed, true))
 }
 
 /// Remove the copy markers a site adds to the same page.
@@ -1610,20 +1851,18 @@ fn www_variant_key(url: &str) -> Option<String> {
 /// Every rule needs a positive marker, so a genuine page whose path contains
 /// the word amp or print (for example /amp/settings) is left alone.
 fn strip_copy_markers(parsed: &mut url::Url, strip_path: bool) {
-    // Query flags first: ?amp=1, ?print=1, ?output=amp.
-    let pairs: Vec<(String, String)> = parsed
-        .query_pairs()
-        .map(|(key, value)| (key.into_owned(), value.into_owned()))
-        .collect();
-    let kept: Vec<(String, String)> = pairs
+    // Query flags first: ?amp=1, ?print=1, ?output=amp. Only a URL that
+    // carries one of them pays for the query re-serialization.
+    let pairs: Vec<_> = parsed.query_pairs().collect();
+    if pairs
         .iter()
-        .filter(|(key, value)| !is_copy_marker_param(key, value))
-        .cloned()
-        .collect();
-    if kept.len() != pairs.len() {
+        .any(|(key, value)| is_copy_marker_param(key, value))
+    {
         let mut serializer = url::form_urlencoded::Serializer::new(String::new());
-        for (key, value) in &kept {
-            serializer.append_pair(key, value);
+        for (key, value) in &pairs {
+            if !is_copy_marker_param(key, value) {
+                serializer.append_pair(key, value);
+            }
         }
         let query = serializer.finish();
         parsed.set_query(if query.is_empty() { None } else { Some(&query) });
@@ -1632,28 +1871,26 @@ fn strip_copy_markers(parsed: &mut url::Url, strip_path: bool) {
         return;
     }
     // Path suffixes: /a/amp, /a/amp/, /a/amp.html, /a.print.html.
-    let mut segments: Vec<String> = parsed
+    let mut segments: Vec<&str> = parsed
         .path_segments()
-        .map(|segment| segment.map(str::to_string).collect())
+        .map(|segment| segment.collect())
         .unwrap_or_default();
     while segments.last().is_some_and(|segment| segment.is_empty()) {
         segments.pop();
     }
     let mut path_changed = false;
-    if let Some(last) = segments.last().cloned() {
-        let lower = last.to_ascii_lowercase();
+    if let Some(last) = segments.last().copied() {
         let stripped = [".amp.html", ".print.html", ".amp", ".print"]
             .iter()
-            .find_map(|suffix| {
-                lower
-                    .strip_suffix(suffix)
-                    .filter(|base| !base.is_empty())
-                    .map(|base| last[..base.len()].to_string())
-            });
+            .find_map(|suffix| strip_suffix_ci(last, suffix).filter(|base| !base.is_empty()));
         if let Some(base) = stripped {
             *segments.last_mut().expect("the last segment exists") = base;
             path_changed = true;
-        } else if matches!(lower.as_str(), "amp" | "print" | "printable") && segments.len() > 1 {
+        } else if segments.len() > 1
+            && ["amp", "print", "printable"]
+                .iter()
+                .any(|marker| last.len() == marker.len() && last.eq_ignore_ascii_case(marker))
+        {
             // A bare trailing segment marks a copy only when a page precedes
             // it; /amp on its own may be a real page and stays.
             segments.pop();
@@ -1672,8 +1909,34 @@ fn strip_copy_markers(parsed: &mut url::Url, strip_path: bool) {
     }
 }
 
+/// Case-insensitive ASCII suffix strip, matching a lowercased comparison.
+fn strip_suffix_ci<'a>(text: &'a str, suffix: &str) -> Option<&'a str> {
+    if text.len() >= suffix.len() && text[text.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
+    {
+        Some(&text[..text.len() - suffix.len()])
+    } else {
+        None
+    }
+}
+
 /// Query parameters that only switch to a copy of the same page.
 fn is_copy_marker_param(key: &str, value: &str) -> bool {
+    // ASCII keys and values cover the wild; skip the lowercase allocations.
+    if key.is_ascii() && value.is_ascii() {
+        let ci = |expected: &str| key.eq_ignore_ascii_case(expected);
+        if ci("amp") || ci("print") || ci("printable") {
+            return ["", "1", "true", "yes"]
+                .iter()
+                .any(|expected| value.eq_ignore_ascii_case(expected));
+        }
+        if ci("amp_js_v") {
+            return !value.is_empty();
+        }
+        return ci("output")
+            && ["amp", "print", "printable"]
+                .iter()
+                .any(|expected| value.eq_ignore_ascii_case(expected));
+    }
     let key = key.to_ascii_lowercase();
     let value = value.to_ascii_lowercase();
     match key.as_str() {
@@ -1687,35 +1950,43 @@ fn is_copy_marker_param(key: &str, value: &str) -> bool {
 /// Tracking parameters removed when deduplicating (a subset of the ClearURLs
 /// rules used by the tracker remover plugin).
 pub fn is_tracking_param(key: &str) -> bool {
+    // ASCII keys cover the wild and skip the per-parameter lowercase copy.
+    if key.is_ascii() {
+        let utm = key.len() >= 4 && key[..4].eq_ignore_ascii_case("utm_");
+        return utm
+            || TRACKING_PARAMS
+                .iter()
+                .any(|known| key.eq_ignore_ascii_case(known));
+    }
     let key = key.to_lowercase();
-    key.starts_with("utm_")
-        || matches!(
-            key.as_str(),
-            "fbclid"
-                | "gclid"
-                | "dclid"
-                | "msclkid"
-                | "yclid"
-                | "_openstat"
-                | "igshid"
-                | "mc_eid"
-                | "mkt_tok"
-                | "vero_id"
-                | "wickedid"
-                | "oly_anon_id"
-                | "oly_enc_id"
-                | "s_cid"
-                | "spm"
-                | "si"
-                | "ref"
-                | "trk"
-                | "srsltid"
-                | "ref_src"
-                | "ref_url"
-                | "cmpid"
-                | "campaign_id"
-        )
+    key.starts_with("utm_") || TRACKING_PARAMS.contains(&key.as_str())
 }
+
+const TRACKING_PARAMS: &[&str] = &[
+    "fbclid",
+    "gclid",
+    "dclid",
+    "msclkid",
+    "yclid",
+    "_openstat",
+    "igshid",
+    "mc_eid",
+    "mkt_tok",
+    "vero_id",
+    "wickedid",
+    "oly_anon_id",
+    "oly_enc_id",
+    "s_cid",
+    "spm",
+    "si",
+    "ref",
+    "trk",
+    "srsltid",
+    "ref_src",
+    "ref_url",
+    "cmpid",
+    "campaign_id",
+];
 
 /// A short human readable URL for the UI.
 pub fn pretty_url(url: &str) -> String {
@@ -2142,6 +2413,60 @@ mod tests {
         ] {
             let engines: Vec<String> = engines.iter().map(|name| (*name).into()).collect();
             assert_eq!(source_family(&engines), expected);
+        }
+    }
+
+    #[test]
+    fn web_url_fast_paths_agree_with_the_parser() {
+        let reference = |value: &str| match url::Url::parse(value) {
+            Ok(url) => matches!(url.scheme(), "http" | "https"),
+            Err(url::ParseError::RelativeUrlWithoutBase) => !value.trim().is_empty(),
+            Err(_) => false,
+        };
+        for value in [
+            "https://example.com/a",
+            "https://EXAMPLE.com/",
+            "HTTPS://Example.COM/x",
+            "http://example.com:8080/x",
+            "https://example.com:65535/",
+            "https://example.com:65536/",
+            "https://example.com:/a",
+            "https://xn--fsqu00a/",
+            "https://xn--zz/",
+            "https://-bad.example/",
+            "https://bad-.example/",
+            "https://1.2.3.4/",
+            "https://1.2.3.4.5/",
+            "https://2130706433/",
+            "https://a.0x1/",
+            "https://[2001:db8::1]/a",
+            "https://user@example.com/a",
+            "https://ex%41mple.com/a",
+            "https://a b/",
+            "https://a\tb/",
+            "https://",
+            "https://a..b/",
+            "https://a./",
+            "https://日本.jp/",
+            "https://a.test/path with space",
+            "javascript:void(0)",
+            "JaVaScRiPt:void(0)",
+            "data:text/html,example",
+            "vbscript:example",
+            "\tjava\nscript:void(0)",
+            "mailto:a@b.c",
+            "file:///etc/passwd",
+            "not a url",
+            "",
+            "  /docs/a.pdf  ",
+            "/docs/a.pdf",
+            "../docs/b.pdf",
+            "//example.com/c",
+            "?page=2",
+            "#section",
+            "keyvalue:0",
+        ] {
+            assert_eq!(is_web_url(value), reference(value), "{value:?}");
         }
     }
 

@@ -1,0 +1,2473 @@
+{
+  "summary": {
+    "rxng": {
+      "tool": "rxng",
+      "binary_mib": 0.89,
+      "help_median_ms": 0.74,
+      "idle_rss_mib": 2.96,
+      "idle_threads": 1,
+      "peak_hwm_mib": 20.4,
+      "cpu_sec": 0.52,
+      "n": 60,
+      "hit1": 49,
+      "hit3": 53,
+      "hit5": 53,
+      "hit10": 55,
+      "mrr": 0.849,
+      "median_ms": 654.5,
+      "p95_ms": 2416,
+      "max_ms": 3093,
+      "dated_results": 326,
+      "median_excerpt_chars": 93,
+      "zero_result_queries": 0
+    },
+    "zigxng": {
+      "tool": "zigxng",
+      "binary_mib": 10.7,
+      "help_median_ms": 0.85,
+      "idle_rss_mib": 5.24,
+      "idle_threads": 1,
+      "peak_hwm_mib": 30.17,
+      "cpu_sec": 0.58,
+      "n": 60,
+      "hit1": 51,
+      "hit3": 54,
+      "hit5": 54,
+      "hit10": 54,
+      "mrr": 0.872,
+      "median_ms": 623.5,
+      "p95_ms": 939,
+      "max_ms": 1884,
+      "dated_results": 319,
+      "median_excerpt_chars": 101.5,
+      "zero_result_queries": 0
+    }
+  },
+  "rows": {
+    "rxng": [
+      {
+        "group": "tech",
+        "query": "postgres jsonb containment operator GIN index",
+        "rank": 1,
+        "ms": 1455,
+        "count": 10,
+        "dated": 8,
+        "excerpt_len": 144.0,
+        "excerpt_lens": [
+          323,
+          139,
+          146,
+          143,
+          164,
+          300,
+          144,
+          144,
+          140,
+          141
+        ]
+      },
+      {
+        "group": "tech",
+        "query": "git worktree add branch usage",
+        "rank": 1,
+        "ms": 839,
+        "count": 10,
+        "dated": 4,
+        "excerpt_len": 159.0,
+        "excerpt_lens": [
+          164,
+          158,
+          138,
+          297,
+          162,
+          160,
+          140,
+          150,
+          162,
+          75
+        ]
+      },
+      {
+        "group": "tech",
+        "query": "python dataclass field default_factory",
+        "rank": 1,
+        "ms": 870,
+        "count": 10,
+        "dated": 7,
+        "excerpt_len": 114.5,
+        "excerpt_lens": [
+          163,
+          92,
+          143,
+          84,
+          199,
+          110,
+          61,
+          107,
+          119,
+          185
+        ]
+      },
+      {
+        "group": "tech",
+        "query": "journalctl filter logs by unit since time",
+        "rank": 1,
+        "ms": 594,
+        "count": 10,
+        "dated": 7,
+        "excerpt_len": 141.5,
+        "excerpt_lens": [
+          159,
+          138,
+          164,
+          142,
+          148,
+          129,
+          141,
+          150,
+          137,
+          107
+        ]
+      },
+      {
+        "group": "tech",
+        "query": "dockerfile COPY vs ADD best practices",
+        "rank": 7,
+        "ms": 833,
+        "count": 10,
+        "dated": 7,
+        "excerpt_len": 118.0,
+        "excerpt_lens": [
+          147,
+          147,
+          142,
+          91,
+          100,
+          142,
+          120,
+          86,
+          82,
+          116
+        ]
+      },
+      {
+        "group": "tech",
+        "query": "kubernetes resource requests and limits cpu throttling",
+        "rank": 1,
+        "ms": 887,
+        "count": 10,
+        "dated": 8,
+        "excerpt_len": 145.5,
+        "excerpt_lens": [
+          145,
+          331,
+          164,
+          127,
+          297,
+          126,
+          146,
+          144,
+          148,
+          82
+        ]
+      },
+      {
+        "group": "tech",
+        "query": "rust Send Sync traits threads",
+        "rank": 1,
+        "ms": 847,
+        "count": 10,
+        "dated": 4,
+        "excerpt_len": 152.5,
+        "excerpt_lens": [
+          164,
+          150,
+          163,
+          129,
+          155,
+          157,
+          289,
+          139,
+          98,
+          105
+        ]
+      },
+      {
+        "group": "tech",
+        "query": "nginx rate limiting limit_req_zone burst",
+        "rank": 1,
+        "ms": 804,
+        "count": 10,
+        "dated": 7,
+        "excerpt_len": 186.5,
+        "excerpt_lens": [
+          322,
+          298,
+          222,
+          290,
+          162,
+          129,
+          211,
+          147,
+          85,
+          115
+        ]
+      },
+      {
+        "group": "tech",
+        "query": "sqlite FTS5 rank bm25",
+        "rank": 1,
+        "ms": 831,
+        "count": 10,
+        "dated": 8,
+        "excerpt_len": 136.5,
+        "excerpt_lens": [
+          127,
+          127,
+          130,
+          143,
+          147,
+          292,
+          147,
+          144,
+          84,
+          111
+        ]
+      },
+      {
+        "group": "tech",
+        "query": "typescript template literal types",
+        "rank": 1,
+        "ms": 908,
+        "count": 10,
+        "dated": 7,
+        "excerpt_len": 143.5,
+        "excerpt_lens": [
+          156,
+          199,
+          154,
+          143,
+          144,
+          142,
+          141,
+          91,
+          139,
+          158
+        ]
+      },
+      {
+        "group": "tech",
+        "query": "go sync.WaitGroup example",
+        "rank": 1,
+        "ms": 578,
+        "count": 10,
+        "dated": 8,
+        "excerpt_len": 102.0,
+        "excerpt_lens": [
+          261,
+          163,
+          148,
+          111,
+          96,
+          91,
+          94,
+          87,
+          108,
+          57
+        ]
+      },
+      {
+        "group": "tech",
+        "query": "react server components use client directive",
+        "rank": 1,
+        "ms": 642,
+        "count": 10,
+        "dated": 4,
+        "excerpt_len": 109.0,
+        "excerpt_lens": [
+          164,
+          160,
+          97,
+          140,
+          352,
+          82,
+          108,
+          110,
+          80,
+          87
+        ]
+      },
+      {
+        "group": "tech",
+        "query": "css subgrid alignment nested grid",
+        "rank": 1,
+        "ms": 646,
+        "count": 10,
+        "dated": 8,
+        "excerpt_len": 141.5,
+        "excerpt_lens": [
+          361,
+          144,
+          92,
+          145,
+          140,
+          138,
+          140,
+          148,
+          142,
+          141
+        ]
+      },
+      {
+        "group": "tech",
+        "query": "CORS preflight Access-Control-Max-Age",
+        "rank": 3,
+        "ms": 704,
+        "count": 10,
+        "dated": 8,
+        "excerpt_len": 139.5,
+        "excerpt_lens": [
+          160,
+          141,
+          96,
+          138,
+          144,
+          146,
+          230,
+          116,
+          112,
+          90
+        ]
+      },
+      {
+        "group": "tech",
+        "query": "curl send json post request header",
+        "rank": 0,
+        "ms": 895,
+        "count": 10,
+        "dated": 7,
+        "excerpt_len": 109.5,
+        "excerpt_lens": [
+          138,
+          134,
+          145,
+          134,
+          85,
+          110,
+          90,
+          82,
+          68,
+          109
+        ]
+      },
+      {
+        "group": "tech",
+        "query": "terraform state locking S3 backend",
+        "rank": 1,
+        "ms": 534,
+        "count": 10,
+        "dated": 7,
+        "excerpt_len": 126.5,
+        "excerpt_lens": [
+          158,
+          143,
+          141,
+          164,
+          112,
+          142,
+          106,
+          86,
+          70,
+          85
+        ]
+      },
+      {
+        "group": "tech",
+        "query": "llama.cpp server OpenAI compatible endpoint",
+        "rank": 1,
+        "ms": 560,
+        "count": 9,
+        "dated": 5,
+        "excerpt_len": 145,
+        "excerpt_lens": [
+          156,
+          145,
+          155,
+          148,
+          120,
+          109,
+          160,
+          97,
+          84
+        ]
+      },
+      {
+        "group": "tech",
+        "query": "elasticsearch refresh interval indexing performance",
+        "rank": 1,
+        "ms": 559,
+        "count": 9,
+        "dated": 6,
+        "excerpt_len": 145,
+        "excerpt_lens": [
+          161,
+          145,
+          145,
+          152,
+          145,
+          143,
+          98,
+          131,
+          91
+        ]
+      },
+      {
+        "group": "tech",
+        "query": "PostgreSQL パーティショニング 宣言的 使い方",
+        "rank": 1,
+        "ms": 743,
+        "count": 10,
+        "dated": 5,
+        "excerpt_len": 85.5,
+        "excerpt_lens": [
+          82,
+          89,
+          82,
+          70,
+          74,
+          75,
+          113,
+          91,
+          126,
+          97
+        ]
+      },
+      {
+        "group": "tech",
+        "query": "Docker Compose 環境変数 .env ファイル",
+        "rank": 1,
+        "ms": 613,
+        "count": 10,
+        "dated": 8,
+        "excerpt_len": 90.0,
+        "excerpt_lens": [
+          88,
+          72,
+          90,
+          88,
+          90,
+          92,
+          96,
+          120,
+          87,
+          104
+        ]
+      },
+      {
+        "group": "tech",
+        "query": "Git コミット 取り消し reset revert",
+        "rank": 9,
+        "ms": 654,
+        "count": 10,
+        "dated": 8,
+        "excerpt_len": 88.5,
+        "excerpt_lens": [
+          89,
+          81,
+          102,
+          80,
+          90,
+          82,
+          88,
+          103,
+          101,
+          50
+        ]
+      },
+      {
+        "group": "tech",
+        "query": "Python 型ヒント Optional Union 書き方",
+        "rank": 1,
+        "ms": 683,
+        "count": 10,
+        "dated": 7,
+        "excerpt_len": 93.5,
+        "excerpt_lens": [
+          104,
+          92,
+          94,
+          92,
+          89,
+          104,
+          97,
+          93,
+          81,
+          117
+        ]
+      },
+      {
+        "group": "tech",
+        "query": "TypeScript ジェネリクス 制約 extends",
+        "rank": 1,
+        "ms": 627,
+        "count": 10,
+        "dated": 7,
+        "excerpt_len": 92.0,
+        "excerpt_lens": [
+          97,
+          86,
+          94,
+          90,
+          86,
+          85,
+          82,
+          108,
+          99,
+          191
+        ]
+      },
+      {
+        "group": "tech",
+        "query": "Rust エラー処理 Result ? 演算子",
+        "rank": 2,
+        "ms": 548,
+        "count": 10,
+        "dated": 6,
+        "excerpt_len": 85.5,
+        "excerpt_lens": [
+          85,
+          102,
+          79,
+          99,
+          87,
+          71,
+          85,
+          120,
+          86,
+          85
+        ]
+      },
+      {
+        "group": "tech",
+        "query": "Vue 3 リアクティビティ ref reactive 違い",
+        "rank": 1,
+        "ms": 632,
+        "count": 10,
+        "dated": 8,
+        "excerpt_len": 85.0,
+        "excerpt_lens": [
+          91,
+          91,
+          90,
+          73,
+          86,
+          84,
+          80,
+          79,
+          87,
+          58
+        ]
+      },
+      {
+        "group": "tech",
+        "query": "AWS S3 バケットポリシー 設定例",
+        "rank": 1,
+        "ms": 611,
+        "count": 10,
+        "dated": 8,
+        "excerpt_len": 83.0,
+        "excerpt_lens": [
+          94,
+          98,
+          66,
+          88,
+          80,
+          83,
+          113,
+          83,
+          42,
+          38
+        ]
+      },
+      {
+        "group": "tech",
+        "query": "GitHub Actions 手動実行 workflow_dispatch",
+        "rank": 1,
+        "ms": 547,
+        "count": 10,
+        "dated": 9,
+        "excerpt_len": 92.5,
+        "excerpt_lens": [
+          101,
+          98,
+          84,
+          110,
+          97,
+          87,
+          88,
+          97,
+          88,
+          41
+        ]
+      },
+      {
+        "group": "tech",
+        "query": "SSH 公開鍵認証 設定 authorized_keys",
+        "rank": 0,
+        "ms": 581,
+        "count": 9,
+        "dated": 7,
+        "excerpt_len": 89,
+        "excerpt_lens": [
+          87,
+          106,
+          92,
+          89,
+          91,
+          78,
+          89,
+          79,
+          102
+        ]
+      },
+      {
+        "group": "tech",
+        "query": "Flutter 状態管理 公式 おすすめ",
+        "rank": 0,
+        "ms": 898,
+        "count": 9,
+        "dated": 8,
+        "excerpt_len": 88,
+        "excerpt_lens": [
+          117,
+          86,
+          88,
+          113,
+          103,
+          81,
+          117,
+          61,
+          73
+        ]
+      },
+      {
+        "group": "tech",
+        "query": "CSS グリッドレイアウト 基本",
+        "rank": 1,
+        "ms": 624,
+        "count": 10,
+        "dated": 9,
+        "excerpt_len": 86.0,
+        "excerpt_lens": [
+          170,
+          76,
+          80,
+          93,
+          93,
+          75,
+          80,
+          92,
+          146,
+          37
+        ]
+      },
+      {
+        "group": "ja",
+        "query": "医療費控除 対象 確定申告 明細書",
+        "rank": 1,
+        "ms": 636,
+        "count": 8,
+        "dated": 4,
+        "excerpt_len": 76.0,
+        "excerpt_lens": [
+          89,
+          76,
+          73,
+          73,
+          79,
+          76,
+          86,
+          47
+        ]
+      },
+      {
+        "group": "ja",
+        "query": "マイナ保険証 利用登録 方法",
+        "rank": 1,
+        "ms": 574,
+        "count": 10,
+        "dated": 3,
+        "excerpt_len": 80.0,
+        "excerpt_lens": [
+          86,
+          78,
+          82,
+          75,
+          78,
+          90,
+          79,
+          81,
+          101,
+          61
+        ]
+      },
+      {
+        "group": "ja",
+        "query": "戸籍謄本 広域交付 本籍地以外",
+        "rank": 1,
+        "ms": 616,
+        "count": 9,
+        "dated": 3,
+        "excerpt_len": 83,
+        "excerpt_lens": [
+          82,
+          84,
+          87,
+          85,
+          86,
+          78,
+          83,
+          76,
+          81
+        ]
+      },
+      {
+        "group": "ja",
+        "query": "自動車税 納付期限 スマホ 支払い",
+        "rank": 1,
+        "ms": 601,
+        "count": 9,
+        "dated": 4,
+        "excerpt_len": 83,
+        "excerpt_lens": [
+          82,
+          91,
+          83,
+          87,
+          76,
+          75,
+          79,
+          83,
+          87
+        ]
+      },
+      {
+        "group": "ja",
+        "query": "介護保険 要介護認定 申請 流れ",
+        "rank": 1,
+        "ms": 765,
+        "count": 9,
+        "dated": 5,
+        "excerpt_len": 76.0,
+        "excerpt_lens": [
+          86,
+          72,
+          75,
+          77,
+          63,
+          82,
+          85,
+          55
+        ]
+      },
+      {
+        "group": "ja",
+        "query": "成年後見制度 申立て 費用",
+        "rank": 1,
+        "ms": 612,
+        "count": 9,
+        "dated": 4,
+        "excerpt_len": 84,
+        "excerpt_lens": [
+          87,
+          85,
+          77,
+          84,
+          69,
+          63,
+          88,
+          90,
+          75
+        ]
+      },
+      {
+        "group": "ja",
+        "query": "最低賃金 都道府県別 一覧 令和8年度",
+        "rank": 1,
+        "ms": 729,
+        "count": 10,
+        "dated": 4,
+        "excerpt_len": 84.0,
+        "excerpt_lens": [
+          85,
+          128,
+          106,
+          98,
+          73,
+          83,
+          98,
+          82,
+          7,
+          5
+        ]
+      },
+      {
+        "group": "ja",
+        "query": "iDeCo 掛金 上限 会社員",
+        "rank": 1,
+        "ms": 655,
+        "count": 9,
+        "dated": 4,
+        "excerpt_len": 79,
+        "excerpt_lens": [
+          74,
+          67,
+          76,
+          89,
+          78,
+          79,
+          84,
+          81,
+          85
+        ]
+      },
+      {
+        "group": "ja",
+        "query": "著作権 引用 要件 文化庁",
+        "rank": 1,
+        "ms": 607,
+        "count": 8,
+        "dated": 2,
+        "excerpt_len": 82.5,
+        "excerpt_lens": [
+          86,
+          85,
+          96,
+          83,
+          82,
+          75,
+          76,
+          80
+        ]
+      },
+      {
+        "group": "ja",
+        "query": "育児休業 期間 延長 1歳6か月 条件",
+        "rank": 1,
+        "ms": 683,
+        "count": 9,
+        "dated": 3,
+        "excerpt_len": 84,
+        "excerpt_lens": [
+          85,
+          84,
+          84,
+          72,
+          76,
+          85,
+          76,
+          85,
+          77
+        ]
+      },
+      {
+        "group": "ja",
+        "query": "消費生活センター クーリングオフ 期間",
+        "rank": 1,
+        "ms": 659,
+        "count": 9,
+        "dated": 4,
+        "excerpt_len": 78,
+        "excerpt_lens": [
+          77,
+          91,
+          80,
+          78,
+          80,
+          72,
+          88,
+          73,
+          78
+        ]
+      },
+      {
+        "group": "ja",
+        "query": "日本銀行 政策金利 現在",
+        "rank": 1,
+        "ms": 626,
+        "count": 6,
+        "dated": 1,
+        "excerpt_len": 83.0,
+        "excerpt_lens": [
+          171,
+          44,
+          100,
+          94,
+          72,
+          69
+        ]
+      },
+      {
+        "group": "local",
+        "query": "仙台市 粗大ごみ 申し込み 料金",
+        "rank": 1,
+        "ms": 1047,
+        "count": 7,
+        "dated": 4,
+        "excerpt_len": 81.5,
+        "excerpt_lens": [
+          91,
+          84,
+          92,
+          79,
+          64,
+          64
+        ]
+      },
+      {
+        "group": "local",
+        "query": "神戸市 保育所 入所申込",
+        "rank": 1,
+        "ms": 642,
+        "count": 8,
+        "dated": 2,
+        "excerpt_len": 85.0,
+        "excerpt_lens": [
+          85,
+          90,
+          86,
+          85,
+          85,
+          73,
+          93,
+          80
+        ]
+      },
+      {
+        "group": "local",
+        "query": "さいたま市 国民健康保険 加入 手続き",
+        "rank": 1,
+        "ms": 649,
+        "count": 8,
+        "dated": 3,
+        "excerpt_len": 77.5,
+        "excerpt_lens": [
+          80,
+          73,
+          75,
+          83,
+          89,
+          36,
+          84,
+          59
+        ]
+      },
+      {
+        "group": "local",
+        "query": "広島平和記念資料館 開館時間 観覧料",
+        "rank": 1,
+        "ms": 599,
+        "count": 6,
+        "dated": 2,
+        "excerpt_len": 94.5,
+        "excerpt_lens": [
+          59,
+          201,
+          108,
+          81,
+          109,
+          64
+        ]
+      },
+      {
+        "group": "local",
+        "query": "練馬区 転入届 必要書類 オンライン",
+        "rank": 1,
+        "ms": 617,
+        "count": 7,
+        "dated": 2,
+        "excerpt_len": 85,
+        "excerpt_lens": [
+          88,
+          75,
+          86,
+          81,
+          85,
+          46,
+          86
+        ]
+      },
+      {
+        "group": "local",
+        "query": "東京都立中央図書館 開館時間 休館日",
+        "rank": 1,
+        "ms": 1365,
+        "count": 10,
+        "dated": 6,
+        "excerpt_len": 65,
+        "excerpt_lens": [
+          92,
+          97,
+          95,
+          65,
+          78,
+          10,
+          8,
+          10,
+          5
+        ]
+      },
+      {
+        "group": "local",
+        "query": "川崎市 児童手当 申請 期限",
+        "rank": 1,
+        "ms": 1073,
+        "count": 10,
+        "dated": 7,
+        "excerpt_len": 34.5,
+        "excerpt_lens": [
+          85,
+          68,
+          92,
+          79,
+          53,
+          7,
+          16,
+          4,
+          3,
+          7
+        ]
+      },
+      {
+        "group": "local",
+        "query": "那覇市 ゆいレール 1日乗車券",
+        "rank": 1,
+        "ms": 620,
+        "count": 7,
+        "dated": 1,
+        "excerpt_len": 85,
+        "excerpt_lens": [
+          108,
+          87,
+          87,
+          85,
+          80,
+          83,
+          83
+        ]
+      },
+      {
+        "group": "en",
+        "query": "UK standard visitor visa requirements",
+        "rank": 1,
+        "ms": 617,
+        "count": 9,
+        "dated": 1,
+        "excerpt_len": 159.0,
+        "excerpt_lens": [
+          164,
+          162,
+          160,
+          142,
+          154,
+          158,
+          166,
+          141
+        ]
+      },
+      {
+        "group": "en",
+        "query": "CDC adult immunization schedule 2026",
+        "rank": 1,
+        "ms": 740,
+        "count": 10,
+        "dated": 5,
+        "excerpt_len": 150.0,
+        "excerpt_lens": [
+          150,
+          153,
+          161,
+          130,
+          144,
+          157,
+          150,
+          148,
+          162,
+          7
+        ]
+      },
+      {
+        "group": "en",
+        "query": "how do black holes form",
+        "rank": 1,
+        "ms": 613,
+        "count": 9,
+        "dated": 3,
+        "excerpt_len": 148,
+        "excerpt_lens": [
+          162,
+          163,
+          146,
+          161,
+          139,
+          164,
+          143,
+          148,
+          130
+        ]
+      },
+      {
+        "group": "en",
+        "query": "Paris Agreement 1.5 degree target text",
+        "rank": 2,
+        "ms": 2678,
+        "count": 10,
+        "dated": 9,
+        "excerpt_len": 24.5,
+        "excerpt_lens": [
+          150,
+          31,
+          12,
+          157,
+          8,
+          25,
+          24,
+          14
+        ]
+      },
+      {
+        "group": "en",
+        "query": "Magna Carta 1215 clauses meaning",
+        "rank": 1,
+        "ms": 2041,
+        "count": 10,
+        "dated": 1,
+        "excerpt_len": 332.0,
+        "excerpt_lens": [
+          369,
+          322,
+          146,
+          396,
+          393,
+          110,
+          224,
+          134,
+          342,
+          398
+        ]
+      },
+      {
+        "group": "paper",
+        "query": "chain-of-thought prompting elicits reasoning in large language models",
+        "rank": 1,
+        "ms": 1936,
+        "count": 10,
+        "dated": 5,
+        "excerpt_len": 160,
+        "excerpt_lens": [
+          400,
+          184,
+          284,
+          150,
+          160,
+          8,
+          4
+        ]
+      },
+      {
+        "group": "paper",
+        "query": "mamba linear-time sequence modeling selective state spaces",
+        "rank": 3,
+        "ms": 3093,
+        "count": 10,
+        "dated": 8,
+        "excerpt_len": 35.0,
+        "excerpt_lens": [
+          153,
+          6,
+          8,
+          62,
+          159,
+          8
+        ]
+      },
+      {
+        "group": "paper",
+        "query": "programmable dual-RNA-guided DNA endonuclease adaptive bacterial immunity",
+        "rank": 1,
+        "ms": 2416,
+        "count": 10,
+        "dated": 2,
+        "excerpt_len": 249,
+        "excerpt_lens": [
+          302,
+          249,
+          446,
+          214,
+          299,
+          217,
+          165,
+          397,
+          160
+        ]
+      },
+      {
+        "group": "paper",
+        "query": "MapReduce simplified data processing on large clusters",
+        "rank": 0,
+        "ms": 2655,
+        "count": 10,
+        "dated": 6,
+        "excerpt_len": 14,
+        "excerpt_lens": [
+          151,
+          9,
+          159,
+          14,
+          9
+        ]
+      },
+      {
+        "group": "paper",
+        "query": "視覚トランスフォーマー ViT 論文 an image is worth 16x16 words",
+        "rank": 0,
+        "ms": 2203,
+        "count": 10,
+        "dated": 8,
+        "excerpt_len": 380.0,
+        "excerpt_lens": [
+          380,
+          398,
+          398,
+          380,
+          189,
+          380,
+          420,
+          380
+        ]
+      }
+    ],
+    "zigxng": [
+      {
+        "group": "tech",
+        "query": "postgres jsonb containment operator GIN index",
+        "rank": 1,
+        "ms": 807,
+        "count": 10,
+        "dated": 9,
+        "excerpt_len": 144.0,
+        "excerpt_lens": [
+          321,
+          139,
+          143,
+          298,
+          141,
+          144,
+          148,
+          136,
+          144,
+          144
+        ]
+      },
+      {
+        "group": "tech",
+        "query": "git worktree add branch usage",
+        "rank": 1,
+        "ms": 736,
+        "count": 10,
+        "dated": 5,
+        "excerpt_len": 161.0,
+        "excerpt_lens": [
+          164,
+          158,
+          295,
+          138,
+          162,
+          75,
+          162,
+          140,
+          160,
+          170
+        ]
+      },
+      {
+        "group": "tech",
+        "query": "python dataclass field default_factory",
+        "rank": 1,
+        "ms": 782,
+        "count": 10,
+        "dated": 5,
+        "excerpt_len": 104.0,
+        "excerpt_lens": [
+          163,
+          93,
+          84,
+          143,
+          98,
+          93,
+          188,
+          61,
+          282,
+          110
+        ]
+      },
+      {
+        "group": "tech",
+        "query": "journalctl filter logs by unit since time",
+        "rank": 0,
+        "ms": 939,
+        "count": 9,
+        "dated": 8,
+        "excerpt_len": 138,
+        "excerpt_lens": [
+          139,
+          138,
+          129,
+          144,
+          138,
+          142,
+          91,
+          95,
+          126
+        ]
+      },
+      {
+        "group": "tech",
+        "query": "dockerfile COPY vs ADD best practices",
+        "rank": 0,
+        "ms": 780,
+        "count": 10,
+        "dated": 9,
+        "excerpt_len": 145.0,
+        "excerpt_lens": [
+          295,
+          142,
+          145,
+          191,
+          146,
+          143,
+          158,
+          91,
+          141,
+          145
+        ]
+      },
+      {
+        "group": "tech",
+        "query": "kubernetes resource requests and limits cpu throttling",
+        "rank": 1,
+        "ms": 771,
+        "count": 10,
+        "dated": 4,
+        "excerpt_len": 142.0,
+        "excerpt_lens": [
+          145,
+          162,
+          121,
+          164,
+          127,
+          139,
+          70,
+          104,
+          148,
+          153
+        ]
+      },
+      {
+        "group": "tech",
+        "query": "rust Send Sync traits threads",
+        "rank": 1,
+        "ms": 669,
+        "count": 10,
+        "dated": 4,
+        "excerpt_len": 152.5,
+        "excerpt_lens": [
+          164,
+          150,
+          155,
+          129,
+          157,
+          163,
+          98,
+          185,
+          143,
+          140
+        ]
+      },
+      {
+        "group": "tech",
+        "query": "nginx rate limiting limit_req_zone burst",
+        "rank": 2,
+        "ms": 768,
+        "count": 10,
+        "dated": 7,
+        "excerpt_len": 146.0,
+        "excerpt_lens": [
+          296,
+          160,
+          209,
+          162,
+          87,
+          141,
+          147,
+          103,
+          145,
+          140
+        ]
+      },
+      {
+        "group": "tech",
+        "query": "sqlite FTS5 rank bm25",
+        "rank": 1,
+        "ms": 713,
+        "count": 10,
+        "dated": 7,
+        "excerpt_len": 135.0,
+        "excerpt_lens": [
+          127,
+          155,
+          127,
+          140,
+          184,
+          144,
+          130,
+          84,
+          105,
+          157
+        ]
+      },
+      {
+        "group": "tech",
+        "query": "typescript template literal types",
+        "rank": 1,
+        "ms": 696,
+        "count": 10,
+        "dated": 7,
+        "excerpt_len": 137.5,
+        "excerpt_lens": [
+          156,
+          346,
+          91,
+          144,
+          98,
+          64,
+          135,
+          91,
+          158,
+          140
+        ]
+      },
+      {
+        "group": "tech",
+        "query": "go sync.WaitGroup example",
+        "rank": 1,
+        "ms": 902,
+        "count": 9,
+        "dated": 6,
+        "excerpt_len": 111,
+        "excerpt_lens": [
+          140,
+          163,
+          148,
+          111,
+          96,
+          91,
+          116,
+          94,
+          109
+        ]
+      },
+      {
+        "group": "tech",
+        "query": "react server components use client directive",
+        "rank": 1,
+        "ms": 712,
+        "count": 10,
+        "dated": 3,
+        "excerpt_len": 101.0,
+        "excerpt_lens": [
+          164,
+          141,
+          164,
+          103,
+          99,
+          82,
+          80,
+          87,
+          85,
+          352
+        ]
+      },
+      {
+        "group": "tech",
+        "query": "css subgrid alignment nested grid",
+        "rank": 1,
+        "ms": 720,
+        "count": 10,
+        "dated": 9,
+        "excerpt_len": 145.5,
+        "excerpt_lens": [
+          359,
+          301,
+          144,
+          130,
+          92,
+          146,
+          145,
+          148,
+          146,
+          95
+        ]
+      },
+      {
+        "group": "tech",
+        "query": "CORS preflight Access-Control-Max-Age",
+        "rank": 1,
+        "ms": 741,
+        "count": 10,
+        "dated": 7,
+        "excerpt_len": 127.5,
+        "excerpt_lens": [
+          230,
+          96,
+          160,
+          157,
+          105,
+          86,
+          143,
+          158,
+          88,
+          112
+        ]
+      },
+      {
+        "group": "tech",
+        "query": "curl send json post request header",
+        "rank": 1,
+        "ms": 847,
+        "count": 10,
+        "dated": 7,
+        "excerpt_len": 136.5,
+        "excerpt_lens": [
+          161,
+          138,
+          85,
+          209,
+          135,
+          181,
+          77,
+          134,
+          101,
+          306
+        ]
+      },
+      {
+        "group": "tech",
+        "query": "terraform state locking S3 backend",
+        "rank": 1,
+        "ms": 734,
+        "count": 10,
+        "dated": 7,
+        "excerpt_len": 142.5,
+        "excerpt_lens": [
+          158,
+          142,
+          156,
+          135,
+          143,
+          142,
+          85,
+          141,
+          157,
+          143
+        ]
+      },
+      {
+        "group": "tech",
+        "query": "llama.cpp server OpenAI compatible endpoint",
+        "rank": 1,
+        "ms": 708,
+        "count": 10,
+        "dated": 5,
+        "excerpt_len": 105.0,
+        "excerpt_lens": [
+          160,
+          155,
+          109,
+          162,
+          101,
+          84,
+          96,
+          85,
+          158,
+          91
+        ]
+      },
+      {
+        "group": "tech",
+        "query": "elasticsearch refresh interval indexing performance",
+        "rank": 1,
+        "ms": 539,
+        "count": 10,
+        "dated": 8,
+        "excerpt_len": 144.0,
+        "excerpt_lens": [
+          161,
+          148,
+          143,
+          145,
+          145,
+          98,
+          91,
+          101,
+          96,
+          154
+        ]
+      },
+      {
+        "group": "tech",
+        "query": "PostgreSQL パーティショニング 宣言的 使い方",
+        "rank": 1,
+        "ms": 604,
+        "count": 10,
+        "dated": 5,
+        "excerpt_len": 82.0,
+        "excerpt_lens": [
+          82,
+          82,
+          70,
+          89,
+          74,
+          91,
+          106,
+          75,
+          97,
+          56
+        ]
+      },
+      {
+        "group": "tech",
+        "query": "Docker Compose 環境変数 .env ファイル",
+        "rank": 1,
+        "ms": 491,
+        "count": 10,
+        "dated": 8,
+        "excerpt_len": 91.0,
+        "excerpt_lens": [
+          88,
+          90,
+          72,
+          88,
+          87,
+          96,
+          96,
+          92,
+          110,
+          104
+        ]
+      },
+      {
+        "group": "tech",
+        "query": "Git コミット 取り消し reset revert",
+        "rank": 0,
+        "ms": 524,
+        "count": 10,
+        "dated": 7,
+        "excerpt_len": 85.0,
+        "excerpt_lens": [
+          89,
+          81,
+          82,
+          88,
+          80,
+          102,
+          90,
+          81,
+          162,
+          44
+        ]
+      },
+      {
+        "group": "tech",
+        "query": "Python 型ヒント Optional Union 書き方",
+        "rank": 0,
+        "ms": 533,
+        "count": 10,
+        "dated": 7,
+        "excerpt_len": 98.5,
+        "excerpt_lens": [
+          92,
+          123,
+          89,
+          94,
+          116,
+          92,
+          98,
+          99,
+          101,
+          129
+        ]
+      },
+      {
+        "group": "tech",
+        "query": "TypeScript ジェネリクス 制約 extends",
+        "rank": 1,
+        "ms": 600,
+        "count": 10,
+        "dated": 8,
+        "excerpt_len": 86.0,
+        "excerpt_lens": [
+          97,
+          79,
+          83,
+          86,
+          94,
+          99,
+          85,
+          94,
+          86,
+          82
+        ]
+      },
+      {
+        "group": "tech",
+        "query": "Rust エラー処理 Result ? 演算子",
+        "rank": 1,
+        "ms": 518,
+        "count": 10,
+        "dated": 6,
+        "excerpt_len": 86.5,
+        "excerpt_lens": [
+          102,
+          85,
+          79,
+          99,
+          85,
+          65,
+          86,
+          107,
+          87,
+          111
+        ]
+      },
+      {
+        "group": "tech",
+        "query": "Vue 3 リアクティビティ ref reactive 違い",
+        "rank": 1,
+        "ms": 513,
+        "count": 10,
+        "dated": 8,
+        "excerpt_len": 85.0,
+        "excerpt_lens": [
+          91,
+          84,
+          91,
+          90,
+          73,
+          79,
+          86,
+          87,
+          80,
+          58
+        ]
+      },
+      {
+        "group": "tech",
+        "query": "AWS S3 バケットポリシー 設定例",
+        "rank": 1,
+        "ms": 502,
+        "count": 10,
+        "dated": 6,
+        "excerpt_len": 85.5,
+        "excerpt_lens": [
+          94,
+          100,
+          66,
+          83,
+          88,
+          80,
+          113,
+          73,
+          196,
+          83
+        ]
+      },
+      {
+        "group": "tech",
+        "query": "GitHub Actions 手動実行 workflow_dispatch",
+        "rank": 1,
+        "ms": 448,
+        "count": 10,
+        "dated": 7,
+        "excerpt_len": 97.5,
+        "excerpt_lens": [
+          101,
+          79,
+          151,
+          98,
+          97,
+          95,
+          87,
+          84,
+          152,
+          136
+        ]
+      },
+      {
+        "group": "tech",
+        "query": "SSH 公開鍵認証 設定 authorized_keys",
+        "rank": 0,
+        "ms": 901,
+        "count": 9,
+        "dated": 7,
+        "excerpt_len": 92,
+        "excerpt_lens": [
+          78,
+          96,
+          106,
+          92,
+          89,
+          89,
+          92,
+          79,
+          114
+        ]
+      },
+      {
+        "group": "tech",
+        "query": "Flutter 状態管理 公式 おすすめ",
+        "rank": 0,
+        "ms": 519,
+        "count": 10,
+        "dated": 7,
+        "excerpt_len": 90.0,
+        "excerpt_lens": [
+          117,
+          91,
+          61,
+          73,
+          113,
+          88,
+          79,
+          100,
+          89,
+          143
+        ]
+      },
+      {
+        "group": "tech",
+        "query": "CSS グリッドレイアウト 基本",
+        "rank": 1,
+        "ms": 524,
+        "count": 10,
+        "dated": 9,
+        "excerpt_len": 86.0,
+        "excerpt_lens": [
+          259,
+          76,
+          75,
+          80,
+          93,
+          92,
+          93,
+          80,
+          146,
+          37
+        ]
+      },
+      {
+        "group": "ja",
+        "query": "医療費控除 対象 確定申告 明細書",
+        "rank": 1,
+        "ms": 902,
+        "count": 7,
+        "dated": 5,
+        "excerpt_len": 77,
+        "excerpt_lens": [
+          89,
+          82,
+          75,
+          77,
+          79,
+          75,
+          76
+        ]
+      },
+      {
+        "group": "ja",
+        "query": "マイナ保険証 利用登録 方法",
+        "rank": 1,
+        "ms": 868,
+        "count": 10,
+        "dated": 4,
+        "excerpt_len": 80.0,
+        "excerpt_lens": [
+          86,
+          82,
+          78,
+          78,
+          90,
+          75,
+          76,
+          83,
+          57,
+          148
+        ]
+      },
+      {
+        "group": "ja",
+        "query": "戸籍謄本 広域交付 本籍地以外",
+        "rank": 1,
+        "ms": 533,
+        "count": 10,
+        "dated": 4,
+        "excerpt_len": 84.5,
+        "excerpt_lens": [
+          82,
+          87,
+          85,
+          81,
+          84,
+          78,
+          86,
+          76,
+          87,
+          165
+        ]
+      },
+      {
+        "group": "ja",
+        "query": "自動車税 納付期限 スマホ 支払い",
+        "rank": 1,
+        "ms": 556,
+        "count": 10,
+        "dated": 8,
+        "excerpt_len": 80.5,
+        "excerpt_lens": [
+          87,
+          84,
+          83,
+          78,
+          72,
+          76,
+          76,
+          80,
+          81,
+          136
+        ]
+      },
+      {
+        "group": "ja",
+        "query": "介護保険 要介護認定 申請 流れ",
+        "rank": 1,
+        "ms": 557,
+        "count": 10,
+        "dated": 6,
+        "excerpt_len": 85,
+        "excerpt_lens": [
+          86,
+          63,
+          72,
+          77,
+          82,
+          85,
+          90,
+          143,
+          137
+        ]
+      },
+      {
+        "group": "ja",
+        "query": "成年後見制度 申立て 費用",
+        "rank": 1,
+        "ms": 541,
+        "count": 10,
+        "dated": 6,
+        "excerpt_len": 84.5,
+        "excerpt_lens": [
+          87,
+          85,
+          69,
+          75,
+          84,
+          77,
+          88,
+          76,
+          90,
+          154
+        ]
+      },
+      {
+        "group": "ja",
+        "query": "最低賃金 都道府県別 一覧 令和8年度",
+        "rank": 1,
+        "ms": 552,
+        "count": 10,
+        "dated": 3,
+        "excerpt_len": 98.0,
+        "excerpt_lens": [
+          85,
+          106,
+          41,
+          128,
+          82,
+          98,
+          98,
+          113,
+          83,
+          167
+        ]
+      },
+      {
+        "group": "ja",
+        "query": "iDeCo 掛金 上限 会社員",
+        "rank": 1,
+        "ms": 578,
+        "count": 10,
+        "dated": 4,
+        "excerpt_len": 86.5,
+        "excerpt_lens": [
+          76,
+          74,
+          90,
+          67,
+          89,
+          79,
+          93,
+          84,
+          91,
+          164
+        ]
+      },
+      {
+        "group": "ja",
+        "query": "著作権 引用 要件 文化庁",
+        "rank": 1,
+        "ms": 502,
+        "count": 9,
+        "dated": 4,
+        "excerpt_len": 85,
+        "excerpt_lens": [
+          86,
+          96,
+          83,
+          85,
+          75,
+          76,
+          80,
+          146,
+          149
+        ]
+      },
+      {
+        "group": "ja",
+        "query": "育児休業 期間 延長 1歳6か月 条件",
+        "rank": 1,
+        "ms": 599,
+        "count": 10,
+        "dated": 6,
+        "excerpt_len": 82.5,
+        "excerpt_lens": [
+          84,
+          91,
+          84,
+          81,
+          76,
+          72,
+          79,
+          75,
+          151,
+          148
+        ]
+      },
+      {
+        "group": "ja",
+        "query": "消費生活センター クーリングオフ 期間",
+        "rank": 1,
+        "ms": 585,
+        "count": 10,
+        "dated": 6,
+        "excerpt_len": 79.0,
+        "excerpt_lens": [
+          77,
+          72,
+          91,
+          80,
+          88,
+          78,
+          77,
+          80,
+          75,
+          155
+        ]
+      },
+      {
+        "group": "ja",
+        "query": "日本銀行 政策金利 現在",
+        "rank": 3,
+        "ms": 482,
+        "count": 8,
+        "dated": 3,
+        "excerpt_len": 104.0,
+        "excerpt_lens": [
+          44,
+          100,
+          114,
+          81,
+          94,
+          108,
+          142,
+          139
+        ]
+      },
+      {
+        "group": "local",
+        "query": "仙台市 粗大ごみ 申し込み 料金",
+        "rank": 1,
+        "ms": 483,
+        "count": 6,
+        "dated": 5,
+        "excerpt_len": 65.5,
+        "excerpt_lens": [
+          91,
+          90,
+          64,
+          64,
+          45,
+          67
+        ]
+      },
+      {
+        "group": "local",
+        "query": "神戸市 保育所 入所申込",
+        "rank": 1,
+        "ms": 519,
+        "count": 7,
+        "dated": 2,
+        "excerpt_len": 85,
+        "excerpt_lens": [
+          85,
+          90,
+          86,
+          85,
+          85,
+          80,
+          93
+        ]
+      },
+      {
+        "group": "local",
+        "query": "さいたま市 国民健康保険 加入 手続き",
+        "rank": 1,
+        "ms": 507,
+        "count": 6,
+        "dated": 3,
+        "excerpt_len": 81.5,
+        "excerpt_lens": [
+          80,
+          73,
+          86,
+          83,
+          76,
+          89
+        ]
+      },
+      {
+        "group": "local",
+        "query": "広島平和記念資料館 開館時間 観覧料",
+        "rank": 1,
+        "ms": 554,
+        "count": 7,
+        "dated": 0,
+        "excerpt_len": 97,
+        "excerpt_lens": [
+          59,
+          99,
+          109,
+          108,
+          88,
+          97,
+          85
+        ]
+      },
+      {
+        "group": "local",
+        "query": "練馬区 転入届 必要書類 オンライン",
+        "rank": 1,
+        "ms": 1884,
+        "count": 10,
+        "dated": 3,
+        "excerpt_len": 121.0,
+        "excerpt_lens": [
+          197,
+          324,
+          331,
+          315,
+          96,
+          97,
+          74,
+          118,
+          73,
+          124
+        ]
+      },
+      {
+        "group": "local",
+        "query": "東京都立中央図書館 開館時間 休館日",
+        "rank": 1,
+        "ms": 605,
+        "count": 7,
+        "dated": 2,
+        "excerpt_len": 96,
+        "excerpt_lens": [
+          87,
+          92,
+          97,
+          93,
+          103,
+          96,
+          105
+        ]
+      },
+      {
+        "group": "local",
+        "query": "川崎市 児童手当 申請 期限",
+        "rank": 1,
+        "ms": 1743,
+        "count": 10,
+        "dated": 2,
+        "excerpt_len": 172.5,
+        "excerpt_lens": [
+          334,
+          152,
+          193,
+          123,
+          346,
+          87,
+          79,
+          102,
+          312,
+          331
+        ]
+      },
+      {
+        "group": "local",
+        "query": "那覇市 ゆいレール 1日乗車券",
+        "rank": 1,
+        "ms": 860,
+        "count": 8,
+        "dated": 2,
+        "excerpt_len": 84.0,
+        "excerpt_lens": [
+          108,
+          87,
+          87,
+          85,
+          83,
+          83,
+          77,
+          81
+        ]
+      },
+      {
+        "group": "en",
+        "query": "UK standard visitor visa requirements",
+        "rank": 1,
+        "ms": 642,
+        "count": 9,
+        "dated": 1,
+        "excerpt_len": 159.0,
+        "excerpt_lens": [
+          164,
+          142,
+          162,
+          160,
+          154,
+          158,
+          166,
+          141
+        ]
+      },
+      {
+        "group": "en",
+        "query": "CDC adult immunization schedule 2026",
+        "rank": 1,
+        "ms": 810,
+        "count": 9,
+        "dated": 6,
+        "excerpt_len": 148,
+        "excerpt_lens": [
+          150,
+          153,
+          130,
+          148,
+          146,
+          150,
+          142,
+          146,
+          156
+        ]
+      },
+      {
+        "group": "en",
+        "query": "how do black holes form",
+        "rank": 1,
+        "ms": 533,
+        "count": 9,
+        "dated": 3,
+        "excerpt_len": 148,
+        "excerpt_lens": [
+          162,
+          161,
+          146,
+          163,
+          143,
+          164,
+          143,
+          148,
+          134
+        ]
+      },
+      {
+        "group": "en",
+        "query": "Paris Agreement 1.5 degree target text",
+        "rank": 1,
+        "ms": 585,
+        "count": 9,
+        "dated": 3,
+        "excerpt_len": 159,
+        "excerpt_lens": [
+          164,
+          156,
+          144,
+          147,
+          162,
+          161,
+          160,
+          132,
+          159
+        ]
+      },
+      {
+        "group": "en",
+        "query": "Magna Carta 1215 clauses meaning",
+        "rank": 1,
+        "ms": 568,
+        "count": 9,
+        "dated": 0,
+        "excerpt_len": 162,
+        "excerpt_lens": [
+          160,
+          153,
+          156,
+          163,
+          163,
+          156,
+          164,
+          162,
+          162
+        ]
+      },
+      {
+        "group": "paper",
+        "query": "chain-of-thought prompting elicits reasoning in large language models",
+        "rank": 1,
+        "ms": 655,
+        "count": 9,
+        "dated": 6,
+        "excerpt_len": 147,
+        "excerpt_lens": [
+          147,
+          160,
+          136,
+          166,
+          97,
+          146,
+          157,
+          148,
+          147
+        ]
+      },
+      {
+        "group": "paper",
+        "query": "mamba linear-time sequence modeling selective state spaces",
+        "rank": 1,
+        "ms": 902,
+        "count": 8,
+        "dated": 6,
+        "excerpt_len": 149.5,
+        "excerpt_lens": [
+          279,
+          153,
+          160,
+          160,
+          140,
+          146,
+          146,
+          87
+        ]
+      },
+      {
+        "group": "paper",
+        "query": "programmable dual-RNA-guided DNA endonuclease adaptive bacterial immunity",
+        "rank": 1,
+        "ms": 970,
+        "count": 9,
+        "dated": 3,
+        "excerpt_len": 141,
+        "excerpt_lens": [
+          148,
+          162,
+          140,
+          164,
+          141,
+          158,
+          141,
+          141,
+          119
+        ]
+      },
+      {
+        "group": "paper",
+        "query": "MapReduce simplified data processing on large clusters",
+        "rank": 1,
+        "ms": 902,
+        "count": 9,
+        "dated": 2,
+        "excerpt_len": 159,
+        "excerpt_lens": [
+          152,
+          164,
+          160,
+          160,
+          152,
+          141,
+          159,
+          164,
+          143
+        ]
+      },
+      {
+        "group": "paper",
+        "query": "視覚トランスフォーマー ViT 論文 an image is worth 16x16 words",
+        "rank": 2,
+        "ms": 902,
+        "count": 10,
+        "dated": 9,
+        "excerpt_len": 117.0,
+        "excerpt_lens": [
+          116,
+          147,
+          87,
+          118,
+          515,
+          82,
+          464,
+          92,
+          135,
+          94
+        ]
+      }
+    ]
+  }
+}

@@ -33,6 +33,59 @@ mod ffi {
             count: usize,
             out: *mut f32,
         );
+        pub(crate) fn rxng_rrf_score_batch_f64(
+            ranks: *const u32,
+            weights: *const f64,
+            mults: *const f64,
+            k: f64,
+            n: usize,
+            out: *mut f64,
+        );
+        pub(crate) fn rxng_html_to_text(
+            src: *const u8,
+            len: usize,
+            dst: *mut u8,
+            dst_cap: usize,
+        ) -> usize;
+        pub(crate) fn rxng_memmem_ci(
+            hay: *const u8,
+            hay_len: usize,
+            needle_lower: *const u8,
+            needle_len: usize,
+        ) -> isize;
+        pub(crate) fn rxng_url_hash64(data: *const u8, len: usize) -> u64;
+        pub(crate) fn rxng_hash64_fast(data: *const u8, len: usize) -> u64;
+        pub(crate) fn rxng_simhash_hamming_256(a: *const u64, b: *const u64) -> u32;
+        pub(crate) fn rxng_jaccard_u64(
+            a: *const u64,
+            a_len: usize,
+            b: *const u64,
+            b_len: usize,
+        ) -> f64;
+        pub(crate) fn rxng_rank_fuse_batch_f64(
+            base: *const f64,
+            authority: *const f64,
+            bonus: *const f64,
+            decay: *const f64,
+            n: usize,
+            out: *mut f64,
+        );
+        pub(crate) fn rxng_term_hits_mask(
+            hay: *const u8,
+            hay_len: usize,
+            needles_lower: *const *const u8,
+            needle_lens: *const usize,
+            count: usize,
+        ) -> u32;
+        pub(crate) fn rxng_sha256_pow_solve(
+            prefix: *const u8,
+            prefix_len: usize,
+            difficulty: u32,
+            start_nonce: u64,
+            max_iters: u64,
+            out_nonce: *mut u64,
+            out_hex: *mut std::ffi::c_char,
+        ) -> std::ffi::c_int;
     }
 }
 
@@ -158,6 +211,226 @@ pub fn c_score_accum_f32(ids: &[u32], weights: &[f32], scores: &mut [f32]) {
             scores.len(),
         )
     }
+}
+
+/// Computes `out[i] = (weights[i] / (k + ranks[i])) * mults[i]` via AVX2 ASM or C11 fallback.
+pub fn rrf_score_batch_f64(ranks: &[u32], weights: &[f64], mults: &[f64], k: f64, out: &mut [f64]) {
+    let n = ranks
+        .len()
+        .min(weights.len())
+        .min(mults.len())
+        .min(out.len());
+    if n == 0 {
+        return;
+    }
+    #[cfg(test)]
+    if FORCE_SCALAR.get() {
+        for i in 0..n {
+            out[i] = (weights[i] / (k + ranks[i] as f64)) * mults[i];
+        }
+        return;
+    }
+    // SAFETY: all four slices have at least `n` elements.
+    unsafe {
+        ffi::rxng_rrf_score_batch_f64(
+            ranks.as_ptr(),
+            weights.as_ptr(),
+            mults.as_ptr(),
+            k,
+            n,
+            out.as_mut_ptr(),
+        );
+    }
+}
+
+/// Strips HTML tags, decodes entities, and collapses whitespace in one SIMD-accelerated pass.
+pub fn html_to_text(html: &str, max_bytes: usize) -> String {
+    if html.is_empty() || max_bytes == 0 {
+        return String::new();
+    }
+    let cap = html.len().min(max_bytes) + 16;
+    let mut buf = vec![0u8; cap];
+    // SAFETY: `html` and `buf` are valid for their respective lengths.
+    let n = unsafe { ffi::rxng_html_to_text(html.as_ptr(), html.len(), buf.as_mut_ptr(), cap) };
+    buf.truncate(n.min(max_bytes));
+    while !buf.is_empty() && std::str::from_utf8(&buf).is_err() {
+        buf.pop();
+    }
+    String::from_utf8(buf).unwrap_or_default()
+}
+
+/// Case-insensitive substring search via AVX2 ASM (needle must be ASCII-lowercased).
+pub fn memmem_ci(hay: &[u8], needle_lower: &[u8]) -> Option<usize> {
+    if needle_lower.is_empty() {
+        return Some(0);
+    }
+    if needle_lower.len() > hay.len() {
+        return None;
+    }
+    // SAFETY: both slices are valid for their lengths.
+    let pos = unsafe {
+        ffi::rxng_memmem_ci(
+            hay.as_ptr(),
+            hay.len(),
+            needle_lower.as_ptr(),
+            needle_lower.len(),
+        )
+    };
+    (pos >= 0).then_some(pos as usize)
+}
+
+/// Fast 64-bit canonical URL hash using x86_64 128-bit multiply mixing.
+pub fn url_hash64(data: &[u8]) -> u64 {
+    // SAFETY: `data` is valid for `data.len()` bytes.
+    unsafe { ffi::rxng_url_hash64(data.as_ptr(), data.len()) }
+}
+
+#[cfg(test)]
+fn forced_scalar() -> bool {
+    FORCE_SCALAR.get()
+}
+
+#[cfg(not(test))]
+fn forced_scalar() -> bool {
+    false
+}
+
+/// In-process 64-bit map-key hash using CRC32C when SSE4.2 is present.
+///
+/// Values depend on the CPU and structured inputs can collide, so never persist
+/// them or treat equal hashes as equal keys.
+pub fn hash64_fast(data: &[u8]) -> u64 {
+    if forced_scalar() {
+        return url_hash64(data);
+    }
+    // SAFETY: `data` is valid for `data.len()` bytes.
+    unsafe { ffi::rxng_hash64_fast(data.as_ptr(), data.len()) }
+}
+
+/// Number of differing bits between two 256-bit fingerprints.
+pub fn simhash_hamming_256(a: &[u64; 4], b: &[u64; 4]) -> u32 {
+    if forced_scalar() {
+        return a.iter().zip(b).map(|(x, y)| (x ^ y).count_ones()).sum();
+    }
+    // SAFETY: both arrays hold the four words the kernel reads.
+    unsafe { ffi::rxng_simhash_hamming_256(a.as_ptr(), b.as_ptr()) }
+}
+
+/// Jaccard similarity of two ascending slices as sets; 0.0 when both are empty.
+pub fn jaccard_u64(a: &[u64], b: &[u64]) -> f64 {
+    if forced_scalar() {
+        let left: std::collections::BTreeSet<_> = a.iter().collect();
+        let right: std::collections::BTreeSet<_> = b.iter().collect();
+        let union = left.union(&right).count();
+        return if union == 0 {
+            0.0
+        } else {
+            left.intersection(&right).count() as f64 / union as f64
+        };
+    }
+    // SAFETY: each pointer is valid for its own length.
+    unsafe { ffi::rxng_jaccard_u64(a.as_ptr(), a.len(), b.as_ptr(), b.len()) }
+}
+
+/// Writes `fma(base, authority, bonus) * decay` over the shortest slice.
+pub fn rank_fuse_batch_f64(
+    base: &[f64],
+    authority: &[f64],
+    bonus: &[f64],
+    decay: &[f64],
+    out: &mut [f64],
+) {
+    let n = base
+        .len()
+        .min(authority.len())
+        .min(bonus.len())
+        .min(decay.len())
+        .min(out.len());
+    // The C fallback rounds twice; `mul_add` keeps every CPU bit-exact with the ASM.
+    if !avx2_fma_available() {
+        for i in 0..n {
+            out[i] = base[i].mul_add(authority[i], bonus[i]) * decay[i];
+        }
+        return;
+    }
+    // SAFETY: all five slices have at least `n` elements.
+    unsafe {
+        ffi::rxng_rank_fuse_batch_f64(
+            base.as_ptr(),
+            authority.as_ptr(),
+            bonus.as_ptr(),
+            decay.as_ptr(),
+            n,
+            out.as_mut_ptr(),
+        );
+    }
+}
+
+/// Bit `i` is set when ASCII-lowercased `needles_lower[i]` occurs in `hay`.
+///
+/// Matching ignores ASCII case in `hay`. Empty needles never match, and needles
+/// past the 32nd are ignored.
+pub fn term_hits_mask(hay: &[u8], needles_lower: &[&[u8]]) -> u32 {
+    let count = needles_lower.len().min(32);
+    if forced_scalar() {
+        return needles_lower[..count]
+            .iter()
+            .enumerate()
+            .filter(|(_, needle)| {
+                !needle.is_empty()
+                    && hay.windows(needle.len()).any(|window| {
+                        window
+                            .iter()
+                            .zip(needle.iter())
+                            .all(|(h, n)| h.to_ascii_lowercase() == *n)
+                    })
+            })
+            .fold(0, |mask, (i, _)| mask | 1 << i);
+    }
+    let mut pointers = [std::ptr::null::<u8>(); 32];
+    let mut lengths = [0usize; 32];
+    for (i, needle) in needles_lower[..count].iter().enumerate() {
+        pointers[i] = needle.as_ptr();
+        lengths[i] = needle.len();
+    }
+    // SAFETY: the first `count` entries borrow live slices with matching lengths.
+    unsafe {
+        ffi::rxng_term_hits_mask(
+            hay.as_ptr(),
+            hay.len(),
+            pointers.as_ptr(),
+            lengths.as_ptr(),
+            count,
+        )
+    }
+}
+
+/// Solves a SHA-256 leading-hex-zero Proof-of-Work challenge using SHA-NI ASM when available.
+pub fn sha256_pow_solve(
+    prefix: &[u8],
+    difficulty: u32,
+    start_nonce: u64,
+    max_iters: u64,
+) -> Option<(u64, String)> {
+    let mut nonce = 0u64;
+    let mut hex = [0u8; 65];
+    // SAFETY: `prefix`, `nonce`, and `hex` (65 bytes) satisfy the C ABI contract.
+    let ok = unsafe {
+        ffi::rxng_sha256_pow_solve(
+            prefix.as_ptr(),
+            prefix.len(),
+            difficulty,
+            start_nonce,
+            max_iters,
+            &mut nonce,
+            hex.as_mut_ptr() as *mut std::ffi::c_char,
+        )
+    };
+    if ok != 1 {
+        return None;
+    }
+    let nul = hex.iter().position(|&b| b == 0).unwrap_or(64);
+    Some((nonce, String::from_utf8_lossy(&hex[..nul]).into_owned()))
 }
 
 #[cfg(test)]
@@ -387,5 +660,161 @@ mod tests {
         assert_eq!(asm_dot_f32(&a, &b), 2.0);
         assert_eq!(c_dot_f32(&b, &a), 2.0);
         assert_eq!(asm_dot_f32(&b, &a), 2.0);
+    }
+
+    #[test]
+    fn rrf_dispatch_matches_scalar_for_unsigned_ranks_and_partial_batches() {
+        let ranks = [0, 1, u32::MAX, 1 << 31, 42, 2, 7, 3, u32::MAX];
+        let weights = [0.85, 1.0, 1.15, 0.9, f64::NAN, f64::INFINITY, 2.0, 0.0, 0.5];
+        for n in 0..=ranks.len() {
+            let mut reference = [42.0; 10];
+            let mut actual = reference;
+            FORCE_SCALAR.set(true);
+            rrf_score_batch_f64(&ranks, &weights[..n], &[1.5; 9], 6.25, &mut reference);
+            FORCE_SCALAR.set(false);
+            rrf_score_batch_f64(&ranks, &weights[..n], &[1.5; 9], 6.25, &mut actual);
+            for (x, y) in actual.into_iter().zip(reference) {
+                assert!(x.to_bits() == y.to_bits() || x.is_nan() && y.is_nan());
+            }
+        }
+    }
+
+    /// Runs `kernel` on the scalar fallback, then on the dispatched path.
+    fn both_paths<T>(mut kernel: impl FnMut() -> T) -> (T, T) {
+        FORCE_SCALAR.set(true);
+        let scalar = kernel();
+        FORCE_SCALAR.set(false);
+        (scalar, kernel())
+    }
+
+    fn words(seed: &mut u32, len: usize, modulus: u64) -> Vec<u64> {
+        (0..len)
+            .map(|_| {
+                sample(seed);
+                u64::from(*seed) % modulus
+            })
+            .collect()
+    }
+
+    #[test]
+    fn hash64_fast_is_stable_across_alignments_and_tails() {
+        let data: Vec<u8> = (0..=255).collect();
+        for len in 0..=100 {
+            let slice = &data[1..1 + len];
+            let (scalar, native) = both_paths(|| hash64_fast(slice));
+            assert_eq!(scalar, url_hash64(slice));
+            let mut shifted = vec![0u8; 3];
+            shifted.extend_from_slice(slice);
+            assert_eq!(native, hash64_fast(&shifted[3..]), "len={len}");
+        }
+        let distinct: std::collections::HashSet<_> =
+            (0..=200).map(|len| hash64_fast(&data[..len])).collect();
+        assert_eq!(distinct.len(), 201);
+        assert_ne!(
+            hash64_fast(b"AAAAAAAABBBBBBBBCCCCCCCC"),
+            hash64_fast(b"BBBBBBBBAAAAAAAACCCCCCCC")
+        );
+    }
+
+    #[test]
+    fn simhash_hamming_matches_scalar() {
+        let mut seed = 0x51A5_0001_u32;
+        for _ in 0..64 {
+            let mut fingerprint = || {
+                let v = words(&mut seed, 8, u64::MAX);
+                std::array::from_fn::<u64, 4, _>(|i| v[i] << 32 | v[i + 4])
+            };
+            let (a, b) = (fingerprint(), fingerprint());
+            let (scalar, native) = both_paths(|| simhash_hamming_256(&a, &b));
+            assert_eq!(scalar, native);
+        }
+        assert_eq!(simhash_hamming_256(&[0; 4], &[u64::MAX; 4]), 256);
+        assert_eq!(simhash_hamming_256(&[7; 4], &[7; 4]), 0);
+    }
+
+    #[test]
+    fn jaccard_matches_scalar_with_duplicates_and_empty_sides() {
+        let mut seed = 0x1ACC_A4D0_u32;
+        for (a_len, b_len) in [(0, 0), (0, 5), (5, 0), (1, 1), (7, 31), (64, 64), (200, 3)] {
+            let mut a = words(&mut seed, a_len, 48);
+            let mut b = words(&mut seed, b_len, 48);
+            a.sort_unstable();
+            b.sort_unstable();
+            let (scalar, native) = both_paths(|| jaccard_u64(&a, &b));
+            assert_eq!(scalar.to_bits(), native.to_bits(), "{a:?} {b:?}");
+        }
+        assert_eq!(jaccard_u64(&[1, 1, 2, u64::MAX], &[2, 3, u64::MAX]), 0.5);
+    }
+
+    #[test]
+    fn rank_fuse_is_bit_exact_across_paths_and_tails() {
+        let mut seed = 0xF05E_0001_u32;
+        let mut column = || -> Vec<f64> { (0..37).map(|_| f64::from(sample(&mut seed))).collect() };
+        let (base, authority, bonus, decay) = (column(), column(), column(), column());
+        for n in 0..=base.len() {
+            let (scalar, native) = both_paths(|| {
+                let mut out = [42.0_f64; 38];
+                rank_fuse_batch_f64(&base[..n], &authority, &bonus, &decay, &mut out);
+                out.map(f64::to_bits)
+            });
+            assert_eq!(scalar, native, "n={n}");
+            assert!(native[n..].iter().all(|&bits| bits == 42.0_f64.to_bits()));
+        }
+        let mut out = [0.0];
+        rank_fuse_batch_f64(&[2.0], &[3.0], &[1.0], &[0.5], &mut out);
+        assert_eq!(out, [3.5]);
+    }
+
+    #[test]
+    fn term_hits_mask_matches_scalar() {
+        let hay = "Async RUST runtime: Tokio と非同期ランタイム, padded past one vector width";
+        let needles: &[&[u8]] = &[
+            b"rust",
+            b"tokio",
+            b"",
+            b"async-std",
+            "非同期".as_bytes(),
+            b"width",
+            b"a",
+        ];
+        for start in 0..hay.len() {
+            let tail = &hay.as_bytes()[start..];
+            let (scalar, native) = both_paths(|| term_hits_mask(tail, needles));
+            assert_eq!(scalar, native, "start={start}");
+        }
+        assert_eq!(term_hits_mask(hay.as_bytes(), needles), 0b111_0011);
+        assert_eq!(term_hits_mask(b"", needles), 0);
+        // Only the first 32 needles get a bit.
+        let many = vec![b"a".as_slice(); 40];
+        let (scalar, native) = both_paths(|| term_hits_mask(b"a", &many));
+        assert_eq!((scalar, native), (u32::MAX, u32::MAX));
+    }
+
+    #[test]
+    fn extended_asm_c11_kernels_verify_against_reference() {
+        let ranks = [1u32, 2, 5, 10, 3, 7, 12];
+        let weights = [1.0, 0.5, 0.25, 1.0, 1.0, 0.5, 0.25];
+        let mults = [2.0, 1.5, 1.0, 0.5, 1.5, 1.0, 1.2];
+        let mut out = [0.0f64; 7];
+        rrf_score_batch_f64(&ranks, &weights, &mults, 6.0, &mut out);
+        for i in 0..ranks.len() {
+            let expected = (weights[i] / (6.0 + ranks[i] as f64)) * mults[i];
+            assert!((out[i] - expected).abs() < 1e-12);
+        }
+
+        let cleaned = html_to_text(
+            "<div>Hello <b>Rust &amp; ASM</b><script>bad()</script>   世界!</div>",
+            256,
+        );
+        assert_eq!(cleaned, "Hello Rust & ASM 世界!");
+
+        assert_eq!(memmem_ci(b"Hello RustXNG World", b"rustxng"), Some(6));
+        assert_eq!(memmem_ci(b"Hello World", b"missing"), None);
+        assert_eq!(url_hash64(b"example.com/a"), url_hash64(b"example.com/a"));
+        assert_ne!(url_hash64(b"example.com/a"), url_hash64(b"example.com/b"));
+
+        let (nonce, hex) = sha256_pow_solve(b"rustxng-test-challenge", 3, 0, 200_000).unwrap();
+        assert!(hex.starts_with("000"), "hex={hex} nonce={nonce}");
+        assert_eq!(hex.len(), 64);
     }
 }

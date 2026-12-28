@@ -7,7 +7,7 @@
 //! single project documents, are answered.
 
 use std::collections::{HashMap, HashSet};
-use std::hash::{DefaultHasher, Hasher};
+use std::hash::{BuildHasherDefault, Hasher};
 use std::io::{self, BufRead, BufReader, Write};
 use std::sync::{Arc, OnceLock};
 
@@ -285,10 +285,69 @@ const FILE_SUFFIXES: &[&str] = &[
     "org", "pdf", "png", "py", "rb", "rs", "sh", "so", "svg", "toml", "ts", "txt", "uk", "xml",
     "yaml", "yml", "zip",
 ];
+/// Fast non-cryptographic hasher for internal integer and short byte keys.
+#[derive(Default)]
+struct FxHasher {
+    hash: u64,
+}
+
+impl FxHasher {
+    #[inline(always)]
+    fn add(&mut self, value: u64) {
+        self.hash = (self.hash.rotate_left(5) ^ value).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+}
+
+impl Hasher for FxHasher {
+    #[inline(always)]
+    fn write(&mut self, bytes: &[u8]) {
+        let mut at = 0;
+        while at + 8 <= bytes.len() {
+            let chunk = u64::from_ne_bytes(bytes[at..at + 8].try_into().unwrap());
+            self.add(chunk);
+            at += 8;
+        }
+        let rest = &bytes[at..];
+        if !rest.is_empty() {
+            let mut tail = [0u8; 8];
+            tail[..rest.len()].copy_from_slice(rest);
+            self.add(u64::from_ne_bytes(tail));
+        }
+    }
+
+    #[inline(always)]
+    fn write_u8(&mut self, value: u8) {
+        self.add(u64::from(value));
+    }
+
+    #[inline(always)]
+    fn write_u32(&mut self, value: u32) {
+        self.add(u64::from(value));
+    }
+
+    #[inline(always)]
+    fn write_u64(&mut self, value: u64) {
+        self.add(value);
+    }
+
+    #[inline(always)]
+    fn write_usize(&mut self, value: usize) {
+        self.add(value as u64);
+    }
+
+    #[inline(always)]
+    fn finish(&self) -> u64 {
+        self.hash
+    }
+}
+
+type FxHashMap<K, V> = HashMap<K, V, BuildHasherDefault<FxHasher>>;
+type FxHashSet<T> = HashSet<T, BuildHasherDefault<FxHasher>>;
+
 /// Projects a query selects, and identifiers that selected them unprefixed.
 #[derive(Default)]
 struct Routed {
-    projects: HashSet<usize>,
+    projects: FxHashSet<usize>,
     identifiers: Vec<String>,
 }
 
@@ -319,7 +378,7 @@ struct Project {
 
 #[derive(Default)]
 struct Catalog {
-    names: HashMap<Box<str>, Vec<usize>>,
+    names: FxHashMap<Box<str>, Vec<usize>>,
     /// Comma-separated project names of each group.
     groups: Vec<Box<str>>,
     projects: Vec<Project>,
@@ -364,6 +423,7 @@ impl Iterator for Postings<'_> {
     }
 }
 
+#[cfg(test)]
 fn varint_len(value: u32) -> u32 {
     (32 - value.max(1).leading_zeros()).div_ceil(7)
 }
@@ -381,6 +441,7 @@ fn put_varint(out: &mut [u8], mut at: usize, mut value: u32) -> usize {
 }
 
 /// FNV-1a over the lowercased identifier; modules hash apart from symbols.
+#[inline(always)]
 fn symbol_hash(module: bool, name: &str) -> u32 {
     let seed = if module { 0x2f0e_9a41 } else { 0x811c_9dc5 };
     name.bytes().fold(seed, |hash, byte| {
@@ -388,33 +449,91 @@ fn symbol_hash(module: bool, name: &str) -> u32 {
     })
 }
 
+#[inline(always)]
 fn is_camel(word: &str) -> bool {
     // A one-letter first hump is a brand ("iPhone", "eBay"), not an identifier.
-    word.as_bytes()
-        .windows(2)
-        .position(|pair| pair[0].is_ascii_lowercase() && pair[1].is_ascii_uppercase())
-        .is_some_and(|at| at >= 1)
+    let bytes = word.as_bytes();
+    for i in 1..bytes.len() {
+        if bytes[i - 1].is_ascii_lowercase() && bytes[i].is_ascii_uppercase() {
+            return i >= 2;
+        }
+    }
+    false
 }
 
+#[inline(always)]
 fn is_snake(word: &str) -> bool {
-    word.trim_matches('_').contains('_')
+    let bytes = word.as_bytes();
+    let mut start = 0;
+    while start < bytes.len() && bytes[start] == b'_' {
+        start += 1;
+    }
+    let mut end = bytes.len();
+    while end > start && bytes[end - 1] == b'_' {
+        end -= 1;
+    }
+    bytes[start..end].contains(&b'_')
 }
 
-/// Splits `a::b.c` and returns the segments if every one is an identifier.
-fn path_segments(word: &str) -> Option<Vec<&str>> {
-    let segments: Vec<&str> = word.split("::").flat_map(|part| part.split('.')).collect();
-    segments
-        .iter()
-        .all(|segment| {
-            segment
-                .bytes()
-                .next()
-                .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
-                && segment
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'_')
-        })
-        .then_some(segments)
+#[inline(always)]
+fn is_identifier_segment(segment: &str) -> bool {
+    let bytes = segment.as_bytes();
+    if bytes.is_empty() {
+        return false;
+    }
+    let first = bytes[0];
+    if !(first.is_ascii_alphabetic() || first == b'_') {
+        return false;
+    }
+    let mut at = 1;
+    while at < bytes.len() {
+        let byte = bytes[at];
+        if !(byte.is_ascii_alphanumeric() || byte == b'_') {
+            return false;
+        }
+        at += 1;
+    }
+    true
+}
+
+/// True if every `.`/`::` segment of `a::b.c` is an identifier.
+#[inline(always)]
+fn is_path_identifier(word: &str) -> bool {
+    let bytes = word.as_bytes();
+    let mut at = 0;
+    let mut segment_start = true;
+    while at < bytes.len() {
+        let byte = bytes[at];
+        if byte == b':' {
+            if at + 1 >= bytes.len() || bytes[at + 1] != b':' || segment_start {
+                return false;
+            }
+            segment_start = true;
+            at += 2;
+        } else if byte == b'.' {
+            if segment_start {
+                return false;
+            }
+            segment_start = true;
+            at += 1;
+        } else if segment_start {
+            if !(byte.is_ascii_alphabetic() || byte == b'_') {
+                return false;
+            }
+            segment_start = false;
+            at += 1;
+        } else {
+            if !(byte.is_ascii_alphanumeric() || byte == b'_') {
+                return false;
+            }
+            at += 1;
+        }
+    }
+    !segment_start
+}
+
+fn split_segments(word: &str) -> impl Iterator<Item = &str> + '_ {
+    word.split("::").flat_map(|part| part.split('.'))
 }
 
 /// Query words written like code, with any `()` removed.
@@ -429,11 +548,24 @@ fn query_symbols(query: &str) -> impl Iterator<Item = &str> {
                 Some((head, _)) => (head, true),
                 None => (word.trim_end_matches(')'), false),
             };
-            let segments = path_segments(word)?;
-            let code = if segments.len() > 1 {
-                let suffix = segments.last()?.to_ascii_lowercase();
+            let mut segments = split_segments(word);
+            let first = segments.next()?;
+            if !is_identifier_segment(first) {
+                return None;
+            }
+            let mut last = first;
+            let mut count = 1usize;
+            for segment in segments {
+                if !is_identifier_segment(segment) {
+                    return None;
+                }
+                last = segment;
+                count += 1;
+            }
+            let code = if count > 1 {
+                let suffix = last.to_ascii_lowercase();
                 word.contains("::")
-                    || (segments[0].len() >= 2 && !FILE_SUFFIXES.contains(&suffix.as_str()))
+                    || (first.len() >= 2 && !FILE_SUFFIXES.contains(&suffix.as_str()))
             } else {
                 is_snake(word)
                     || called
@@ -444,52 +576,214 @@ fn query_symbols(query: &str) -> impl Iterator<Item = &str> {
         })
 }
 
-/// Records the identifiers a row documents for unprefixed lookups.
-fn index_symbols(seen: &mut HashMap<u32, u16>, group: u16, title: &str, keywords: &str) {
-    let mut add = |module: bool, name: &str| {
-        seen.entry(symbol_hash(module, name))
-            .and_modify(|found| {
-                if *found != group {
-                    *found = AMBIGUOUS;
-                }
-            })
-            .or_insert(group);
-    };
-    // Sphinx module pages are titled "asyncio — Asynchronous I/O".
-    let mut words = title.split_whitespace();
-    if let (Some(first), Some("—" | "---" | "–")) = (words.next(), words.next())
-        && path_segments(first).is_some()
-    {
-        add(true, first);
-    }
-    let titled = title
-        .split_whitespace()
-        .map(|word| {
-            let word = word.split(['<', '(']).next().unwrap_or_default();
-            word.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-        })
-        .filter(|word| {
-            word.contains("::") || word.contains('.') || is_snake(word) || is_camel(word)
-        });
-    let listed = keywords
-        .split_whitespace()
-        .filter(|word| word.contains('.') || is_snake(word));
-    for word in titled.chain(listed) {
-        let Some(segments) = path_segments(word) else {
-            continue;
-        };
-        // "pandas.DataFrame.groupby" also answers "DataFrame.groupby" and, for
-        // distinctive members, the member name alone.
-        let mut rest = word;
-        for segment in &segments[..segments.len() - 1] {
-            if rest.len() >= 5 {
-                add(false, rest);
-            }
-            rest = rest[segment.len()..].trim_start_matches([':', '.']);
+fn may_have_title_symbols(title: &str) -> bool {
+    let mut previous = 0u8;
+    let mut hyphens = 0u8;
+    for &byte in title.as_bytes() {
+        if matches!(byte, b'.' | b':' | b'_')
+            || !byte.is_ascii()
+            || (previous.is_ascii_lowercase() && byte.is_ascii_uppercase())
+        {
+            return true;
         }
-        let distinctive = segments.len() == 1 || is_snake(rest) || is_camel(rest);
-        if rest.len() >= 5 && distinctive {
-            add(false, rest);
+        hyphens = if byte == b'-' { hyphens + 1 } else { 0 };
+        if hyphens >= 3 {
+            return true;
+        }
+        previous = byte;
+    }
+    false
+}
+
+fn may_have_keyword_symbols(keywords: &str) -> bool {
+    keywords.bytes().any(|b| b == b'.' || b == b'_')
+}
+
+#[inline(always)]
+fn trim_symbol_word(word: &str) -> &str {
+    let bytes = word.as_bytes();
+    let mut cut = bytes.len();
+    let mut at = 0;
+    while at < bytes.len() {
+        let byte = bytes[at];
+        if byte == b'<' || byte == b'(' {
+            cut = at;
+            break;
+        }
+        at += 1;
+    }
+    let mut start = 0;
+    while start < cut && !(bytes[start].is_ascii_alphanumeric() || bytes[start] == b'_') {
+        start += 1;
+    }
+    let mut end = cut;
+    while end > start && !(bytes[end - 1].is_ascii_alphanumeric() || bytes[end - 1] == b'_') {
+        end -= 1;
+    }
+    &word[start..end]
+}
+
+#[inline(always)]
+fn is_symbol_word(word: &str) -> bool {
+    let bytes = word.as_bytes();
+    let mut previous = 0u8;
+    let mut first_camel = None;
+    let mut has_underscore = false;
+    let mut at = 0;
+    while at < bytes.len() {
+        let byte = bytes[at];
+        if byte == b'.' {
+            return true;
+        }
+        if byte == b':' && previous == b':' {
+            return true;
+        }
+        if byte == b'_' {
+            has_underscore = true;
+        }
+        if first_camel.is_none() && previous.is_ascii_lowercase() && byte.is_ascii_uppercase() {
+            first_camel = Some(at - 1);
+        }
+        previous = byte;
+        at += 1;
+    }
+    (has_underscore && is_snake(word)) || matches!(first_camel, Some(at) if at >= 1)
+}
+
+#[inline(always)]
+fn is_listed_symbol_word(word: &str) -> bool {
+    let bytes = word.as_bytes();
+    let mut at = 0;
+    while at < bytes.len() {
+        if bytes[at] == b'.' {
+            return true;
+        }
+        at += 1;
+    }
+    is_snake(word)
+}
+
+#[inline(always)]
+fn add_seen(seen: &mut FxHashMap<u32, u16>, group: u16, module: bool, name: &str) {
+    seen.entry(symbol_hash(module, name))
+        .and_modify(|found| {
+            if *found != group {
+                *found = AMBIGUOUS;
+            }
+        })
+        .or_insert(group);
+}
+
+#[inline(always)]
+fn record_identifier(seen: &mut FxHashMap<u32, u16>, group: u16, word: &str) {
+    if !is_path_identifier(word) {
+        return;
+    }
+    let bytes = word.as_bytes();
+    let mut start = 0;
+    let mut at = 0;
+    let mut single = true;
+    while at < bytes.len() {
+        let byte = bytes[at];
+        if byte == b':' {
+            if word.len() - start >= 5 {
+                add_seen(seen, group, false, &word[start..]);
+            }
+            at += 2;
+            start = at;
+            single = false;
+        } else if byte == b'.' {
+            if word.len() - start >= 5 {
+                add_seen(seen, group, false, &word[start..]);
+            }
+            at += 1;
+            start = at;
+            single = false;
+        } else {
+            at += 1;
+        }
+    }
+    let rest = &word[start..];
+    let distinctive = single || is_snake(rest) || is_camel(rest);
+    if rest.len() >= 5 && distinctive {
+        add_seen(seen, group, false, rest);
+    }
+}
+
+#[inline(always)]
+fn is_ascii_space(byte: u8) -> bool {
+    matches!(byte, b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r')
+}
+
+/// Records the identifiers a row documents for unprefixed lookups.
+fn index_symbols(seen: &mut FxHashMap<u32, u16>, group: u16, title: &str, keywords: &str) {
+    let check_title = may_have_title_symbols(title);
+    let check_keywords = may_have_keyword_symbols(keywords);
+    if !check_title && !check_keywords {
+        return;
+    }
+    // Sphinx module pages are titled "asyncio — Asynchronous I/O".
+    if check_title {
+        let mut words = title.split_whitespace();
+        if let (Some(first), Some("—" | "---" | "–")) = (words.next(), words.next())
+            && is_path_identifier(first)
+        {
+            add_seen(seen, group, true, first);
+        }
+        if title.is_ascii() {
+            let bytes = title.as_bytes();
+            let mut at = 0;
+            while at < bytes.len() {
+                while at < bytes.len() && is_ascii_space(bytes[at]) {
+                    at += 1;
+                }
+                let start = at;
+                while at < bytes.len() && !is_ascii_space(bytes[at]) {
+                    at += 1;
+                }
+                if start < at {
+                    let raw = &title[start..at];
+                    if is_symbol_word(raw) {
+                        let word = trim_symbol_word(raw);
+                        if is_symbol_word(word) {
+                            record_identifier(seen, group, word);
+                        }
+                    }
+                }
+            }
+        } else {
+            for raw in title.split_whitespace() {
+                if is_symbol_word(raw) {
+                    let word = trim_symbol_word(raw);
+                    if is_symbol_word(word) {
+                        record_identifier(seen, group, word);
+                    }
+                }
+            }
+        }
+    }
+    if check_keywords {
+        if keywords.is_ascii() {
+            let bytes = keywords.as_bytes();
+            let mut at = 0;
+            while at < bytes.len() {
+                while at < bytes.len() && is_ascii_space(bytes[at]) {
+                    at += 1;
+                }
+                let start = at;
+                while at < bytes.len() && !is_ascii_space(bytes[at]) {
+                    at += 1;
+                }
+                if start < at && is_listed_symbol_word(&keywords[start..at]) {
+                    record_identifier(seen, group, &keywords[start..at]);
+                }
+            }
+        } else {
+            for word in keywords.split_whitespace() {
+                if is_listed_symbol_word(word) {
+                    record_identifier(seen, group, word);
+                }
+            }
         }
     }
 }
@@ -530,19 +824,30 @@ fn is_japanese_script(query: &str) -> bool {
 }
 
 fn is_valid_catalog_url(url: &str) -> bool {
-    let Some(rest) = url
-        .strip_prefix("https://")
-        .or_else(|| url.strip_prefix("http://"))
-    else {
+    let bytes = url.as_bytes();
+    let rest = if bytes.len() >= 8 && &bytes[..8] == b"https://" {
+        &bytes[8..]
+    } else if bytes.len() >= 7 && &bytes[..7] == b"http://" {
+        &bytes[7..]
+    } else {
         return false;
     };
-    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    !host.is_empty()
-        && !url.bytes().any(|b| {
-            b.is_ascii_whitespace()
-                || b.is_ascii_control()
-                || matches!(b, b'<' | b'>' | b'{' | b'}')
-        })
+    let mut host = 0;
+    while host < rest.len() && !matches!(rest[host], b'/' | b'?' | b'#') {
+        host += 1;
+    }
+    if host == 0 {
+        return false;
+    }
+    let mut at = 0;
+    while at < bytes.len() {
+        let byte = bytes[at];
+        if byte <= b' ' || byte == 0x7f || matches!(byte, b'<' | b'>' | b'{' | b'}') {
+            return false;
+        }
+        at += 1;
+    }
+    true
 }
 
 fn aliases(word: &[u8]) -> Option<&'static [&'static str]> {
@@ -623,7 +928,46 @@ impl Tokens {
     }
 }
 
+#[inline(always)]
+fn flush_token(out: &mut Tokens, start: usize) {
+    if start == out.bytes.len() {
+        return;
+    }
+    let word = &out.bytes[start..];
+    if word.len() >= 4
+        && word.ends_with(b"s")
+        && !matches!(word[word.len() - 2], b's' | b'u' | b'i')
+    {
+        out.bytes.pop();
+    }
+    out.spans.push((start as u32, out.bytes.len() as u32));
+}
+
+fn tokens_ascii_into(bytes: &[u8], out: &mut Tokens) -> bool {
+    let mut start = out.bytes.len();
+    for &byte in bytes {
+        if byte >= 0x80 {
+            return false;
+        }
+        if byte.is_ascii_alphanumeric() {
+            out.bytes.push(byte.to_ascii_lowercase());
+        } else {
+            flush_token(out, start);
+            start = out.bytes.len();
+        }
+    }
+    flush_token(out, start);
+    true
+}
+
 fn tokens_into(text: &str, out: &mut Tokens) {
+    let saved_bytes = out.bytes.len();
+    let saved_spans = out.spans.len();
+    if tokens_ascii_into(text.as_bytes(), out) {
+        return;
+    }
+    out.bytes.truncate(saved_bytes);
+    out.spans.truncate(saved_spans);
     let mut previous: Option<char> = None;
     let mut start = out.bytes.len();
     let mut buf = [0; 4];
@@ -643,17 +987,8 @@ fn tokens_into(text: &str, out: &mut Tokens) {
             previous = None;
             continue;
         }
-        if start < out.bytes.len() {
-            let word = &out.bytes[start..];
-            if word.len() >= 4
-                && word.ends_with(b"s")
-                && !matches!(word[word.len() - 2], b's' | b'u' | b'i')
-            {
-                out.bytes.pop();
-            }
-            out.spans.push((start as u32, out.bytes.len() as u32));
-            start = out.bytes.len();
-        }
+        flush_token(out, start);
+        start = out.bytes.len();
         if cjk {
             if let Some(before) = previous {
                 out.bytes
@@ -726,22 +1061,17 @@ struct Counts {
 }
 
 impl Counts {
-    fn push_varint(&mut self, tail: &mut u32, mut value: u32) {
-        while value >= 0x80 {
-            self.push_byte(tail, value as u8 | 0x80);
-            value >>= 7;
-        }
-        self.push_byte(tail, value as u8);
-    }
-
+    #[inline(always)]
     fn push_byte(&mut self, tail: &mut u32, byte: u8) {
-        if usize::from(self.chunks[*tail as usize].len) < CHUNK_CAP {
-            let chunk = &mut self.chunks[*tail as usize];
-            chunk.data[usize::from(chunk.len)] = byte;
-            chunk.len += 1;
+        let index = *tail as usize;
+        if usize::from(self.chunks[index].len) < CHUNK_CAP {
+            let chunk = &mut self.chunks[index];
+            let len = usize::from(chunk.len);
+            chunk.data[len] = byte;
+            chunk.len = (len + 1) as u8;
         } else {
             let next = self.chunks.len() as u32;
-            self.chunks[*tail as usize].next = next;
+            self.chunks[index].next = next;
             let mut data = [0; CHUNK_CAP];
             data[0] = byte;
             self.chunks.push(PostingChunk {
@@ -753,18 +1083,23 @@ impl Counts {
         }
     }
 
+    #[inline(always)]
     fn slot(&self, word: &[u8]) -> usize {
-        let mut hasher = DefaultHasher::new();
+        let mut hasher = FxHasher::default();
         hasher.write(word);
         let mask = self.slots.len() - 1;
         let mut i = hasher.finish() as usize & mask;
-        while self.slots[i].size != 0 && self.slots[i].word(&self.bytes) != word {
+        loop {
+            let term = &self.slots[i];
+            if term.size == 0 || term.word(&self.bytes) == word {
+                return i;
+            }
             i = (i + 1) & mask;
         }
-        i
     }
 
     /// Records one posting; rows arrive in order, so its delta is final.
+    #[inline(always)]
     fn add(&mut self, word: &[u8], value: u32) {
         if self.len * 2 >= self.slots.len() {
             let size = (self.slots.len() * 2).max(64);
@@ -774,35 +1109,46 @@ impl Counts {
                 self.slots[i] = term;
             }
         }
-        let start = self.bytes.len() as u32;
         let i = self.slot(word);
-        let (delta, mut tail) = if self.slots[i].size == 0 {
+        let mut delta;
+        let mut tail;
+        if self.slots[i].size == 0 {
             let head = self.chunks.len() as u32;
             self.chunks.push(PostingChunk {
                 next: u32::MAX,
                 len: 0,
                 data: [0; CHUNK_CAP],
             });
+            let start = self.bytes.len() as u32;
+            self.bytes.extend_from_slice(word);
+            self.len += 1;
             self.slots[i] = Term {
                 start,
                 end: start + word.len() as u32,
-                size: varint_len(value),
+                size: 0,
                 last: value,
                 head,
                 tail: head,
             };
-            self.bytes.extend_from_slice(word);
-            self.len += 1;
-            (value, head)
+            delta = value;
+            tail = head;
         } else {
             let slot = &mut self.slots[i];
-            let delta = value - slot.last;
-            slot.size += varint_len(delta);
+            delta = value - slot.last;
             slot.last = value;
-            (delta, slot.tail)
-        };
-        self.push_varint(&mut tail, delta);
-        self.slots[i].tail = tail;
+            tail = slot.tail;
+        }
+        let mut written = 0u32;
+        while delta >= 0x80 {
+            self.push_byte(&mut tail, delta as u8 | 0x80);
+            delta >>= 7;
+            written += 1;
+        }
+        self.push_byte(&mut tail, delta as u8);
+        written += 1;
+        let slot = &mut self.slots[i];
+        slot.size += written;
+        slot.tail = tail;
     }
 
     /// Fills the dictionary and postings in one pass.
@@ -842,6 +1188,64 @@ struct Record<'a> {
     tokens: &'a Tokens,
 }
 
+fn dedup_spans(tokens: &mut Tokens) {
+    let Tokens { bytes, spans } = tokens;
+    if spans.len() <= 1 {
+        return;
+    }
+    if spans.len() <= 16 {
+        let mut kept = 0;
+        for read in 0..spans.len() {
+            let (start, end) = spans[read];
+            let word = &bytes[start as usize..end as usize];
+            let duplicate = spans[..kept]
+                .iter()
+                .any(|&(s, e)| &bytes[s as usize..e as usize] == word);
+            if !duplicate {
+                spans[kept] = (start, end);
+                kept += 1;
+            }
+        }
+        spans.truncate(kept);
+    } else {
+        let word = |&(start, end): &(u32, u32)| &bytes[start as usize..end as usize];
+        spans.sort_unstable_by_key(|span| (word(span), span.0));
+        spans.dedup_by_key(|span| word(span));
+    }
+}
+
+fn parse_fields(line: &str) -> Option<(&str, &str, &str, &str, &str)> {
+    let raw = line.as_bytes();
+    let mut end = raw.len();
+    while end > 0 && matches!(raw[end - 1], b'\r' | b'\n') {
+        end -= 1;
+    }
+    let text = &line[..end];
+    let bytes = text.as_bytes();
+    let mut tabs = [0usize; 4];
+    let mut found = 0;
+    let mut at = 0;
+    while at < bytes.len() && found < 4 {
+        if bytes[at] == b'\t' {
+            tabs[found] = at;
+            found += 1;
+        }
+        at += 1;
+    }
+    if found < 3 {
+        return None;
+    }
+    let names = &text[..tabs[0]];
+    let language = &text[tabs[0] + 1..tabs[1]];
+    let url = &text[tabs[1] + 1..tabs[2]];
+    let (title, keywords) = if found == 3 {
+        (&text[tabs[2] + 1..], "")
+    } else {
+        (&text[tabs[2] + 1..tabs[3]], &text[tabs[3] + 1..])
+    };
+    Some((names, language, url, title, keywords))
+}
+
 fn read_rows(
     mut reader: impl BufRead,
     mut visit: impl FnMut(u32, Record<'_>) -> io::Result<()>,
@@ -854,10 +1258,7 @@ fn read_rows(
         if reader.read_line(&mut line)? == 0 {
             break;
         }
-        let mut fields = line.trim_end_matches(['\r', '\n']).splitn(5, '\t');
-        let (Some(names), Some(language), Some(url), Some(title)) =
-            (fields.next(), fields.next(), fields.next(), fields.next())
-        else {
+        let Some((names, language, url, title, keywords)) = parse_fields(&line) else {
             continue;
         };
         if !is_valid_catalog_url(url) {
@@ -867,14 +1268,9 @@ fn read_rows(
         tokens_into(title, &mut tokens);
         let title_count = tokens.spans.len();
         let title_end = tokens.bytes.len() as u32;
-        let keywords = fields.next().unwrap_or_default();
         tokens_into(keywords, &mut tokens);
         // Keep the first occurrence so title matches take priority over keywords.
-        let word = |&(start, end): &(u32, u32)| &tokens.bytes[start as usize..end as usize];
-        tokens
-            .spans
-            .sort_unstable_by_key(|span| (word(span), span.0));
-        tokens.spans.dedup_by_key(|span| word(span));
+        dedup_spans(&mut tokens);
         visit(
             row,
             Record {
@@ -895,94 +1291,225 @@ fn read_rows(
 
 type EntryKey = (u8, u8, usize, usize, u32);
 
+#[inline(always)]
+fn contains_ascii_ci(haystack: &[u8], needle: &[u8]) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    if haystack.len() < needle.len() {
+        return false;
+    }
+    #[cfg(feature = "native-kernels")]
+    {
+        if needle.iter().all(|b| b.is_ascii_lowercase()) {
+            return crate::native_kernels::memmem_ci(haystack, needle).is_some();
+        }
+    }
+    let first = needle[0];
+    let last_start = haystack.len() - needle.len();
+    for at in 0..=last_start {
+        if haystack[at].eq_ignore_ascii_case(&first)
+            && haystack[at + 1..at + needle.len()]
+                .iter()
+                .zip(&needle[1..])
+                .all(|(&a, &b)| a.eq_ignore_ascii_case(&b))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+#[inline(always)]
+fn ends_with_ascii_ci(haystack: &[u8], suffix: &[u8]) -> bool {
+    let Some(start) = haystack.len().checked_sub(suffix.len()) else {
+        return false;
+    };
+    contains_ascii_ci(&haystack[start..], suffix)
+}
+
 fn entry_key(url: &str, row: u32) -> EntryKey {
-    let lower = url.to_ascii_lowercase();
-    let without_query = lower.split(['?', '#']).next().unwrap_or(&lower);
-    let bad_kind = u8::from(
-        without_query.contains("/faq/")
-            || without_query.contains("/c-api/")
-            || without_query.ends_with(".svg")
-            || without_query.ends_with(".png")
-            || without_query.ends_with(".jpg")
-            || without_query.ends_with(".gif")
-            || without_query.ends_with(".pdf"),
-    );
-    let is_dir_or_index = without_query.ends_with('/')
-        || without_query.ends_with("/index.html")
-        || without_query.ends_with("/index.htm");
+    let bytes = url.as_bytes();
+    let mut query_end = bytes.len();
+    let mut slashes = 0usize;
+    let mut bad_segment = false;
+    for at in 0..bytes.len() {
+        let byte = bytes[at];
+        if query_end == bytes.len() && (byte == b'?' || byte == b'#') {
+            query_end = at;
+        }
+        if byte == b'/' {
+            slashes += 1;
+            if at < query_end {
+                let rest = &bytes[at + 1..query_end];
+                if (rest.len() >= 4 && rest[..4].eq_ignore_ascii_case(b"faq/"))
+                    || (rest.len() >= 6 && rest[..6].eq_ignore_ascii_case(b"c-api/"))
+                {
+                    bad_segment = true;
+                }
+            }
+        }
+    }
+    let without_query = &bytes[..query_end];
+    let n = without_query.len();
+    let bad_extension = n >= 4 && without_query[n - 4] == b'.' && {
+        let ext = &without_query[n - 3..];
+        ext.eq_ignore_ascii_case(b"svg")
+            || ext.eq_ignore_ascii_case(b"png")
+            || ext.eq_ignore_ascii_case(b"jpg")
+            || ext.eq_ignore_ascii_case(b"gif")
+            || ext.eq_ignore_ascii_case(b"pdf")
+    };
+    let bad_kind = u8::from(bad_segment || bad_extension);
+    let is_dir_or_index = ends_with_ascii_ci(without_query, b"/")
+        || ends_with_ascii_ci(without_query, b"/index.html")
+        || ends_with_ascii_ci(without_query, b"/index.htm");
     let non_index = u8::from(!is_dir_or_index);
     let path = url.trim_end_matches("index.html").trim_end_matches('/');
-    (
-        bad_kind,
-        non_index,
-        path.matches('/').count(),
-        path.len(),
-        row,
-    )
+    let removed = &bytes[path.len()..];
+    let depth = slashes - removed.iter().filter(|&&b| b == b'/').count();
+    (bad_kind, non_index, depth, path.len(), row)
 }
 
 struct PendingRow {
     project: usize,
-    url: String,
-    title: String,
+    url_start: u32,
+    url_end: u32,
+    title_start: u32,
+    title_end: u32,
     flags: u8,
+}
+
+fn compress_block(raw: &[u8]) -> io::Result<Vec<u8>> {
+    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+    encoder.write_all(raw)?;
+    encoder.finish()
 }
 
 fn flush_blocks(
     catalog: &mut Catalog,
     pending: &mut Vec<PendingRow>,
-    block: &mut Vec<u8>,
+    pending_text: &mut String,
+    raw_blocks: &mut Vec<u8>,
     blocks: &mut Vec<u8>,
     flush_tail: bool,
 ) -> io::Result<()> {
+    raw_blocks.clear();
+    let mut ranges: Vec<(usize, usize)> = Vec::new();
     let mut flushed = 0;
     while pending.len() - flushed >= BLOCK_ROWS || (flush_tail && flushed < pending.len()) {
         let count = (pending.len() - flushed).min(BLOCK_ROWS);
-        block.clear();
+        let base = raw_blocks.len();
         for item in &pending[flushed..flushed + count] {
+            let url = &pending_text[item.url_start as usize..item.url_end as usize];
             let mut flags = item.flags;
-            let mut suffix = &item.url[catalog.projects[item.project].prefix.len()..];
+            let mut suffix = &url[catalog.projects[item.project].prefix.len()..];
             if let Some(short) = suffix.strip_suffix(".html") {
                 flags |= HTML;
                 suffix = short;
             }
             catalog.row_flags.push(flags);
-            let offset =
-                u16::try_from(block.len()).map_err(|_| io::Error::other("oversized rows"))?;
+            let offset = u16::try_from(raw_blocks.len() - base)
+                .map_err(|_| io::Error::other("oversized rows"))?;
             catalog.block_row_offsets.push(offset);
-            block.extend_from_slice(suffix.as_bytes());
-            block.push(b'\t');
-            block.extend_from_slice(item.title.as_bytes());
+            raw_blocks.extend_from_slice(suffix.as_bytes());
+            raw_blocks.push(b'\t');
+            let title = &pending_text[item.title_start as usize..item.title_end as usize];
+            raw_blocks.extend_from_slice(title.as_bytes());
         }
-        let mut encoder =
-            flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
-        encoder.write_all(block)?;
-        catalog.block_starts.push(blocks.len() as u32);
-        blocks.extend_from_slice(&encoder.finish()?);
+        ranges.push((base, raw_blocks.len()));
         flushed += count;
     }
-    pending.drain(..flushed);
+    if !ranges.is_empty() {
+        let workers = std::thread::available_parallelism()
+            .map_or(1, |n| n.get())
+            .min(16)
+            .min(ranges.len());
+        if workers > 1 {
+            let chunk = ranges.len().div_ceil(workers);
+            let mut outputs: Vec<Vec<u8>> = vec![Vec::new(); ranges.len()];
+            let result: io::Result<()> = std::thread::scope(|scope| {
+                let mut handles = Vec::new();
+                for (part, out) in outputs.chunks_mut(chunk).enumerate() {
+                    let first = part * chunk;
+                    let part_ranges = &ranges[first..first + out.len()];
+                    let raw = &*raw_blocks;
+                    handles.push(scope.spawn(move || -> io::Result<()> {
+                        for (slot, &(start, end)) in out.iter_mut().zip(part_ranges) {
+                            *slot = compress_block(&raw[start..end])?;
+                        }
+                        Ok(())
+                    }));
+                }
+                for handle in handles {
+                    handle
+                        .join()
+                        .map_err(|_| io::Error::other("block compression panicked"))??;
+                }
+                Ok(())
+            });
+            result?;
+            for output in outputs {
+                catalog.block_starts.push(blocks.len() as u32);
+                blocks.extend_from_slice(&output);
+            }
+        } else {
+            for &(start, end) in &ranges {
+                let output = compress_block(&raw_blocks[start..end])?;
+                catalog.block_starts.push(blocks.len() as u32);
+                blocks.extend_from_slice(&output);
+            }
+        }
+    }
+    if flushed > 0 {
+        let keep_from = pending
+            .get(flushed)
+            .map_or(pending_text.len(), |row| row.url_start as usize);
+        if keep_from > 0 {
+            pending_text.drain(..keep_from);
+            let shift = keep_from as u32;
+            for item in &mut pending[flushed..] {
+                item.url_start -= shift;
+                item.url_end -= shift;
+                item.title_start -= shift;
+                item.title_end -= shift;
+            }
+        }
+        pending.drain(..flushed);
+    }
     Ok(())
 }
 
 fn index<R: BufRead>(reader: impl Fn() -> R) -> io::Result<Catalog> {
     let mut catalog = Catalog::default();
     let mut counts = Counts::default();
+    counts.slots = vec![Term::default(); 1 << 17];
+    counts.bytes.reserve(1 << 19);
+    counts.chunks.reserve(1 << 17);
     let mut current = String::new();
     let mut prefix = String::new();
     let mut entry_keys: Vec<[Option<EntryKey>; 2]> = Vec::new();
-    let mut groups: HashMap<Box<str>, u16> = HashMap::new();
+    let mut groups: FxHashMap<Box<str>, u16> = FxHashMap::default();
     // Sized once: regrowing load buffers leaves freed pages resident.
-    let mut symbols: HashMap<u32, u16> = HashMap::with_capacity(1 << 16);
+    let mut symbols: FxHashMap<u32, u16> =
+        FxHashMap::with_capacity_and_hasher(1 << 16, BuildHasherDefault::default());
     // Buffer only the active project plus a partial block until its prefix stabilizes.
     let mut pending: Vec<PendingRow> = Vec::new();
+    let mut pending_text = String::new();
     let mut block = Vec::new();
     let mut blocks = Vec::new();
     read_rows(reader(), |row, record| {
         if row == 0 || current != record.names {
             if let Some(previous) = catalog.projects.last_mut() {
                 previous.prefix = prefix.as_str().into();
-                flush_blocks(&mut catalog, &mut pending, &mut block, &mut blocks, false)?;
+                flush_blocks(
+                    &mut catalog,
+                    &mut pending,
+                    &mut pending_text,
+                    &mut block,
+                    &mut blocks,
+                    false,
+                )?;
             }
             current.clear();
             current.push_str(record.names);
@@ -990,10 +1517,16 @@ fn index<R: BufRead>(reader: impl Fn() -> R) -> io::Result<Catalog> {
             for name in record.names.split(',') {
                 catalog.names.entry(name.into()).or_default().push(id);
             }
-            let group = *groups.entry(record.names.into()).or_insert_with(|| {
-                catalog.groups.push(record.names.into());
-                (catalog.groups.len() - 1) as u16
-            });
+            let group = match groups.get(record.names) {
+                Some(&group) => group,
+                None => {
+                    let group = catalog.groups.len() as u16;
+                    let name: Box<str> = record.names.into();
+                    groups.insert(name.clone(), group);
+                    catalog.groups.push(name);
+                    group
+                }
+            };
             prefix.clear();
             prefix.push_str(record.url);
             catalog.projects.push(Project {
@@ -1032,17 +1565,32 @@ fn index<R: BufRead>(reader: impl Fn() -> R) -> io::Result<Catalog> {
         if record.japanese {
             flags |= JAPANESE;
         }
+        let url_start = pending_text.len() as u32;
+        pending_text.push_str(record.url);
+        let url_end = pending_text.len() as u32;
+        let title_start = pending_text.len() as u32;
+        pending_text.push_str(record.title);
+        let title_end = pending_text.len() as u32;
         pending.push(PendingRow {
             project: project_id,
-            url: record.url.to_owned(),
-            title: record.title.to_owned(),
+            url_start,
+            url_end,
+            title_start,
+            title_end,
             flags,
         });
         Ok(())
     })?;
     if let Some(last) = catalog.projects.last_mut() {
         last.prefix = prefix.as_str().into();
-        flush_blocks(&mut catalog, &mut pending, &mut block, &mut blocks, true)?;
+        flush_blocks(
+            &mut catalog,
+            &mut pending,
+            &mut pending_text,
+            &mut block,
+            &mut blocks,
+            true,
+        )?;
     }
     catalog.block_starts.push(blocks.len() as u32);
     catalog.blocks = blocks.into_boxed_slice();
@@ -1205,15 +1753,20 @@ impl Catalog {
     fn symbol_projects(&self, query: &str, routed: &mut Routed) -> Vec<String> {
         let mut used_heads = Vec::new();
         for word in query_symbols(query) {
-            let Some(segments) = path_segments(word) else {
+            if !is_path_identifier(word) {
                 continue;
-            };
+            }
             // Prefixes of "os.path.join": "os", then "os.path".
             let mut heads = Vec::new();
             let mut end = 0;
-            for segment in &segments[..segments.len() - 1] {
-                end += word[end..].find(*segment).unwrap_or(0) + segment.len();
+            let mut remaining = word;
+            for segment in split_segments(word) {
+                if remaining.len() == segment.len() {
+                    break;
+                }
+                end += word[end..].find(segment).unwrap_or(0) + segment.len();
                 heads.push(word[..end].to_ascii_lowercase());
+                remaining = remaining[segment.len()..].trim_start_matches([':', '.']);
             }
             if let Some(head) = heads.first()
                 && head.len() >= 3
@@ -1265,10 +1818,9 @@ impl Catalog {
         })
     }
 
-    fn route(&self, query: &str, cjk: bool, mut topic: impl FnMut(&str)) -> Routed {
-        let rest = query.to_lowercase();
+    fn route(&self, query: &str, lower: &str, cjk: bool, mut topic: impl FnMut(&str)) -> Routed {
         let mut words = Vec::new();
-        for word in rest
+        for word in lower
             .split(|c: char| c.is_whitespace() || ",?!()\"'、。？".contains(c))
             .filter(|word| !word.is_empty())
         {
@@ -1278,7 +1830,7 @@ impl Catalog {
                 words.push(word);
             }
         }
-        let mut projects = HashSet::new();
+        let mut projects: FxHashSet<usize> = FxHashSet::default();
         let mut used = vec![false; words.len()];
         // Longer names first: "react native" is not "react".
         for size in (1..=3).rev() {
@@ -1435,7 +1987,7 @@ impl Catalog {
         hits
     }
 
-    fn entry_point(&self, projects: &HashSet<usize>, japanese: bool) -> Option<Row> {
+    fn entry_point(&self, projects: &FxHashSet<usize>, japanese: bool) -> Option<Row> {
         let (_, _, _, row) = projects
             .iter()
             .filter_map(|&id| {
@@ -1462,7 +2014,7 @@ impl Catalog {
     /// Shallowest tutorial or guide page whose title names a tutorial.
     fn tutorial_entry(
         &self,
-        projects: &HashSet<usize>,
+        projects: &FxHashSet<usize>,
         japanese: bool,
         reach: usize,
     ) -> Option<Row> {
@@ -1507,7 +2059,7 @@ impl Catalog {
 
     /// In a multi-product catalog group (e.g. HashiCorp), prefer the landing
     /// page whose last path segment matches the project named in the query.
-    fn named_entry(&self, projects: &HashSet<usize>, lower: &str, japanese: bool) -> Option<Row> {
+    fn named_entry(&self, projects: &FxHashSet<usize>, lower: &str, japanese: bool) -> Option<Row> {
         let mut ranges: Vec<_> = projects
             .iter()
             .map(|&id| (self.projects[id].start, self.projects[id].end))
@@ -1558,11 +2110,12 @@ impl Catalog {
     fn search(&self, query: &str) -> Vec<Row> {
         let cjk = query.chars().any(is_cjk);
         let japanese = is_japanese_script(query);
+        let lower = query.to_lowercase();
         let mut scratch = Tokens::default();
         let Routed {
             projects,
             identifiers,
-        } = self.route(query, cjk, |word| {
+        } = self.route(query, &lower, cjk, |word| {
             if cjk {
                 query_tokens_into(word, &mut scratch);
             } else {
@@ -1572,10 +2125,9 @@ impl Catalog {
         if projects.is_empty() {
             return Vec::new();
         }
-        let lower = query.to_lowercase();
         let wants_tutorial = TUTORIAL_WORDS.iter().any(|word| lower.contains(word));
         let wants_off_topic = OFF_TOPIC_WORDS.iter().any(|word| lower.contains(word));
-        let mut seen = HashSet::new();
+        let mut seen: FxHashSet<&[u8]> = FxHashSet::default();
         let terms: Vec<_> = scratch
             .iter()
             .map(|(_, word)| word)
@@ -1608,13 +2160,11 @@ impl Catalog {
                 Vec::new()
             };
         }
-        let mut ranges: Vec<_> = projects
-            .iter()
-            .map(|&id| {
-                let p = &self.projects[id];
-                (p.start, p.end)
-            })
-            .collect();
+        let mut ranges = Vec::with_capacity(projects.len());
+        ranges.extend(projects.iter().map(|&id| {
+            let p = &self.projects[id];
+            (p.start, p.end)
+        }));
         // Sorted ranges keep hit lists row-ordered for the merges below.
         ranges.sort_unstable();
         let size: u32 = ranges.iter().map(|(start, end)| end - start).sum();
@@ -1623,10 +2173,14 @@ impl Catalog {
         let mut contributions: Vec<(u32, f64)> = Vec::new();
         let mut total = 0.0;
         // Page names often join words: "create index" is sql-createindex.
-        let joined: Vec<Vec<(u32, bool)>> = terms
-            .windows(2)
-            .map(|pair| self.hits(&pair.concat(), &ranges).collect())
-            .collect();
+        let mut joined: Vec<Vec<(u32, bool)>> = Vec::with_capacity(terms.len().saturating_sub(1));
+        let mut joined_word = Vec::new();
+        for pair in terms.windows(2) {
+            joined_word.clear();
+            joined_word.extend_from_slice(pair[0]);
+            joined_word.extend_from_slice(pair[1]);
+            joined.push(self.hits(&joined_word, &ranges).collect());
+        }
         let mut merged: Vec<(u32, bool)> = Vec::new();
         for (position, term) in terms.iter().enumerate() {
             let first = position.saturating_sub(1);
@@ -1801,8 +2355,9 @@ fn is_applicable_in(loaded: Option<&Option<Catalog>>, query: &Query) -> bool {
     };
     loaded.as_ref().is_some_and(|catalog| {
         let text = query.query_text();
+        let lower = text.to_lowercase();
         !catalog
-            .route(&text, text.chars().any(is_cjk), |_| {})
+            .route(&text, &lower, text.chars().any(is_cjk), |_| {})
             .projects
             .is_empty()
     })
@@ -2527,6 +3082,23 @@ acme\ten\thttps://docs.acme.test/docs/current/index.html\tDocumentation\t
         let failed: OnceLock<Option<Catalog>> = OnceLock::new();
         let _ = failed.set(None);
         assert!(!is_applicable_in(failed.get(), &matching));
+    }
+
+    #[test]
+    #[ignore = "wall-clock benchmark; run explicitly"]
+    fn bench_cold_catalog_load() {
+        for run in 0..3 {
+            let started = std::time::Instant::now();
+            let catalog = load(CATALOG).expect("catalog");
+            let elapsed = started.elapsed();
+            let rows = catalog.row_flags.len();
+            let bytes = catalog.blocks.len();
+            println!(
+                "cold load run {run}: {:.2} ms, rows={rows}, blocks={bytes}",
+                elapsed.as_secs_f64() * 1000.0
+            );
+            drop(catalog);
+        }
     }
 
     #[test]

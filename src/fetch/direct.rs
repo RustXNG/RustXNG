@@ -21,7 +21,7 @@ use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::fmt::Write as _;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
@@ -373,8 +373,7 @@ fn public_client_with_redirects(
     // A proxy can resolve names itself and bypass PublicResolver. Disable
     // implicit environment proxies. Explicit proxy configurations fail page
     // reads closed, while search remains available through the proxy.
-    let proxy_blocked =
-        !outgoing.proxies.is_empty() || outgoing.using_tor_proxy || environment_proxy_configured();
+    let proxy_blocked = proxy_blocks_direct(outgoing);
     if let Some(path) = &outgoing.ca_bundle {
         let pem = std::fs::read(path).map_err(|e| format!("cannot read CA bundle: {e}"))?;
         let certificates = reqwest::Certificate::from_pem_bundle(&pem)
@@ -393,6 +392,30 @@ fn public_client_with_redirects(
         builder.build().map_err(|error| error.to_string())?,
         proxy_blocked,
     ))
+}
+
+/// Whether a configured proxy makes direct page reads impossible: a proxy
+/// resolves names itself and would bypass the checked addresses.
+fn proxy_blocks_direct(outgoing: &crate::settings::Outgoing) -> bool {
+    !outgoing.proxies.is_empty() || outgoing.using_tor_proxy || environment_proxy_configured()
+}
+
+/// Reject the settings the client builder would reject, without building a
+/// client: startup errors stay eager while the TLS stack stays lazy.
+fn validate_direct_settings(outgoing: &crate::settings::Outgoing) -> Result<(), String> {
+    Duration::try_from_secs_f64(outgoing.keepalive_expiry)
+        .map_err(|_| "invalid outgoing.keepalive_expiry".to_string())?;
+    // `add_root_certificate` only sees parsed certificates, so the bundle is
+    // read and parsed here as well.
+    if let Some(path) = &outgoing.ca_bundle {
+        let pem = std::fs::read(path).map_err(|e| format!("cannot read CA bundle: {e}"))?;
+        let certificates = reqwest::Certificate::from_pem_bundle(&pem)
+            .map_err(|e| format!("invalid CA bundle: {e}"))?;
+        if certificates.is_empty() {
+            return Err("CA bundle contains no certificates".into());
+        }
+    }
+    Ok(())
 }
 
 /// Direct-only crawler client. Callers validate literal URLs and each redirect.
@@ -748,17 +771,29 @@ struct FetchValidators<'a> {
     cache_key: Option<&'a str>,
 }
 
-/// Fetches pages and caches their extracted text.
-#[derive(Clone)]
-pub struct PageReader {
+/// The two direct clients, built on the first direct fetch so a profile that
+/// reads no page never constructs a TLS stack.
+struct DirectClients {
     client: reqwest::Client,
     /// Page requests follow redirects manually so every hop can be checked
     /// against robots.txt and, for /crawl, the seed origin.
     page_client: reqwest::Client,
+}
+
+/// Fetches pages and caches their extracted text.
+#[derive(Clone)]
+pub struct PageReader {
+    outgoing: Arc<crate::settings::Outgoing>,
+    /// Hostnames pinned to addresses, kept for the lazy client build.
+    overrides: Arc<[(String, SocketAddr)]>,
+    /// Built on the first direct fetch, robots check or render.
+    clients: Arc<OnceLock<Result<DirectClients, String>>>,
     permits: Arc<tokio::sync::Semaphore>,
     /// Validated served responses, isolated from the engine HTTP cache.
     page_cache: PageCache,
     extracted: ExtractedCache,
+    /// Computed eagerly: a proxied reader must fail closed before any client
+    /// exists.
     proxy_blocked: bool,
     /// robots.txt per origin (scheme, host and port), kept for an hour.
     robots: Arc<Mutex<RobotsCache>>,
@@ -779,10 +814,34 @@ impl PageReader {
 
     #[cfg(test)]
     pub(crate) fn with_test_client(mut self, client: reqwest::Client) -> Self {
-        self.page_client = client.clone();
-        self.client = client;
+        let clients = DirectClients {
+            page_client: client.clone(),
+            client,
+        };
+        self.clients = Arc::new(OnceLock::from(Ok(clients)));
         self.proxy_blocked = false;
         self
+    }
+
+    /// Both direct clients, built once on the first direct fetch, robots
+    /// check or render.
+    fn direct_clients(&self) -> Result<&DirectClients, String> {
+        self.clients
+            .get_or_init(|| {
+                let (client, _) = public_client(&self.outgoing, &self.overrides)?;
+                let (page_client, _) = public_client_with_redirects(
+                    &self.outgoing,
+                    &self.overrides,
+                    Arc::new(SystemResolver),
+                    false,
+                )?;
+                Ok(DirectClients {
+                    client,
+                    page_client,
+                })
+            })
+            .as_ref()
+            .map_err(Clone::clone)
     }
 
     /// A reader using the outgoing settings' TLS, HTTP/2 and proxy choices.
@@ -792,13 +851,12 @@ impl PageReader {
         outgoing: &crate::settings::Outgoing,
         overrides: &[(String, SocketAddr)],
     ) -> Result<Self, String> {
-        let (client, proxy_blocked) = public_client(outgoing, overrides)?;
-        let (page_client, _) =
-            public_client_with_redirects(outgoing, overrides, Arc::new(SystemResolver), false)?;
+        validate_direct_settings(outgoing)?;
         Ok(Self {
-            client,
-            page_client,
-            proxy_blocked,
+            outgoing: Arc::new(outgoing.clone()),
+            overrides: Arc::from(overrides),
+            clients: Arc::new(OnceLock::new()),
+            proxy_blocked: proxy_blocks_direct(outgoing),
             renderer_command: Arc::from([]),
             permits: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT)),
             page_cache: PageCache::default(),
@@ -1025,7 +1083,7 @@ impl PageReader {
                     && !self.renderer_command.is_empty()
                 {
                     match super::render::render(
-                        &self.client,
+                        &self.direct_clients()?.client,
                         &self.renderer_command,
                         url,
                         media_type,
@@ -1412,7 +1470,7 @@ impl PageReader {
             && !self.renderer_command.is_empty()
         {
             match super::render::render(
-                &self.client,
+                &self.direct_clients()?.client,
                 &self.renderer_command,
                 url.clone(),
                 media_type,
@@ -1495,7 +1553,12 @@ impl PageReader {
         location.set_path("/robots.txt");
         location.set_query(None);
         location.set_fragment(None);
-        let request = self.client.get(location).timeout(Duration::from_secs(5));
+        // Startup already validated the settings, so a failed build here is
+        // reported by the page fetch that follows.
+        let Ok(clients) = self.direct_clients() else {
+            return crate::robots::Robots::allow_all();
+        };
+        let request = clients.client.get(location).timeout(Duration::from_secs(5));
         let Ok(mut response) = request.send().await else {
             return crate::robots::Robots::allow_all();
         };
@@ -1728,6 +1791,7 @@ impl PageReader {
             return Err("the page could not be fetched: redirect to a non-public address".into());
         }
         let first_origin = url.origin();
+        let clients = self.direct_clients()?;
         let (mut response, policy, expires_at) = loop {
             if !is_fetchable(&url) {
                 return Err(
@@ -1745,7 +1809,7 @@ impl PageReader {
             if chain.last() != Some(&url) {
                 chain.push(url.clone());
             }
-            let request = self.page_client.get(url.clone()).header(
+            let request = clients.page_client.get(url.clone()).header(
                 "Accept",
                 "text/html,application/xhtml+xml;q=0.9,application/pdf;q=0.9,application/json;q=0.8,application/rss+xml;q=0.8,application/atom+xml;q=0.8,application/xml;q=0.8,text/xml;q=0.8,text/markdown;q=0.8,text/csv;q=0.8,text/tab-separated-values;q=0.8,text/plain;q=0.8",
             );
@@ -2711,5 +2775,36 @@ mod tests {
                 .expect("an answer without a public address must fail");
             assert!(error.to_string().contains("no public address"), "{error}");
         }
+    }
+
+    #[test]
+    fn a_reader_builds_its_direct_clients_only_on_first_use() {
+        let reader = PageReader::new(&crate::settings::Outgoing::default(), &[]).unwrap();
+        assert!(
+            reader.clients.get().is_none(),
+            "startup must not construct a TLS stack"
+        );
+        assert!(reader.direct_clients().is_ok());
+        assert!(reader.clients.get().is_some());
+    }
+
+    #[test]
+    fn unusable_outgoing_settings_fail_at_construction() {
+        let mut outgoing = crate::settings::Outgoing::default();
+        outgoing.keepalive_expiry = -1.0;
+        assert_eq!(
+            PageReader::new(&outgoing, &[])
+                .err()
+                .expect("a negative keepalive must fail"),
+            "invalid outgoing.keepalive_expiry"
+        );
+        outgoing.keepalive_expiry = 5.0;
+        outgoing.ca_bundle = Some("/nonexistent/rustxng-ca.pem".into());
+        assert!(
+            PageReader::new(&outgoing, &[])
+                .err()
+                .expect("an unreadable CA bundle must fail")
+                .starts_with("cannot read CA bundle")
+        );
     }
 }

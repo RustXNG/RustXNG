@@ -2123,7 +2123,7 @@ mod tests {
     fn a_partial_file_loads_through_the_cli_entry_point() {
         let settings = load_file("settings.toml", "[server]\nport = 9999\n");
 
-        assert_eq!(settings.cache.max_bytes, 33_554_432);
+        assert_eq!(settings.cache.max_bytes, 16_777_216);
         assert_eq!(settings.ui.default_locale, "en");
         assert!(settings.engine("wikipedia").is_some());
     }
@@ -2132,7 +2132,7 @@ mod tests {
     fn a_yaml_file_loads_through_the_cli_entry_point() {
         let settings = load_file("settings.yml", "server:\n  port: 9999\n");
 
-        assert_eq!(settings.cache.max_bytes, 33_554_432);
+        assert_eq!(settings.cache.max_bytes, 16_777_216);
         assert_eq!(settings.ui.default_locale, "en");
     }
 
@@ -2142,7 +2142,7 @@ mod tests {
         let settings = merged_toml("[server]\nport = 9999\n");
 
         assert_eq!(settings.server.port, 9999);
-        assert_eq!(settings.cache.max_bytes, 33_554_432);
+        assert_eq!(settings.cache.max_bytes, 16_777_216);
         assert_eq!(settings.search.default_lang, "auto");
         assert_eq!(settings.ui.default_locale, "en");
         assert_eq!(
@@ -2342,7 +2342,7 @@ engines:
         .expect("valid yaml");
 
         assert_eq!(settings.server.port, 9999);
-        assert_eq!(settings.cache.max_bytes, 33_554_432);
+        assert_eq!(settings.cache.max_bytes, 16_777_216);
         assert_eq!(settings.ui.default_locale, "en");
         assert_eq!(
             settings.engine("google").expect("google").disabled,
@@ -2399,7 +2399,7 @@ engines:
 
         let settings = merged_toml("[outgoing]\nretries = 0\n");
         assert_eq!(settings.outgoing.retries, 0);
-        assert_eq!(settings.cache.max_bytes, 33_554_432);
+        assert_eq!(settings.cache.max_bytes, 16_777_216);
     }
 
     #[test]
