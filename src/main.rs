@@ -55,9 +55,10 @@ USAGE:
 OPTIONS:
     --profile <NAME>       Built-in provider set (default: standard)
                              standard  keyless providers that allow automated use
-                             full      standard + policy-reviewed optional BYOK
-                                       API providers (skipped when no key is set;
-                                       see docs/PROVIDERS.md for terms)
+                             full      standard + shipped web/HTML scrapers and
+                                       optional BYOK API providers (key-gated
+                                       APIs skipped until keys are set; see
+                                       docs/PROVIDERS.md for terms)
                              clean     local indexes only, no external search;
                                        build them first (--check-config shows
                                        `ready` in its JSON)
@@ -1022,13 +1023,15 @@ impl StopSignals {
 fn profile_notice(profile: Profile) -> Option<&'static str> {
     match profile {
         Profile::Full => Some(
-            "NOTICE: the `full` profile adds policy-reviewed optional API providers \
-             (skipped at startup when their API key is unset: EXA_API_KEY, \
-             CONTEXT_DEV_API_KEY, DEEPSEEK_API_KEY, PERPLEXITY_API_KEY, LINKUP_API_KEY, \
-             TAVILY_API_KEY, SERPER_API_KEY, FIRECRAWL_API_KEY, or Marginalia `api_key`) \
-             to the standard set. Note Tavily's data/training terms and Firecrawl's \
-             commercial-use restrictions, and review each provider's terms, billing, and \
-             data-reuse conditions in docs/PROVIDERS.md before sending queries.",
+            "NOTICE: the `full` profile enables shipped web/HTML scrapers and \
+             optional BYOK API providers disabled in `standard` (key-gated APIs \
+             are skipped at startup when unset: EXA_API_KEY, CONTEXT_DEV_API_KEY, \
+             DEEPSEEK_API_KEY, PERPLEXITY_API_KEY, LINKUP_API_KEY, TAVILY_API_KEY, \
+             SERPER_API_KEY, FIRECRAWL_API_KEY, JINA_API_KEY, TINYFISH_API_KEY, \
+             or Marginalia `api_key`). Note Tavily's data/training terms and \
+             Firecrawl's commercial-use restrictions, and review provider terms, \
+             rate limits, billing, and data-reuse conditions in docs/PROVIDERS.md \
+             before sending queries.",
         ),
         Profile::Standard | Profile::Clean => None,
     }
@@ -1099,7 +1102,8 @@ mod tests {
     #[test]
     fn full_profile_notice_warns_about_provider_terms() {
         let notice = profile_notice(Profile::Full).expect("full prints a notice");
-        assert!(notice.contains("optional API providers"), "{notice}");
+        assert!(notice.contains("HTML scrapers"), "{notice}");
+        assert!(notice.contains("optional BYOK API providers"), "{notice}");
         for key in [
             "EXA_API_KEY",
             "CONTEXT_DEV_API_KEY",
@@ -1109,6 +1113,8 @@ mod tests {
             "TAVILY_API_KEY",
             "SERPER_API_KEY",
             "FIRECRAWL_API_KEY",
+            "JINA_API_KEY",
+            "TINYFISH_API_KEY",
         ] {
             assert!(notice.contains(key), "missing {key} in {notice}");
         }

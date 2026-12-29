@@ -35,7 +35,7 @@ Paste this prompt into an AI coding assistant to install and configure RustXNG a
 ```text
 Set up RustXNG (https://github.com/RustXNG/RustXNG) for search on this machine following docs/AGENT-SETUP.md:
 1. Check if a RustXNG server is already running (http://127.0.0.1:29483/healthz and /config) or installed (`rustxng --version`). If not, install via `cargo install rustxng --locked` or a checksum-verified release binary.
-2. Ask me whether to use the `standard` profile (default: 45 keyless sources, no API keys required) or the `full` profile (`standard` + optional BYOK API providers such as Exa, Perplexity, Tavily, Serper, and Firecrawl; skipped until keys are set; provider terms apply).
+2. Ask me whether to use the `standard` profile (default: 45 keyless sources, no API keys required) or the `full` profile (`standard` + shipped web/HTML scrapers and optional BYOK API providers such as Exa, Perplexity, Tavily, Serper, and Firecrawl; key-gated APIs are skipped until keys are set; provider terms apply).
 3. Run `rustxng setup --profile <standard|full> --json` to validate readiness and generate the exact serve command and MCP config.
 4. Configure MCP (`rustxng mcp --profile <choice>`) or start the loopback HTTP server (`127.0.0.1:29483`), verify `/readyz` and a sample JSON `/search` request, and report the active profile and endpoint.
 ```
@@ -242,7 +242,7 @@ Select the source set with `--profile` (default: `standard`):
 | --- | --- | --- | --- |
 | `standard` | `rustxng` | 45 keyless entries (43 external documented API/RSS/JSON endpoints plus 2 local sources: the built-in documentation catalog and identifier resolver), plus local indexes. | Yes |
 | `clean` | `rustxng --profile clean` | Local crawl (`rustxng-index`) and Wikipedia dump (`rustxng-wikidump`) indexes only. | No |
-| `full` | `rustxng --profile full` | All `standard` sources plus policy-reviewed optional BYOK/API sources (for example, billed Exa Search when `EXA_API_KEY` is set). No prohibited or unreviewed HTML scrapers are enabled by default. | Yes |
+| `full` | `rustxng --profile full` | All `standard` sources plus shipped web/HTML scrapers and optional BYOK API engines disabled in `standard` (key-gated APIs are skipped until keys are set; local DB backends, instance-URL-required engines, and `braveapi` remain disabled). | Yes |
 
 `full` does not override provider terms; enable only sources you are permitted to use. `clean` makes no external search requests, though explicit page fetches still go outbound. See [docs/PROVIDERS.md](docs/PROVIDERS.md) and [docs/CLEAN-PROFILE.md](docs/CLEAN-PROFILE.md).
 

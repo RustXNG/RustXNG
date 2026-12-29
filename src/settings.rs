@@ -1915,8 +1915,9 @@ pub enum Profile {
     /// `settings.toml`: reviewed keyless default entries, subject to their recorded conditions.
     #[default]
     Standard,
-    /// `settings.full.toml`: `standard` plus policy-reviewed optional BYOK API providers
-    /// skipped at startup when their key is unset. Operator billing and terms apply.
+    /// `settings.full.toml`: `standard` plus shipped web/HTML scrapers and optional
+    /// BYOK API providers (key-gated APIs skipped at startup when unset). Operator
+    /// terms, rate limits, and billing apply.
     Full,
     /// `settings.clean.toml`: search only locally prebuilt crawl and dump indexes.
     Clean,
@@ -3118,9 +3119,35 @@ engines:
             settings.enabled_engines().any(|engine| engine.name == name)
         };
         assert!(!enabled(&standard, "exaapi"));
-        for name in ["yahoo", "yahoo japan", "naver", "keenable", "fynd"] {
+        for name in [
+            "yahoo",
+            "yahoo japan",
+            "naver",
+            "keenable",
+            "fynd",
+            "duckduckgo",
+            "bing",
+            "brave",
+        ] {
             assert!(!enabled(&standard, name), "{name} enabled in Standard");
-            assert!(!enabled(&full, name), "{name} enabled in Full");
+            assert!(enabled(&full, name), "{name} should be enabled in Full");
+        }
+        for name in [
+            "braveapi",
+            "cloudflareai",
+            "discourse",
+            "spotify",
+            "soundcloud",
+            "apple_maps",
+            "github_code",
+            "annas_archive",
+            "kickass",
+            "iqiyi",
+            "bing UK",
+            "bing Germany",
+            "bing Japan",
+        ] {
+            assert!(!enabled(&full, name), "{name} should stay disabled in Full");
         }
         assert!(!enabled(&standard, "openalex"));
         assert!(standard.enabled_engines().all(|e| enabled(&full, &e.name)));

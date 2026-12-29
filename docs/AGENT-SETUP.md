@@ -79,7 +79,7 @@ with a current stable Rust toolchain. Report missing build prerequisites rather 
 
 ## 3. Choose a profile and start a local service
 
-Ask the user whether to use `standard` (default: keyless sources, no API keys required) or `full` (`standard` plus policy-reviewed optional BYOK API providers, skipped until keys are set; provider terms apply). Then run the AI-friendly setup helper to validate readiness and emit the exact commands and MCP configuration as JSON:
+Ask the user whether to use `standard` (default: keyless sources, no API keys required) or `full` (`standard` plus shipped web/HTML scrapers and optional BYOK API providers; key-gated APIs are skipped until keys are set; provider terms apply). Then run the AI-friendly setup helper to validate readiness and emit the exact commands and MCP configuration as JSON:
 
 ```bash
 rustxng setup --profile standard --json

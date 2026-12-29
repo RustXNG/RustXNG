@@ -41,8 +41,9 @@ form.
 ### Profiles
 
 - `standard` — keyless providers that allow automated use (default).
-- `full` — standard plus policy-reviewed optional BYOK API providers (skipped
-  at startup when no API key is set; operator terms and charges apply).
+- `full` — standard plus shipped web/HTML scrapers and optional BYOK API
+  providers (key-gated APIs are skipped at startup when unset; operator terms,
+  rate limits, and charges apply).
 - `clean` — your own crawl and Wikipedia-dump indexes only; zero external
   search engines. Requests that read a URL (such as `/scrape`, MCP `read_page`
   or `research` page reads) still fetch it. `/readyz` reports not ready without

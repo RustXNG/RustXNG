@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check affirmative provider reviews for every shipped profile."""
+"""Check provider reviews and spacing invariants for shipped profiles."""
 from __future__ import annotations
 
 import hashlib
@@ -84,7 +84,13 @@ def profile_settings(settings: dict, overlay: dict) -> dict:
             base = merged[name]
             module = base.get("engine", name)
             inactive = base.get("inactive", False) or entry.get("inactive", False)
+            endpoint_overridden = any(
+                field in entry and entry.get(field, "") != base.get(field, "")
+                for field in ("base_url", "search_url")
+            )
             base.update(entry, engine=module, inactive=inactive)
+            if endpoint_overridden:
+                base["_endpoint_overridden"] = True
         engines = list(merged.values())
     else:
         engines = [{**entry, "_overlay_only": True} for entry in engines]
@@ -119,9 +125,7 @@ def validate(settings: dict, policy: dict, pending: dict, profile: str = "standa
         review = review_for(engine, policy)
         allowed = review.get("standard_allowed")
         full_allowed = profile == "full" and review.get("full_allowed") is True
-        if allowed is False and not full_allowed:
-            errors.append(f"{name}: {module} must be disabled in {profile.title()} ({review.get('decision')})")
-        elif allowed is True or full_allowed:
+        if allowed is True or full_allowed:
             standard_review = allowed is True and review.get("status") == "reviewed_allowed_for_scope"
             key_review = full_allowed and review.get("status") == "reviewed_allowed_with_operator_key"
             if not (standard_review or key_review):
@@ -164,6 +168,25 @@ def validate(settings: dict, policy: dict, pending: dict, profile: str = "standa
                 host = review["rate_limit_host"]
                 if spacing_for(settings.get("outgoing", {}), host) < minimum:
                     errors.append(f"{name}: {host} requires at least {minimum} ms between requests")
+        elif profile == "full":
+            if review.get("full_allowed") is False or review.get("status") == "reviewed_allowed_with_operator_key":
+                errors.append(f"{name}: {module} must be disabled in Full ({review.get('decision')})")
+                continue
+            source = adapter_source(ROOT, module)
+            if engine.get("_overlay_only") or not source.exists():
+                errors.append(
+                    f"{name}: Full provider must reference an existing shipped adapter or hold an affirmative review"
+                )
+                continue
+            if engine.get("_endpoint_overridden"):
+                errors.append(f"{name}: overriding base_url/search_url in Full requires an affirmative endpoint review")
+                continue
+            if minimum := review.get("minimum_spacing_ms"):
+                host = review["rate_limit_host"]
+                if spacing_for(settings.get("outgoing", {}), host) < minimum:
+                    errors.append(f"{name}: {host} requires at least {minimum} ms between requests")
+        elif allowed is False:
+            errors.append(f"{name}: {module} must be disabled in {profile.title()} ({review.get('decision')})")
         else:
             errors.append(f"{name}: {profile.title()} provider needs an affirmative permission review; a pending snapshot is not approval")
     return errors
@@ -187,7 +210,10 @@ def main() -> None:
                 errors.append("clean: settings.clean.toml must enable zero external engines")
     if errors:
         raise SystemExit("\n".join(errors))
-    print("Standard, Clean and Full policy checks passed: every enabled entry has a recorded conditional review.")
+    print(
+        "Standard, Clean and Full policy checks passed: Standard/Clean entries hold recorded "
+        "conditional reviews; Full reviewed entries, shipped adapters, and host spacing verified."
+    )
 
 
 if __name__ == "__main__":

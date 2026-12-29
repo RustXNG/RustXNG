@@ -1,6 +1,6 @@
 {
   "checked_at": "2026-11-22",
-  "scope": "All enabled endpoints in Standard, Clean and Full require an affirmative conditional review. Full also accepts full_allowed with reviewed_allowed_with_operator_key (enforced only when the adapter validates a key at startup). Unknown endpoints are disabled. API access and returned-content rights remain distinct.",
+  "scope": "All enabled endpoints in Standard and Clean require an affirmative conditional review. Full verifies all reviewed and full_allowed (reviewed_allowed_with_operator_key with startup key gate) entries, rejects explicit full_allowed=false, unknown overlay adapters, and unreviewed endpoint overrides, enforces recorded minimum host spacing, and permits shipped opt-in web/API adapters. API access and returned-content rights remain distinct.",
   "providers": {
     "yahoo_japan": {
       "review_date": "2026-11-03",

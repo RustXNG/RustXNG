@@ -19,6 +19,9 @@ const FULL_API_KEY_ENVS: &[(&str, &str)] = &[
     ("tavily", "TAVILY_API_KEY"),
     ("serper", "SERPER_API_KEY"),
     ("firecrawl", "FIRECRAWL_API_KEY"),
+    ("jina", "JINA_API_KEY"),
+    ("tinysearch", "TINYFISH_API_KEY"),
+    ("openalex", "OPENALEX_API_KEY"),
 ];
 
 #[derive(Debug, Clone)]
@@ -90,7 +93,7 @@ fn profile_choices() -> Vec<ProfileChoiceInfo> {
         ProfileChoiceInfo {
             name: "full",
             default: false,
-            summary: "All standard sources plus policy-reviewed optional BYOK API providers (Exa, Perplexity, Tavily, Serper, Firecrawl, etc.; skipped until keys are set; provider terms and billing apply).",
+            summary: "All standard sources plus all web/HTML and optional BYOK API engines disabled in standard (key-gated APIs are skipped until keys are set; provider terms apply).",
             requires_api_keys: false,
         },
     ]
@@ -102,7 +105,7 @@ fn profile_summary(profile: Profile) -> &'static str {
             "45 keyless entries (documented API/RSS/JSON sources + local docs catalog). No API keys required."
         }
         Profile::Full => {
-            "standard + policy-reviewed optional BYOK API providers (skipped until API keys are set; provider terms and billing apply)."
+            "standard + all web/HTML and optional BYOK API engines (key-gated APIs skipped until keys are set; provider terms apply)."
         }
         Profile::Clean => {
             "Local prebuilt crawl and Wikipedia dump indexes only (no external search)."
@@ -162,7 +165,7 @@ pub fn resolve_profile(
     );
     let _ = writeln!(
         prompt_out,
-        "  [2] full{}     — standard + optional BYOK API providers (Exa, Perplexity, Tavily, Serper, Firecrawl; skipped until keys are set; provider terms apply)",
+        "  [2] full{}     — standard + shipped web/HTML scrapers and optional BYOK API providers (key-gated APIs skipped until keys are set; provider terms apply)",
         if default == Profile::Full {
             " (default)"
         } else {

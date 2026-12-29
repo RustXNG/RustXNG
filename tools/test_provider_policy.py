@@ -17,7 +17,7 @@ class ProviderPolicyTests(unittest.TestCase):
     def test_shipped_standard_passes(self) -> None:
         self.assertEqual(validate(self.settings, self.policy, self.pending), [])
 
-    def test_full_rejects_an_unreviewed_profile_only_engine(self) -> None:
+    def test_full_rejects_an_unreviewed_overlay_only_engine(self) -> None:
         for inherit in (True, False):
             with self.subTest(inherit=inherit):
                 overlay = {
@@ -26,9 +26,9 @@ class ProviderPolicyTests(unittest.TestCase):
                 }
                 settings = profile_settings(self.settings, overlay)
                 errors = validate(settings, self.policy, self.pending, "full")
-                self.assertIn("unreviewed: Full provider needs", " ".join(errors))
+                self.assertIn("existing shipped adapter", " ".join(errors))
 
-    def test_operator_key_review_applies_only_to_full(self) -> None:
+    def test_operator_key_review_remains_disabled_in_standard_and_clean(self) -> None:
         settings = profile_settings(self.settings, {"engines": [{"name": "exaapi", "disabled": False}]})
         review = self.policy["providers"]["exaapi"]
         review.update(standard_allowed=False, full_allowed=True, status="reviewed_allowed_with_operator_key")
@@ -37,7 +37,7 @@ class ProviderPolicyTests(unittest.TestCase):
             errors = validate(settings, self.policy, self.pending, profile)
             self.assertIn("exaapi must be disabled", " ".join(errors))
 
-    def test_full_requires_a_matching_review_and_source(self) -> None:
+    def test_full_requires_a_matching_review_and_source_for_reviewed_byok(self) -> None:
         settings = profile_settings(self.settings, {"engines": [{"name": "exaapi", "disabled": False}]})
         review = self.policy["providers"]["exaapi"]
         review.update(standard_allowed=False, full_allowed=True, status="pending")
@@ -53,10 +53,29 @@ class ProviderPolicyTests(unittest.TestCase):
                 policy["providers"]["exaapi"][field] = value
                 self.assertIn(message, " ".join(validate(settings, policy, {}, "full")))
 
-    def test_profile_cannot_replace_a_blocked_adapter_by_name(self) -> None:
-        overlay = {"engines": [{"name": "bing", "engine": "exaapi", "disabled": False}]}
+    def test_full_allows_shipped_policy_disabled_adapters(self) -> None:
+        overlay = {"engines": [{"name": "bing", "disabled": False}]}
         settings = profile_settings(self.settings, overlay)
-        self.assertIn("bing must be disabled", " ".join(validate(settings, self.policy, {}, "full")))
+        self.assertEqual(validate(settings, self.policy, {}, "full"), [])
+
+    def test_full_enforces_recorded_minimum_spacing(self) -> None:
+        overlay = {"engines": [{"name": "apple_app_store", "disabled": False}]}
+        settings = profile_settings(self.settings, overlay)
+        errors = validate(settings, self.policy, {}, "full")
+        self.assertIn("itunes.apple.com requires at least", " ".join(errors))
+
+    def test_full_rejects_withdrawn_full_allowed_review(self) -> None:
+        settings = profile_settings(self.settings, {"engines": [{"name": "exaapi", "disabled": False}]})
+        policy = copy.deepcopy(self.policy)
+        policy["providers"]["exaapi"]["full_allowed"] = False
+        errors = validate(settings, policy, {}, "full")
+        self.assertIn("exaapi must be disabled in Full", " ".join(errors))
+
+    def test_full_rejects_unreviewed_endpoint_redirect(self) -> None:
+        overlay = {"engines": [{"name": "bing", "disabled": False, "base_url": "https://evil.example/"}]}
+        settings = profile_settings(self.settings, overlay)
+        errors = validate(settings, self.policy, {}, "full")
+        self.assertIn("overriding base_url/search_url in Full", " ".join(errors))
 
     def test_blocked_module_cannot_be_enabled_under_another_name(self) -> None:
         self.settings["engines"].append({"name": "new bing alias", "engine": "bing"})

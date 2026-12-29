@@ -35,7 +35,7 @@ AI コーディングアシスタントにこのまま貼り付けて RustXNG �
 ```text
 docs/AGENT-SETUP.md に従ってこの環境に RustXNG (https://github.com/RustXNG/RustXNG) をセットアップしてください。
 1. 既存の RustXNG サービス（http://127.0.0.1:29483/healthz と /config）や導入済みバイナリ（`rustxng --version`）を確認し、未導入なら `cargo install rustxng --locked` または SHA-256 検証済みのリリースバイナリを導入してください。
-2. 最初に私へプロファイルを `standard`（既定：API キー不要の 45 エントリ）と `full`（`standard` + Exa / Perplexity / Tavily / Serper / Firecrawl 等の任意 BYOK API、キー未設定時は自動スキップ・提供元規約が適用）のどちらにするか確認してください。
+2. 最初に私へプロファイルを `standard`（既定：API キー不要の 45 エントリ）と `full`（`standard` + 同梱の Web/HTML スクレイパーおよび Exa / Perplexity / Tavily / Serper / Firecrawl 等の任意 BYOK API、キー必須 API は未設定時に自動スキップ・提供元規約が適用）のどちらにするか確認してください。
 3. 選択したプロファイルで `rustxng setup --profile <standard|full> --json` を実行し、起動コマンド・MCP 設定・準備状態（ready）を確認してください。
 4. MCP（`rustxng mcp --profile <選択値>`）の設定またはローカル HTTP サーバー（`127.0.0.1:29483`）の起動を行い、`/readyz` と JSON 形式の `/search` で動作確認したうえで、有効なプロファイルとエンドポイントを報告してください。
 ```
@@ -242,7 +242,7 @@ curl --fail --get 'http://127.0.0.1:29483/search' \
 | --- | --- | --- | --- |
 | `standard` | `rustxng` | キー不要の 45 エントリ（文書化された API・RSS・JSON の外部 43 件＋内蔵の公式文書カタログ・識別子リゾルバーのローカル 2 件）とローカル索引。 | あり |
 | `clean` | `rustxng --profile clean` | クロール索引（`rustxng-index`）と Wikipedia ダンプ索引（`rustxng-wikidump`）のみ。 | なし |
-| `full` | `rustxng --profile full` | `standard` の全検索元に加え、利用条件を確認済みの任意の BYOK/API 検索元（例: `EXA_API_KEY` 設定時の有料 Exa Search）。禁止・未確認の HTML スクレイパーは既定で有効になりません。 | あり |
+| `full` | `rustxng --profile full` | `standard` の全検索元に加え、`standard` で無効な同梱 Web/HTML スクレイパーおよび任意の BYOK/API 検索元を有効化（キー必須 API は未設定時に起動時スキップ。ローカル DB・個別 URL 必須エンジン・`braveapi` は既定無効）。 | あり |
 
 `full` は提供元の規約を回避しません。許可を確認した検索元のみ有効にしてください。`clean` は外部検索を送らずローカル索引だけを引きます（明示的な本文取得時は外部通信が発生します）。詳細は [docs/PROVIDERS.md](docs/PROVIDERS.md)・[docs/CLEAN-PROFILE.md](docs/CLEAN-PROFILE.md) を参照してください。
 

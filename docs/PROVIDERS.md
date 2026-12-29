@@ -11,7 +11,7 @@ Bing（検索・ニュース・画像・動画）、Seznam、eBay、Pinterest、
 Flickrの非API経路、Unsplashの内部API経路を既定無効にしました。
 これらの変更は許諾の確認状況に基づく保守上の判断です。
 特にSeznamとRotten Tomatoesは、禁止の断定ではなく適用範囲の確認待ちです。
-除外した検索元はFullでも既定で有効にしません。**Fullを選ぶだけで個別の利用許諾が得られるわけではありません。** 禁止・制限された取得方式を利用するには、必要な個別の許可や契約を先に確認してください。利用者の明示的な設定上書きも、提供元の規約を変更しません。
+除外した検索元はStandardとCleanでは既定で有効にしません（オプトインの`full`プロファイルでは、権利リスクの高いAnna's Archive・Kickass・iQiyiやキャッシュ競合のある`braveapi`等を除き同梱Web/HTML検索元を有効化します）。**Fullを選ぶだけで個別の利用許諾が得られるわけではありません。** 禁止・制限された取得方式を利用するには、必要な個別の許可や契約を先に確認してください。利用者の明示的な設定上書きも、提供元の規約を変更しません。
 
 [監査台帳](provider-policy.json)には取得先・方式・一次資料・個別の確認日・条件を記録します。
 新たに確認した一次資料は、[eBayの利用規約](https://www.ebay.com/help/policies/member-behavior-policies/user-agreement?id=4259)、
@@ -56,7 +56,7 @@ Kickassはトレント索引であり、規約に加えて権利上のリスク�
 iQiyiは[利用規約](https://www.iqiyi.com/kszt/iQIYI_Partner_Services_Terms_of_Use.html)が事前の明示的な書面同意なしの取得を禁止しています。
 この3件について、有効化を前提とした個別許諾の確認は行いません。
 
-CIの`python tools/check_provider_policy.py`はStandard・Clean・Fullを検査します。Cleanは検索時に外部プロバイダーを呼ばないローカル索引専用構成です。Fullは`full_allowed`または`standard_allowed`の確認記録を持つ任意のBYOK/API検索元のみを追加でき、未確認・制限対象のHTML検索元は含みません。
+CIの`python tools/check_provider_policy.py`はStandard・Clean・Fullを検査します。Cleanは検索時に外部プロバイダーを呼ばないローカル索引専用構成です。StandardとCleanでは確認記録を持つ検索元のみを許可します。Fullは利用者が明示的に選ぶオプトイン構成であり、確認済みエントリの整合性（ソースハッシュ・期限・キーゲート・最低間隔）と同梱アダプターの存在・記録済み最低間隔を検証した上で、`standard`で無効なWeb/HTMLスクレイパーや任意のBYOK/API検索元を有効化できます。
 **有効45件（外部43件・ローカル検索元2件）すべてに、対象の取得先と用途を限定した確認記録があります。** 未確認・制限対象は既定無効です。
 一般的なMediaWiki/JSONアダプターの確認を別サイトに流用できません。設定の取得先、最低間隔、
 アダプターのソースハッシュを照合し、変更時は一次資料と実装の再確認を必要とします。
@@ -68,7 +68,7 @@ Standardも識別できるUser-Agentを既定で使います。`identified_ua`�
 crates.io・Repology・Packagist・Wibyが1,100ms、arXiv・Openverseが3,100msです。PubMedは独自の二段階通信が共有制御を通らないため、既定無効にしました。
 固定間隔はIP・アカウント単位の日次/月次枠の代わりにはなりません。429/Retry-Afterと休止も既存の共有経路で扱います。
 
-旧`--profile api`は廃止されました。Exaの有料APIは現在、`--profile full`で追加される検索元の一つです。`EXA_API_KEY`または明示設定したキーがなければ起動時にスキップされます。`lite`検索、10件、500文字のhighlightsを使い、期間指定は`startPublishedDate`へ変換します。**FullはStandardに加えて、利用条件を確認済みの任意のBYOK/API検索元だけを追加します。禁止・許諾未確認のHTML検索元はFullでも既定で有効になりません。** Exaだけを使いたい場合は、別途利用条件を確認した上で個別の設定を使用してください。料金・アカウントの枠と第三者コンテンツの権利は別です。
+旧`--profile api`は廃止されました。Exaの有料APIは現在、`--profile full`で追加される検索元の一つです。`EXA_API_KEY`または明示設定したキーがなければ起動時にスキップされます。`lite`検索、10件、500文字のhighlightsを使い、期間指定は`startPublishedDate`へ変換します。**FullはStandardに加えて、`standard`で無効な同梱Web/HTMLスクレイパーおよび任意のBYOK/API検索元を有効化するオプトイン構成です（キー必須APIは未設定時に起動時スキップ。ローカルDB・個別URL必須エンジン・`braveapi`は既定無効）。** Exaだけを使いたい場合は、別途利用条件を確認した上で個別の設定を使用してください。料金・アカウントの枠と第三者コンテンツの権利は別です。
 Open-Meteoの無料経路は非商用限定、Mwmblの返却データはCC BY-NC-SAなど、条件付きの検索元も含みます。
 商用利用・保存・再配布を一括で許可された構成とは説明しません。
 
@@ -128,11 +128,11 @@ Hacker News（Algolia）と Europe PMC も、自動利用についての規定�
 クリーン構成（旧`clean-legacy`）は hit@10 123、旧フル版（`full-legacy`、現在の `settings.full.toml` とは別）は 165 です。技術文書 100 問と Exa・Tavily との比較は `docs/COMPARISON-2026-11-04.md` を参照してください。旧監査で、保存済みの結果から Swisscows と Yahoo! JAPAN を除いて試算した値は hit@10 57 でした（新しい検索ではないため、直接は比べられません）。
 正解が Wikipedia 以外の 58 問で取れたのは 2 問です。
 
-## 任意のBYOK/API検索元を含む構成（`settings.full.toml`）
+## Web/HTMLスクレイパーおよび任意BYOK/APIを含む構成（`settings.full.toml`）
 
-`full` は `standard` の全検索元に、利用条件を確認済みの任意のBYOK/API検索元を加えた構成です。
-禁止・許諾未確認のため標準で無効にしているHTML検索元（Yahoo、Yahoo! JAPAN、NAVER、Keenable、fyndなど）は、Fullでも既定で有効になりません。
-**個人・家庭内・非公開の運用でも、各提供元の利用規約は免除されません。** 追加する検索元で想定する自動取得・再利用が明示的に許可されている場合に限り、個別の設定で有効化してください。公開インスタンスへの組み込みは推奨しません。
+`full` は `standard` の全検索元に、`standard` で規約・未確認・APIキー要件により無効にしている同梱のWeb/HTMLスクレイパー（DuckDuckGo、Bing、Brave、Yahoo、Yahoo! JAPAN、NAVER、Keenable、fyndなど）と任意のBYOK/API検索元を加えたオプトイン構成です。
+キー必須のAPI検索元はキー未設定時に起動時スキップされます。ローカルDB/サーバー系（SQL/MongoDB/Valkey/Solr/Elasticsearch/Meilisearch/Recoll/YaCy/Ollamaなど）、権利リスクにより既定無効とする検索元（`annas_archive`・`kickass`・`iqiyi`）、個別URL・トークン設定が必須の検索元（`apple_maps`・`cloudflareai`・`discourse`・`github_code`・`soundcloud`・`spotify`）、重複する地域版Bing、およびキャッシュ禁止規約と競合する `braveapi` は引き続き既定無効です。
+**個人・家庭内・非公開の運用でも、各提供元の利用規約や権利上の制約は免除されません。** 想定する自動取得・再利用が許容されるか運用者自身で確認した上で利用してください。公開インスタンスでの運用には `standard` または `clean` を推奨します。
 
 | 追加される検索元 | 条件 |
 | --- | --- |
@@ -147,9 +147,9 @@ Hacker News（Algolia）と Europe PMC も、自動利用についての規定�
 | `serper`（要 `SERPER_API_KEY` または `api_key`） | クレジット課金のGoogle検索API。上限回避、複数アカウント、そのままのミラーは不可。規約はキャッシュとAI利用に触れていないため、第三者コンテンツの扱いは運用者負担 |
 | `firecrawl`（要 `FIRECRAWL_API_KEY` または `api_key`） | クレジット課金の公式 Search API（`POST api.firecrawl.dev/v2/search`）。v1は2026-12-17に停止済み。商用利用は明示的に認められた範囲に限られる |
 
-`tinysearch` は2026-08-17規約が社内利用限定・第三者配布禁止のため、`full` でも無効のままにしています。
+`tinysearch` は `TINYFISH_API_KEY` または `api_key` が未設定のあいだ起動時にスキップされます。2026-08-17規約は社内利用限定・第三者配布禁止のため、キーを設定する前に利用範囲を確認してください。
 
-2026-11-04 に、既定で無効の一般検索 58 件を 1 件ずつ 5 問で試しました。上のHTML検索元のほかに結果を返したのは reloado（数分で 429）、ayo・Quark（たびたびタイムアウト）、bing Japan（Bing と同じ結果）です。どれも速度か重複の理由で入れていません。DuckDuckGo、Brave、Mojeek、Qwant、Yandex などは最初の問い合わせから CAPTCHA・アクセス拒否・429 を返すので、この構成でも無効のままです。**RustXNG はこうした拒否を回避しません**（UA の偽装・CAPTCHA の突破・プロキシの切り替えはしません）。
+2026-11-04 の測定時点では、既定で無効の一般検索 58 件を 1 件ずつ 5 問で試した結果、DuckDuckGo・Brave・Mojeek・Qwant・Yandex などは最初の問い合わせから CAPTCHA・アクセス拒否・429 を返しました。`full` でこれらを有効化しても **RustXNG はこうした拒否を回避しません**（UA の偽装・CAPTCHA の突破・プロキシの切り替えはせず、指数バックオフで一時休止します）。
 
 比較は `docs/COMPARISON-2026-11-04.md` を参照してください。
 
@@ -203,7 +203,7 @@ python3 tools/provider_inventory.py --check
 
 旧SealQAでは統合後の1位結果の代表エンジンが189/254問でYahoo! JAPANでした。この件数は、
 Yahoo! JAPANを外した場合の性能低下量を表すものではありません。
-**その後、2026-11-04に当時の構成（`standard`・`clean-legacy`・`full-legacy`）で測定しました**（[構成別の比較・条件・限界](COMPARISON-2026-11-04.md)）。同じ254問のhit@10は、当時の`standard`が128〜132、`clean-legacy`が123、`full-legacy`が165です。現行の`full`は禁止・未確認のHTML検索元を含まないため、この165は現行構成の測定値ではありません。どの数値も検索による参考URL到達率で、回答精度や利用許諾の保証ではありません。**保存メタデータのコミットはv0.28.0のリリースコミットと一致していない**ため、リリースバイナリの再測定値とも断定しません。
+**その後、2026-11-04に当時の構成（`standard`・`clean-legacy`・`full-legacy`）で測定しました**（[構成別の比較・条件・限界](COMPARISON-2026-11-04.md)）。同じ254問のhit@10は、当時の`standard`が128〜132、`clean-legacy`が123、`full-legacy`が165です。現行の`full`はその後エンジン構成・休止制御を更新しているため、この165は現行構成の実測値ではありません。どの数値も検索による参考URL到達率で、回答精度や利用許諾の保証ではありません。**保存メタデータのコミットはv0.28.0のリリースコミットと一致していない**ため、リリースバイナリの再測定値とも断定しません。
 
 新しい比較では、未見の設問、取得時刻、キャッシュ・索引の有無、プロバイダーの利用条件を記録して検証します。
 元の観測は履歴として保存し、[URL照合を修正した再集計](BENCHMARK-RESCORE-2026-11-03.md)も別に公開します。
@@ -237,7 +237,7 @@ third-party source content; operators remain responsible for their use.
 
 ## Optional TinySearch engine
 
-`tinysearch` is disabled in the shipped profiles. To enable it explicitly, set
+`tinysearch` is disabled in `standard` and `clean`, and enabled in `full` (skipped at startup unless `TINYFISH_API_KEY` or the engine's `api_key` is set). To enable it outside `full`, set
 `TINYFISH_API_KEY` (or the engine's `api_key`) and `disabled = false` in its
 `[[engines]]` entry.
 
@@ -246,6 +246,7 @@ TinyFish's web search API for agents. Results use the API's snippets and, when p
 its publication dates. Paging maps pages 1–11 to the API's `page` 0–10, and time ranges map to
 `recency_minutes`. Location and language are not sent, so results default to US/English;
 language and safe-search filters are not advertised. Queries longer than 2,000 characters are cut
-to the API's limit. Requests send `X-TF-Client-Name: rustxng`. This optional adapter does not
-enable TinySearch in Standard, Clean, or Full by default. API access does not grant rights to
-third-party source content; operators remain responsible for their use.
+to the API's limit. Requests send `X-TF-Client-Name: rustxng`. Because TinyFish's terms restrict use
+to internal business use without third-party distribution, review your scope before setting a key.
+API access does not grant rights to third-party source content; operators remain responsible for
+their use.

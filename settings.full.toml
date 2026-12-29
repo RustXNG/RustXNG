@@ -1,12 +1,462 @@
-# Full adds reviewed APIs to Standard. Each additional API is skipped at
-# startup unless the operator supplies a key. Provider terms and charges apply.
-# Use `--profile full` so the Full startup notice is printed; use `--config`
-# only for your own operator override file.
+# RustXNG "full" profile: Standard plus shipped web/HTML scrapers and optional
+# BYOK API engines disabled in Standard for provider-terms or API-key reasons.
+# Local DB/server backends, high-risk sources excluded by policy (annas_archive,
+# kickass, iqiyi), engines requiring operator-specific instance URLs or tokens
+# without a startup key gate (apple_maps, cloudflareai, discourse, github_code,
+# soundcloud, spotify), duplicate regional Bing variants, and braveapi
+# (cache-prohibition conflict) remain disabled unless configured in your own
+# overlay.
 #
 #   rustxng --profile full
+#
+# Engines that require an API key are skipped at startup when their key is
+# unset. Provider terms, rate limits, and charges apply.
 
 [general]
 instance_name = "RustXNG (full)"
+
+[outgoing.host_spacing_overrides]
+"itunes.apple.com" = 3000
+"gitea.com" = 1000
+
+[[engines]]
+name = "duckduckgo"
+disabled = false
+
+[[engines]]
+name = "bing"
+disabled = false
+
+[[engines]]
+name = "brave"
+disabled = false
+
+[[engines]]
+name = "mojeek"
+disabled = false
+
+[[engines]]
+name = "pypi"
+disabled = false
+
+[[engines]]
+name = "docker hub"
+disabled = false
+
+[[engines]]
+name = "cinii"
+disabled = false
+
+[[engines]]
+name = "deezer"
+disabled = false
+
+[[engines]]
+name = "bing news"
+disabled = false
+
+[[engines]]
+name = "nixos wiki"
+disabled = false
+
+[[engines]]
+name = "bitbucket"
+disabled = false
+
+[[engines]]
+name = "etymonline"
+disabled = false
+
+[[engines]]
+name = "free software directory"
+disabled = false
+
+[[engines]]
+name = "fynd"
+disabled = false
+
+[[engines]]
+name = "gentoo"
+disabled = false
+
+[[engines]]
+name = "hoogle"
+disabled = false
+
+[[engines]]
+name = "woxikon.de synonyme"
+disabled = false
+
+[[engines]]
+name = "minecraft wiki"
+disabled = false
+
+[[engines]]
+name = "apple_app_store"
+disabled = false
+
+[[engines]]
+name = "openclipart"
+disabled = false
+
+[[engines]]
+name = "lemmy"
+disabled = false
+
+[[engines]]
+name = "mastodon"
+disabled = false
+
+[[engines]]
+name = "pixabay"
+disabled = false
+
+[[engines]]
+name = "apkmirror"
+disabled = false
+
+[[engines]]
+name = "genius"
+disabled = false
+
+[[engines]]
+name = "imdb"
+disabled = false
+
+[[engines]]
+name = "wallhaven"
+disabled = false
+
+[[engines]]
+name = "500px"
+disabled = false
+
+[[engines]]
+name = "9gag"
+disabled = false
+
+[[engines]]
+name = "findfiles"
+disabled = false
+
+[[engines]]
+name = "naver"
+disabled = false
+
+[[engines]]
+name = "peertube"
+disabled = false
+
+[[engines]]
+name = "pexels"
+disabled = false
+
+[[engines]]
+name = "qwant"
+disabled = false
+
+[[engines]]
+name = "sepiasearch"
+disabled = false
+
+[[engines]]
+name = "tootfinder"
+disabled = false
+
+[[engines]]
+name = "unsplash"
+disabled = false
+
+[[engines]]
+name = "deviantart"
+disabled = false
+
+[[engines]]
+name = "flickr"
+disabled = false
+
+[[engines]]
+name = "giphy"
+disabled = false
+
+[[engines]]
+name = "imgur"
+disabled = false
+
+[[engines]]
+name = "alpinelinux"
+disabled = false
+
+[[engines]]
+name = "duckduckgo_extra"
+disabled = false
+
+[[engines]]
+name = "r1337x"
+disabled = false
+
+[[engines]]
+name = "bing_images"
+disabled = false
+
+[[engines]]
+name = "bing_videos"
+disabled = false
+
+[[engines]]
+name = "bitchute"
+disabled = false
+
+[[engines]]
+name = "bpb"
+disabled = false
+
+# Brave Search API stays disabled here: its general terms restrict storage
+# (transient only, conflicting with response caches), forbid AI evaluation/
+# benchmarking, and require binding end users. Enable only in a private overlay
+# if your plan/order form covers your deployment.
+[[engines]]
+name = "braveapi"
+disabled = true
+
+[[engines]]
+name = "cachy_os"
+disabled = false
+
+[[engines]]
+name = "ccc_media"
+disabled = false
+
+[[engines]]
+name = "core"
+disabled = false
+
+[[engines]]
+name = "r360search_videos"
+disabled = false
+
+[[engines]]
+name = "niconico"
+disabled = false
+
+[[engines]]
+name = "odysee"
+disabled = false
+
+[[engines]]
+name = "rumble"
+disabled = false
+
+[[engines]]
+name = "vimeo"
+disabled = false
+
+[[engines]]
+name = "gitlab"
+disabled = false
+
+# Marginalia Search API. Set api_key in a private overlay (commercial metered key for commercial use).
+[[engines]]
+name = "marginalia"
+disabled = false
+
+[[engines]]
+name = "seznam"
+disabled = false
+
+[[engines]]
+name = "yahoo"
+disabled = false
+
+[[engines]]
+name = "yahoo japan"
+disabled = false
+
+[[engines]]
+name = "yandex"
+disabled = false
+
+[[engines]]
+name = "ebay"
+disabled = false
+
+[[engines]]
+name = "geizhals"
+disabled = false
+
+[[engines]]
+name = "gitea"
+disabled = false
+
+[[engines]]
+name = "openalex"
+disabled = false
+
+[[engines]]
+name = "pkg_go_dev"
+disabled = false
+
+[[engines]]
+name = "sogou_images"
+disabled = false
+
+[[engines]]
+name = "sogou_videos"
+disabled = false
+
+[[engines]]
+name = "sourcehut"
+disabled = false
+
+[[engines]]
+name = "springer"
+disabled = false
+
+[[engines]]
+name = "steam"
+disabled = false
+
+[[engines]]
+name = "swisscows"
+disabled = false
+
+[[engines]]
+name = "www1x"
+disabled = false
+
+[[engines]]
+name = "duden"
+disabled = false
+
+[[engines]]
+name = "fdroid"
+disabled = false
+
+[[engines]]
+name = "flaticon"
+disabled = false
+
+[[engines]]
+name = "jisho"
+disabled = false
+
+[[engines]]
+name = "pinterest"
+disabled = false
+
+[[engines]]
+name = "pixiv"
+disabled = false
+
+[[engines]]
+name = "pubmed"
+disabled = false
+
+[[engines]]
+name = "qiita"
+disabled = false
+
+[[engines]]
+name = "quark"
+disabled = false
+
+[[engines]]
+name = "shopify_stock"
+disabled = false
+
+[[engines]]
+name = "wordnik"
+disabled = false
+
+[[engines]]
+name = "emojipedia"
+disabled = false
+
+[[engines]]
+name = "wolframalpha_api"
+disabled = false
+
+[[engines]]
+name = "currency_convert"
+disabled = false
+
+[[engines]]
+name = "dictzone"
+disabled = false
+
+[[engines]]
+name = "nyaa"
+disabled = false
+
+[[engines]]
+name = "piratebay"
+disabled = false
+
+[[engines]]
+name = "solidtorrents"
+disabled = false
+
+[[engines]]
+name = "tokyotoshokan"
+disabled = false
+
+[[engines]]
+name = "wolframalpha_noapi"
+disabled = false
+
+[[engines]]
+name = "flickr api"
+disabled = false
+
+[[engines]]
+name = "jina"
+disabled = false
+
+[[engines]]
+name = "lib_rs"
+disabled = false
+
+[[engines]]
+name = "duckduckgo_definitions"
+disabled = false
+
+[[engines]]
+name = "grokipedia"
+disabled = false
+
+[[engines]]
+name = "microsoft_learn"
+disabled = false
+
+[[engines]]
+name = "rottentomatoes"
+disabled = false
+
+[[engines]]
+name = "keenable"
+disabled = false
+
+[[engines]]
+name = "astrophysics_data_system"
+disabled = false
+
+[[engines]]
+name = "chatnoir"
+disabled = false
+
+[[engines]]
+name = "deepl"
+disabled = false
+
+# Context.dev Search API. Set CONTEXT_DEV_API_KEY or api_key in a private overlay.
+[[engines]]
+name = "context_dev"
+disabled = false
+
+# Set TINYFISH_API_KEY or api_key in a private overlay.
+[[engines]]
+name = "tinysearch"
+disabled = false
 
 # Exa Search API is paid. Set EXA_API_KEY or api_key in a private overlay.
 [[engines]]
@@ -18,11 +468,6 @@ results_per_page = 10
 content_mode = "highlights"
 content_max_characters = 500
 weight = 2.0
-
-# Context.dev Search API. Set CONTEXT_DEV_API_KEY or api_key in a private overlay.
-[[engines]]
-name = "context_dev"
-disabled = false
 
 # Set PERPLEXITY_API_KEY or api_key in a private overlay.
 [[engines]]
@@ -55,15 +500,22 @@ disabled = false
 name = "firecrawl"
 disabled = false
 
-# Brave Search API stays disabled here: its general terms restrict storage
-# (transient only, conflicting with response caches), forbid AI evaluation/
-# benchmarking, and require binding end users. Enable only in a private overlay
-# if your plan/order form covers your deployment.
 [[engines]]
-name = "braveapi"
-disabled = true
+name = "freesound"
+disabled = false
 
-# Marginalia Search API. Set api_key in a private overlay (commercial metered key for commercial use).
 [[engines]]
-name = "marginalia"
+name = "kagi"
+disabled = false
+
+[[engines]]
+name = "translated"
+disabled = false
+
+[[engines]]
+name = "azure"
+disabled = false
+
+[[engines]]
+name = "yandex_api"
 disabled = false

@@ -8,7 +8,7 @@
 
 | 構成 | 起動 | 中身 |
 | --- | --- | --- |
-| 旧フル版（`full-legacy`） | 当時の `rustxng --profile full`（旧 `settings.full.toml`） | 通常版＋禁止・制限・許諾未確認の検索先（Yahoo、Yahoo! JAPAN、NAVER、Keenable、fynd）。**個人利用でも規約は適用され、適切な許諾なしに禁止された取得方式は利用できない**。現在の `full` はこれら5件を含めず、審査済み BYOK/API 検索元のみを追加する構成です（[プロバイダー監査](PROVIDERS.md)） |
+| 旧フル版（`full-legacy`） | 当時の `rustxng --profile full`（旧 `settings.full.toml`） | 通常版＋禁止・制限・許諾未確認の検索先（Yahoo、Yahoo! JAPAN、NAVER、Keenable、fynd）。**個人利用でも規約は適用され、適切な許諾なしに禁止された取得方式は利用できない**。現行の `full` はその後エンジン構成・休止制御・BYOK API 群を更新した別構成です（[プロバイダー監査](PROVIDERS.md)） |
 | 通常版（既定） | `rustxng`（`settings.toml`） | キー不要でアクセス拒否の少ない検索先が中心 |
 | 旧クリーン版（`clean-legacy`） | 当時の `rustxng --profile clean`（旧 `settings.clean.toml`） | 公開APIの許可リストと自前クロール索引。**各APIの利用条件・再配布の許諾を一律に保証するものではない**。現在の`clean`は外部APIを使わないローカル索引専用構成で、この構成とは別物です（[CLEAN-PROFILE.md](CLEAN-PROFILE.md)） |
 
