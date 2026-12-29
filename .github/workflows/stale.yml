@@ -1,4 +1,4 @@
-name: stale
+name: Stale Cleanup
 on:
   schedule:
     - cron: '37 3 * * *'

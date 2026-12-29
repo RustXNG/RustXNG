@@ -1,4 +1,4 @@
-name: release
+name: Release
 
 on:
   push:
@@ -44,6 +44,7 @@ permissions:
 
 env:
   PYTHONUTF8: "1"
+  CARGO_INCREMENTAL: "0"
   RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
   DRY_RUN: ${{ inputs.dry_run || false }}
   SOURCE_REF: ${{ inputs.source_ref || '' }}
@@ -92,7 +93,7 @@ jobs:
               if python3 tools/release_tools.py ci-gate --tag "$RELEASE_TAG" --sha "$sha" --repository "$GITHUB_REPOSITORY" --runs "$RUNNER_TEMP/ci-runs.json"; then
                 break
               fi
-              if jq -e '[.workflow_runs[] | select(.name == "ci" and .head_branch == "main" and .event == "push" and .status == "completed" and .conclusion != "success")] | length > 0' "$RUNNER_TEMP/ci-runs.json" > /dev/null; then
+              if jq -e '[.workflow_runs[] | select((.name == "CI" or .name == "ci") and .head_branch == "main" and .event == "push" and .status == "completed" and .conclusion != "success")] | length > 0' "$RUNNER_TEMP/ci-runs.json" > /dev/null; then
                 echo 'main CI for the release commit completed without success' >&2
                 exit 1
               fi
@@ -181,7 +182,7 @@ jobs:
       - name: Check ARM64 slim build
         if: matrix.slim_check
         working-directory: source
-        run: cargo build --locked --no-default-features --target ${{ matrix.target }}
+        run: cargo check --locked --no-default-features --target ${{ matrix.target }}
       - name: Verify binary architecture and version
         shell: bash
         env:
@@ -379,8 +380,23 @@ jobs:
           path: dist/*
           retention-days: 7
 
+  container-build:
+    # Builds, smokes, and stages amd64+arm64 images in parallel with binary builds;
+    # does not publish the immutable version tag until stage succeeds.
+    needs: [plan]
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/docker.yml
+    with:
+      tag: ${{ inputs.tag || github.ref_name }}
+      source_ref: ${{ needs.plan.outputs.sha }}
+      dry_run: ${{ inputs.dry_run || false }}
+      phase: build
+
   container:
-    needs: [plan, stage]
+    needs: [plan, stage, container-build]
+    if: ${{ !inputs.dry_run }}
     permissions:
       contents: read
       packages: write
@@ -390,7 +406,8 @@ jobs:
     with:
       tag: ${{ inputs.tag || github.ref_name }}
       source_ref: ${{ needs.plan.outputs.sha }}
-      dry_run: ${{ inputs.dry_run || false }}
+      dry_run: false
+      phase: manifest
 
   publish:
     needs: [plan, stage, container]

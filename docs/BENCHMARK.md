@@ -6,7 +6,7 @@ RustXNG と上流 SearXNG（Python）を同じマシンで並べて測った結�
 
 ## 現在の CI の範囲（2026-11-16）
 
-`nightly-bench`（`nightly-offline`）は外部プロバイダーへ問い合わせず、保存済みフィクスチャの再集計と
+`nightly-bench`（`Nightly Checks`）は外部プロバイダーへ問い合わせず、保存済みフィクスチャの再集計と
 台帳整合だけを検証します。かつて nightly で 100 問を実行し `tools/check_bench.py` の下限で落とす
 設計は、プロバイダー除外と利用条件の見直しにより停止しています。`check_bench.py` は現在、
 新しく取得した評価 JSON に対する手動・任意 CI のゲートとして残しています。

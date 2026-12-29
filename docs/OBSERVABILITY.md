@@ -157,9 +157,9 @@ sum(rate(searxng_search_duration_seconds_sum[5m]))
 
 ## GitHub Actions による運用監視
 
-`maintenance` は毎日 06:17 JST と main への push 時に実行します。月曜と手動実行時には
+`Maintenance`（`.github/workflows/maintenance.yml`）は毎日 06:17 JST と `main` への push 時に実行します。月曜と手動実行時には
 Actions の Summary に未解決の Issue と PR を最大 100 件掲載します。
-夜間評価とセキュリティ監査は直近の定期実行が 2 回連続で失敗すると
+`Nightly Checks` と `Security Audit` は直近の定期実行が 2 回連続で失敗すると
 Issue を作成し、次の成功を確認すると自動で閉じます。
 定期実行そのものが 3 日以上ない場合も、別の Issue で知らせます。
 手動実行でも同じ判定と Issue 更新を行います。
@@ -174,7 +174,7 @@ Issue を作成し、次の成功を確認すると自動で閉じます。
 - 取得失敗中は既存のエンジン障害を解決扱いにしません。復旧は次の正常な観測で判定します。
 - 公開 Issue には URL、個別のエンジン名、検索内容を掲載しません。
 
-`retry-ci` は同一リポジトリの `ci` と `release-please` で実行結果が `failure`
+`CI Auto-Retry`（`.github/workflows/retry-ci.yml`）は同一リポジトリの `CI` と `Release Automation` で実行結果が `failure`
 または `startup_failure` となり、`run_attempt <= 3` かつ失敗・キャンセルされたジョブが
 すべてステップ開始前またはランナー準備（`Set up job`）で停止した場合に、
 失敗ジョブを再実行します。実行結果全体が `cancelled` の場合（後続コミットによる自動キャンセルや

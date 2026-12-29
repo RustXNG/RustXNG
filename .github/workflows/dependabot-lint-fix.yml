@@ -1,4 +1,4 @@
-name: dependabot-lint-fix
+name: Dependabot Autofix
 
 on:
   pull_request:
@@ -6,6 +6,9 @@ on:
 
 permissions:
   contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
 
 concurrency:
   group: dependabot-lint-fix-${{ github.event.pull_request.number }}

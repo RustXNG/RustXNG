@@ -1,9 +1,23 @@
-name: CodeQL quality
+name: Code Quality
 
 on:
   push:
     branches: [main]
   pull_request:
+    paths:
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'build.rs'
+      - 'src/**'
+      - 'tests/**'
+      - 'examples/**'
+      - 'fuzz/**'
+      - 'bench/**'
+      - 'crates/**'
+      - 'sdk/**'
+      - 'site/**'
+      - 'tools/**'
+      - '.github/workflows/code-quality.yml'
   schedule:
     - cron: '17 4 * * 3'
   workflow_dispatch:
@@ -17,7 +31,7 @@ concurrency:
 
 jobs:
   quality:
-    name: CodeQL quality (${{ matrix.language }})
+    name: CodeQL (${{ matrix.language }})
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:

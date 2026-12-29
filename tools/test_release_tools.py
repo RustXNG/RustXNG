@@ -133,9 +133,10 @@ class ReleasePolicyTests(unittest.TestCase):
         self.assertEqual(len(asset_names('v'+cargo_version, [item['target'] for item in targets])), 14)
 
     def test_only_exact_trusted_main_push_ci_can_release(self):
-        run = dict(name='ci', head_sha='a', head_branch='main', event='push', conclusion='success', head_repository={'full_name': 'o/r'})
+        run = dict(name='CI', head_sha='a', head_branch='main', event='push', conclusion='success', head_repository={'full_name': 'o/r'})
         self.assertTrue(ci_gate([run], 'a', 'o/r'))
-        for key, value in [('head_sha', 'b'), ('event', 'pull_request'), ('head_branch', 'other'), ('conclusion', 'failure')]:
+        self.assertTrue(ci_gate([{**run, 'name': 'ci'}], 'a', 'o/r'))
+        for key, value in [('name', 'Other'), ('head_sha', 'b'), ('event', 'pull_request'), ('head_branch', 'other'), ('conclusion', 'failure')]:
             self.assertFalse(ci_gate([{**run, key: value}], 'a', 'o/r'))
         self.assertFalse(ci_gate([run], 'a', 'other/repo'))
 

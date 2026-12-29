@@ -133,7 +133,7 @@ def check_binary(path: Path, target: str, tag: str, native: bool) -> None:
 
 
 def ci_gate(runs: list[dict], sha: str, repository: str) -> bool:
-    return any(r.get('name') == 'ci' and r.get('head_sha') == sha and r.get('head_branch') == 'main'
+    return any(r.get('name') in ('CI', 'ci') and r.get('head_sha') == sha and r.get('head_branch') == 'main'
                and r.get('event') == 'push' and r.get('conclusion') == 'success'
                and r.get('head_repository', {}).get('full_name') == repository for r in runs)
 

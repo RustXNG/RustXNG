@@ -1,8 +1,8 @@
-name: dependabot-lint-apply
+name: Dependabot Autofix Apply
 
 on:
   workflow_run:
-    workflows: [dependabot-lint-fix]
+    workflows: [Dependabot Autofix]
     types: [completed]
 
 permissions:

@@ -1,8 +1,8 @@
-name: release-please
+name: Release Automation
 
 on:
   workflow_run:
-    workflows: [ci]
+    workflows: [CI]
     types: [completed]
     branches: [main]
   workflow_dispatch:
@@ -17,6 +17,7 @@ concurrency:
 
 jobs:
   prepare:
+    name: Prepare Release or PR
     if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -48,6 +49,8 @@ jobs:
         with:
           ref: ${{ steps.current.outputs.sha }}
           persist-credentials: false
+      # Draft creation intentionally uses the default GITHUB_TOKEN so release_state.py
+      # can verify github-actions[bot] authorship on pending drafts.
       - uses: googleapis/release-please-action@668c1de704f17c706ec89857d41bc761a4835d9a # v5.0.2
         id: release
         if: steps.current.outputs.ready == 'true'
@@ -77,15 +80,19 @@ jobs:
           else
             echo 'A newer main is waiting for CI; skip PR preparation.'
           fi
+      # Optional RELEASE_PLEASE_TOKEN (GitHub App or scoped PAT with contents+pull-requests write)
+      # lets release PRs trigger CI and auto-merge without manual workflow approval.
       - uses: googleapis/release-please-action@668c1de704f17c706ec89857d41bc761a4835d9a # v5.0.2
         if: steps.baseline.outputs.ready == 'true'
         with:
+          token: ${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
           target-branch: main
           skip-github-release: true
 
   publish:
+    name: Publish Release
     needs: prepare
     if: needs.prepare.outputs.created == 'true'
     permissions:

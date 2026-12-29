@@ -1,5 +1,7 @@
+# syntax=docker/dockerfile:1
 # Build stage: templates and static files are embedded at compile time.
 FROM rust:1.100.1-slim-bookworm AS build
+ARG TARGETARCH=default
 WORKDIR /app
 COPY Cargo.toml Cargo.lock build.rs ./
 COPY settings.toml settings.full.toml settings.clean.toml ./
@@ -7,7 +9,12 @@ COPY src ./src
 COPY templates ./templates
 COPY static ./static
 COPY data ./data
-RUN cargo build --release --locked
+RUN --mount=type=cache,id=rustxng-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,id=rustxng-cargo-git,target=/usr/local/cargo/git,sharing=locked \
+    --mount=type=cache,id=rustxng-target-${TARGETARCH},target=/app/target,sharing=locked \
+    cargo build --release --locked \
+    && mkdir -p /out \
+    && cp /app/target/release/rustxng /app/target/release/rustxng-index /app/target/release/rustxng-wikidump /out/
 
 # Runtime stage
 FROM debian:bookworm-slim
@@ -16,7 +23,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --system --uid 10001 --create-home searxng
 WORKDIR /app
-COPY --chmod=755 --from=build /app/target/release/rustxng /app/target/release/rustxng-index /app/target/release/rustxng-wikidump /usr/local/bin/
+COPY --chmod=755 --from=build /out/rustxng /out/rustxng-index /out/rustxng-wikidump /usr/local/bin/
 # The defaults and the profiles (--profile) are built into the binary. This
 # file only holds overrides; mount your own over it.
 RUN printf '%s\n' '# Overrides laid over the built-in defaults and the chosen --profile.' \

@@ -1,4 +1,4 @@
-name: container-release
+name: Container Build
 
 on:
   workflow_call:
@@ -12,6 +12,9 @@ on:
       dry_run:
         type: boolean
         default: true
+      phase:
+        type: string
+        default: all
     outputs:
       image:
         value: ${{ jobs.manifest.outputs.image }}
@@ -27,6 +30,7 @@ env:
 
 jobs:
   build:
+    if: ${{ inputs.phase != 'manifest' }}
     strategy:
       fail-fast: false
       matrix:
@@ -99,7 +103,7 @@ jobs:
 
   manifest:
     needs: build
-    if: ${{ !inputs.dry_run }}
+    if: ${{ always() && !inputs.dry_run && (inputs.phase == 'manifest' || (inputs.phase == 'all' && needs.build.result == 'success')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:

@@ -8,6 +8,7 @@ for a quick start, then use this index.
 - [STABILITY.md](STABILITY.md): the v1.0.0 public contract freeze (HTTP API, MCP tools, CLI, settings schema, index schema v4), SemVer and deprecation policy
 - [ARCHITECTURE.md](ARCHITECTURE.md): request flow, query understanding, adaptive routing, hybrid ranking, local index, crawler, content intelligence, research/evidence, trust and SSRF boundaries
 - [OPERATIONS.md](OPERATIONS.md): deployment, security checklist, monitoring, index runbook, graceful shutdown, disaster recovery, building and releasing without GitHub
+- [MAINTAINING.md](MAINTAINING.md): repository maintainer runbook (workflows, Mergify, automated releases, security baseline, recovery)
 - [SUPPORT.md](SUPPORT.md): platform and runtime support matrix (what is locally verified vs CI/release verified)
 - [CLI.md](CLI.md): full reference for `rustxng`, `rustxng-index`, `rustxng-wikidump` — flags, profiles, environment variables, exit codes
 - [MIGRATION.md](MIGRATION.md): upgrading from 0.x (0.40–0.70) to 1.0.0

@@ -121,5 +121,6 @@ SPDX headers are encouraged for new source files.
 ## Releases and CI
 
 Use Conventional Commit titles for squash-merged PRs (`fix:`, `feat:`, `feat!:`).
-The release bot opens a version/changelog PR after successful main CI. Merging that reviewed PR starts the verified release pipeline.
-See [release and CI operations](docs/RELEASING.md) for dry runs, recovery, artifacts and remaining platform limits.
+Branch protection gates merges on `CI Gate` (from `.github/workflows/ci.yml`), which runs path-filtered checks on PRs and full verification on `main`.
+After successful `main` CI, `Release Automation` opens a version/changelog PR that Mergify automatically squash-merges once `CI Gate` passes (unless a maintainer applies `merge:hold`), triggering the verified `Release` pipeline.
+See [release and CI operations](docs/RELEASING.md) and the [maintainer operations guide](docs/MAINTAINING.md) for dry runs, recovery, artifacts, and day-to-day maintenance.

@@ -3,51 +3,7 @@
     "strict": true,
     "checks": [
       {
-        "context": "test (ubuntu-latest)",
-        "app_id": 15368
-      },
-      {
-        "context": "test (macos-latest)",
-        "app_id": 15368
-      },
-      {
-        "context": "test (windows-latest)",
-        "app_id": 15368
-      },
-      {
-        "context": "no-default-features",
-        "app_id": 15368
-      },
-      {
-        "context": "msrv",
-        "app_id": 15368
-      },
-      {
-        "context": "docker",
-        "app_id": 15368
-      },
-      {
-        "context": "linux-arm64",
-        "app_id": 15368
-      },
-      {
-        "context": "workflow-lint",
-        "app_id": 15368
-      },
-      {
-        "context": "security / audit",
-        "app_id": 15368
-      },
-      {
-        "context": "docker-arm64",
-        "app_id": 15368
-      },
-      {
-        "context": "mysql-integration",
-        "app_id": 15368
-      },
-      {
-        "context": "sdk",
+        "context": "CI Gate",
         "app_id": 15368
       }
     ]

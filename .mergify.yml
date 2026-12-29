@@ -10,9 +10,6 @@ merge_protections_settings:
     - -draft
     - -conflict
     - -closed
-    - '-title ~= (?i)^chore\(.*\): release'
-    - -body ~= (?i)generated with \[Release Please\]
-    - -head ~= (?i)^release-please(?:[-/]|$)
     - -label = merge:hold
     - -label = needs-design
     - -label = needs-ci
@@ -20,26 +17,25 @@ merge_protections_settings:
     - "#review-threads-unresolved = 0"
     - or:
         - author = sahenjp
+        - author = RNA4219
+        - author = eightman999
         - author = dependabot[bot]
         - approved-reviews-by = sahenjp
+        - approved-reviews-by = RNA4219
+        - approved-reviews-by = eightman999
+        - approved-reviews-by = @RustXNG/maintainers
+        - and:
+            - -from-fork
+            - author = github-actions[bot]
+            - head ~= ^release-please--branches--main(?:--components--rustxng)?$
+            - "label = autorelease: pending"
 
 merge_protections:
   - name: required-ci
     if:
       - base = main
     success_conditions:
-      - check-success = test (ubuntu-latest)
-      - check-success = test (macos-latest)
-      - check-success = test (windows-latest)
-      - check-success = no-default-features
-      - check-success = msrv
-      - check-success = docker
-      - check-success = linux-arm64
-      - check-success = workflow-lint
-      - check-success = security / audit
-      - check-success = docker-arm64
-      - check-success = mysql-integration
-      - check-success = sdk
+      - check-success = CI Gate
 
 queue_rules:
   - name: main
@@ -53,9 +49,6 @@ queue_rules:
       - -draft
       - -conflict
       - -closed
-      - '-title ~= (?i)^chore\(.*\): release'
-      - -body ~= (?i)generated with \[Release Please\]
-      - -head ~= (?i)^release-please(?:[-/]|$)
       - -label = merge:hold
       - -label = needs-design
       - -label = needs-ci
@@ -63,8 +56,18 @@ queue_rules:
       - "#review-threads-unresolved = 0"
       - or:
           - author = sahenjp
+          - author = RNA4219
+          - author = eightman999
           - author = dependabot[bot]
           - approved-reviews-by = sahenjp
+          - approved-reviews-by = RNA4219
+          - approved-reviews-by = eightman999
+          - approved-reviews-by = @RustXNG/maintainers
+          - and:
+              - -from-fork
+              - author = github-actions[bot]
+              - head ~= ^release-please--branches--main(?:--components--rustxng)?$
+              - "label = autorelease: pending"
 
 priority_rules:
   - name: fast

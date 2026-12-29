@@ -1,4 +1,4 @@
-name: maintenance
+name: Maintenance
 on:
   # Stopped schedules cannot report themselves, so pushes check them too.
   push:
