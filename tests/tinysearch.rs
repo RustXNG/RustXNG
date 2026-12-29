@@ -154,7 +154,7 @@ fn parses_results_dates_empty_and_failure_responses() {
     assert!(!err.contains("secret"));
 }
 #[test]
-fn shipped_engine_stays_disabled() {
+fn shipped_engine_is_key_gated_in_unified_defaults() {
     let settings = Settings::defaults();
-    assert_eq!(settings.engine("tinysearch").unwrap().disabled, Some(true));
+    assert_eq!(settings.engine("tinysearch").unwrap().disabled, Some(false));
 }

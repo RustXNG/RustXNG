@@ -83,29 +83,18 @@ pub struct SetupReport {
 }
 
 fn profile_choices() -> Vec<ProfileChoiceInfo> {
-    vec![
-        ProfileChoiceInfo {
-            name: "standard",
-            default: true,
-            summary: "45 keyless entries (documented API/RSS/JSON sources plus built-in docs catalog and identifier resolver). No API keys required.",
-            requires_api_keys: false,
-        },
-        ProfileChoiceInfo {
-            name: "full",
-            default: false,
-            summary: "All standard sources plus all web/HTML and optional BYOK API engines disabled in standard (key-gated APIs are skipped until keys are set; provider terms apply).",
-            requires_api_keys: false,
-        },
-    ]
+    vec![ProfileChoiceInfo {
+        name: "default",
+        default: true,
+        summary: "Unified RustXNG provider set: shipped web engines, specialist APIs, built-in docs catalog, and optional BYOK API providers (key-gated APIs are skipped until keys are set).",
+        requires_api_keys: false,
+    }]
 }
 
 fn profile_summary(profile: Profile) -> &'static str {
     match profile {
-        Profile::Standard => {
-            "45 keyless entries (documented API/RSS/JSON sources + local docs catalog). No API keys required."
-        }
-        Profile::Full => {
-            "standard + all web/HTML and optional BYOK API engines (key-gated APIs skipped until keys are set; provider terms apply)."
+        Profile::Standard | Profile::Full => {
+            "Unified RustXNG provider set: web engines, specialist APIs, built-in docs catalog, and optional BYOK APIs."
         }
         Profile::Clean => {
             "Local prebuilt crawl and Wikipedia dump indexes only (no external search)."
@@ -113,106 +102,49 @@ fn profile_summary(profile: Profile) -> &'static str {
     }
 }
 
-/// Parses a profile choice from interactive or piped input.
+/// Parses a profile choice from legacy interactive or piped input.
 pub fn parse_profile_choice(input: &str, default: Profile) -> Result<Profile, String> {
     match input.trim().to_ascii_lowercase().as_str() {
         "" => Ok(default),
-        "1" | "s" | "standard" | "default" | "normal" => Ok(Profile::Standard),
-        "2" | "f" | "full" => Ok(Profile::Full),
+        "1" | "2" | "s" | "f" | "standard" | "default" | "normal" | "full" => Ok(Profile::Full),
         "3" | "c" | "clean" => Ok(Profile::Clean),
         other => Err(format!(
-            "invalid choice {other:?}: enter 1/standard or 2/full (or --profile clean)"
+            "invalid choice {other:?}: enter default (or --profile clean for local-only)"
         )),
     }
 }
 
-/// Selects a profile interactively when unspecified, without blocking non-TTY callers.
+/// Resolves the effective setup mode without prompting for deprecated profiles.
 pub fn resolve_profile(
     explicit: Option<Profile>,
     env_profile: Option<Profile>,
-    yes: bool,
-    is_tty: bool,
-    stdin: &mut impl BufRead,
-    prompt_out: &mut impl Write,
+    _yes: bool,
+    _is_tty: bool,
+    _stdin: &mut impl BufRead,
+    _prompt_out: &mut impl Write,
 ) -> Result<Profile, String> {
-    if let Some(profile) = explicit {
-        return Ok(profile);
-    }
-    let default = env_profile.unwrap_or(Profile::Standard);
-    if yes {
-        return Ok(default);
-    }
-    if !is_tty {
-        let mut line = String::new();
-        let read = stdin
-            .read_line(&mut line)
-            .map_err(|err| format!("failed to read profile choice from stdin: {err}"))?;
-        if read == 0 {
-            return Ok(default);
-        }
-        return parse_profile_choice(&line, default);
-    }
-
-    let _ = writeln!(prompt_out, "RustXNG setup — choose a search profile:");
-    let _ = writeln!(
-        prompt_out,
-        "  [1] standard{} — keyless documented API/RSS/JSON sources + local docs catalog (no API keys required)",
-        if default == Profile::Standard {
-            " (default)"
-        } else {
-            ""
-        }
-    );
-    let _ = writeln!(
-        prompt_out,
-        "  [2] full{}     — standard + shipped web/HTML scrapers and optional BYOK API providers (key-gated APIs skipped until keys are set; provider terms apply)",
-        if default == Profile::Full {
-            " (default)"
-        } else {
-            ""
-        }
-    );
-
-    for attempt in 0..3 {
-        let _ = write!(
-            prompt_out,
-            "Select profile [1=standard, 2=full] (default: {}): ",
-            default.name()
-        );
-        let _ = prompt_out.flush();
-        let mut line = String::new();
-        let read = stdin
-            .read_line(&mut line)
-            .map_err(|err| format!("failed to read profile choice: {err}"))?;
-        if read == 0 {
-            return Ok(default);
-        }
-        match parse_profile_choice(&line, default) {
-            Ok(profile) => return Ok(profile),
-            Err(err) if attempt < 2 => {
-                let _ = writeln!(prompt_out, "{err}");
-            }
-            Err(err) => return Err(err),
-        }
-    }
-    unreachable!("loop returns on third attempt")
+    Ok(explicit.or(env_profile).unwrap_or(Profile::Full))
 }
 
 /// Renders a minimal operator override TOML file for `rustxng setup --config`.
 pub fn render_starter_config(profile: Profile, bind: &str, port: u16) -> String {
     let bind_toml = toml::Value::String(bind.to_owned()).to_string();
+    let start_cmd = if profile == Profile::Clean {
+        "rustxng --profile clean --config <this-file>"
+    } else {
+        "rustxng --config <this-file>"
+    };
     let mut out = format!(
         "# RustXNG operator configuration generated by `rustxng setup`.\n\
-         # Start with: rustxng --profile {profile_name} --config <this-file>\n\
-         # Or set RUSTXNG_PROFILE={profile_name} and SEARXNG_SETTINGS_PATH=<this-file>.\n\n\
+         # Start with: {start_cmd}\n\
+         # Or set SEARXNG_SETTINGS_PATH=<this-file>.\n\n\
          [server]\n\
          bind_address = {bind_toml}\n\
          port = {port}\n",
-        profile_name = profile.name(),
     );
-    if profile == Profile::Full {
+    if profile != Profile::Clean {
         out.push_str(
-            "\n# Optional BYOK API keys for the `full` profile (set as environment variables;\n\
+            "\n# Optional BYOK API keys (set as environment variables;\n\
              # providers without a key are skipped at startup; see docs/PROVIDERS.md):\n\
              #   EXA_API_KEY, CONTEXT_DEV_API_KEY, PERPLEXITY_API_KEY, LINKUP_API_KEY,\n\
              #   DEEPSEEK_API_KEY, TAVILY_API_KEY, SERPER_API_KEY, FIRECRAWL_API_KEY\n",
@@ -313,7 +245,7 @@ pub fn run(
         searcher.wiki_index.is_some(),
     );
 
-    let optional_api_keys = if profile == Profile::Full {
+    let optional_api_keys = if profile != Profile::Clean {
         FULL_API_KEY_ENVS
             .iter()
             .map(|&(engine, env)| OptionalApiKeyStatus {
@@ -327,34 +259,35 @@ pub fn run(
     };
 
     let config_path_str = effective_config.map(|p| p.display().to_string());
-    let mut mcp_args = vec![
-        "mcp".to_owned(),
-        "--profile".to_owned(),
-        profile.name().to_owned(),
-    ];
+    let mut mcp_args = vec!["mcp".to_owned()];
+    if profile == Profile::Clean {
+        mcp_args.push("--profile".to_owned());
+        mcp_args.push("clean".to_owned());
+    }
     if let Some(path) = &config_path_str {
         mcp_args.push("--config".to_owned());
         mcp_args.push(path.clone());
     }
 
+    let profile_flag = if profile == Profile::Clean {
+        " --profile clean"
+    } else {
+        ""
+    };
     let config_flag = config_path_str
         .as_deref()
         .map(|p| format!(" --config {}", shell_quote(p)))
         .unwrap_or_default();
     let serve = if config_written {
-        format!("rustxng --profile {}{config_flag}", profile.name())
+        format!("rustxng{profile_flag}{config_flag}")
     } else {
         format!(
-            "rustxng --profile {}{config_flag} --bind {} --port {port}",
-            profile.name(),
+            "rustxng{profile_flag}{config_flag} --bind {} --port {port}",
             shell_quote(&bind),
         )
     };
-    let mcp = format!("rustxng mcp --profile {}{config_flag}", profile.name());
-    let check_config = format!(
-        "rustxng --check-config --profile {}{config_flag}",
-        profile.name()
-    );
+    let mcp = format!("rustxng mcp{profile_flag}{config_flag}");
+    let check_config = format!("rustxng --check-config{profile_flag}{config_flag}");
     let healthz = format!("curl --fail {base_url}/healthz");
     let readyz = format!("curl --fail {base_url}/readyz");
     let verify_search = format!(
@@ -362,10 +295,12 @@ pub fn run(
     );
 
     let mut env_map = serde_json::Map::new();
-    env_map.insert(
-        "RUSTXNG_PROFILE".into(),
-        serde_json::Value::String(profile.name().to_owned()),
-    );
+    if profile == Profile::Clean {
+        env_map.insert(
+            "RUSTXNG_PROFILE".into(),
+            serde_json::Value::String("clean".to_owned()),
+        );
+    }
     if let Some(path) = &config_path_str {
         env_map.insert(
             "SEARXNG_SETTINGS_PATH".into(),
@@ -436,7 +371,7 @@ pub fn write_text_report(report: &SetupReport, out: &mut impl Write) -> io::Resu
     if !report.optional_api_keys.is_empty() {
         writeln!(
             out,
-            "\nOptional BYOK API keys (full profile; unset providers are skipped):"
+            "\nOptional BYOK API keys (unset providers are skipped at startup):"
         )?;
         for item in &report.optional_api_keys {
             let status = if item.configured { "set" } else { "not set" };
@@ -472,87 +407,38 @@ mod tests {
     use std::io::Cursor;
 
     #[test]
-    fn resolves_standard_and_full_across_tty_pipe_and_yes_modes() {
+    fn resolves_unified_default_without_prompting() {
         let mut err = Vec::new();
         assert_eq!(
             resolve_profile(None, None, false, false, &mut Cursor::new(b""), &mut err).unwrap(),
-            Profile::Standard
+            Profile::Full
         );
         assert_eq!(
+            resolve_profile(None, None, false, true, &mut Cursor::new(b""), &mut err).unwrap(),
+            Profile::Full
+        );
+        assert!(err.is_empty());
+        assert_eq!(
             resolve_profile(
-                None,
+                Some(Profile::Clean),
                 None,
                 false,
-                false,
-                &mut Cursor::new(b"full\n"),
+                true,
+                &mut Cursor::new(b""),
                 &mut err
             )
             .unwrap(),
+            Profile::Clean
+        );
+        assert_eq!(
+            parse_profile_choice("standard", Profile::Full).unwrap(),
             Profile::Full
         );
         assert_eq!(
-            resolve_profile(None, None, false, true, &mut Cursor::new(b"2\n"), &mut err).unwrap(),
+            parse_profile_choice("full", Profile::Full).unwrap(),
             Profile::Full
         );
-        let prompt = String::from_utf8(err).unwrap();
-        assert!(prompt.contains("[1] standard"));
-        assert!(prompt.contains("[2] full"));
-
-        let mut err2 = Vec::new();
-        assert_eq!(
-            resolve_profile(
-                Some(Profile::Full),
-                None,
-                false,
-                true,
-                &mut Cursor::new(b""),
-                &mut err2
-            )
-            .unwrap(),
-            Profile::Full
-        );
-        assert!(err2.is_empty());
-
-        let mut err3 = Vec::new();
-        assert_eq!(
-            resolve_profile(
-                None,
-                Some(Profile::Full),
-                true,
-                true,
-                &mut Cursor::new(b""),
-                &mut err3
-            )
-            .unwrap(),
-            Profile::Full
-        );
-        assert!(err3.is_empty());
-    }
-
-    #[test]
-    fn rejects_invalid_choice_after_retries() {
-        let mut err = Vec::new();
-        let res = resolve_profile(
-            None,
-            None,
-            false,
-            true,
-            &mut Cursor::new(b"bogus\nnope\nstillbad\n"),
-            &mut err,
-        );
-        assert!(res.is_err());
-
-        let mut err2 = Vec::new();
-        let recovered = resolve_profile(
-            None,
-            None,
-            false,
-            true,
-            &mut Cursor::new(b"bogus\n2\n"),
-            &mut err2,
-        )
-        .unwrap();
-        assert_eq!(recovered, Profile::Full);
+        assert!(parse_profile_choice("bogus", Profile::Full).is_err());
     }
 
     #[test]
@@ -562,7 +448,7 @@ mod tests {
         let mut err = Vec::new();
         let report = run(
             SetupOptions {
-                profile: Some(Profile::Full),
+                profile: None,
                 config: Some(config_path.clone()),
                 bind: Some("127.0.0.1".into()),
                 port: Some(29555),
@@ -577,12 +463,13 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(report.profile, "full");
+        assert_eq!(report.profile, "default");
         assert!(report.ready);
         assert!(report.config_written);
         assert_eq!(report.port, 29555);
         assert!(!report.optional_api_keys.is_empty());
-        assert!(report.commands.mcp.contains("--profile full"));
+        assert!(!report.commands.mcp.contains("--profile"));
+        assert!(!report.commands.serve.contains("--profile"));
         let written = std::fs::read_to_string(&config_path).unwrap();
         assert!(written.contains("port = 29555"));
         assert!(written.contains("EXA_API_KEY"));
@@ -590,7 +477,7 @@ mod tests {
         // Second run without --force refuses to overwrite existing config.
         let second = run(
             SetupOptions {
-                profile: Some(Profile::Standard),
+                profile: None,
                 config: Some(config_path.clone()),
                 bind: None,
                 port: None,
@@ -608,7 +495,7 @@ mod tests {
         // --force overwrites cleanly.
         let third = run(
             SetupOptions {
-                profile: Some(Profile::Standard),
+                profile: Some(Profile::Clean),
                 config: Some(config_path),
                 bind: None,
                 port: None,
@@ -622,14 +509,14 @@ mod tests {
             &mut err,
         )
         .unwrap();
-        assert_eq!(third.profile, "standard");
+        assert_eq!(third.profile, "clean");
         assert!(third.optional_api_keys.is_empty());
 
         // Invalid bind address fails before touching disk.
         let bad_path = dir.path().join("should-not-exist.toml");
         let bad = run(
             SetupOptions {
-                profile: Some(Profile::Standard),
+                profile: None,
                 config: Some(bad_path.clone()),
                 bind: Some("not-an-ip".into()),
                 port: None,

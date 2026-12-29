@@ -91,10 +91,10 @@ impl Engine for Naver {
             };
             pairs.push(("nso", format!("p:{value}")));
         }
-        Ok(EngineRequest::get(format!(
-            "{BASE_URL}/search.naver?{}",
-            query_string(&pairs)
-        )))
+        Ok(
+            EngineRequest::get(format!("{BASE_URL}/search.naver?{}", query_string(&pairs)))
+                .header("Accept-Language", "ko-KR,ko;q=0.9,en;q=0.4"),
+        )
     }
 
     fn parse(
@@ -102,15 +102,22 @@ impl Engine for Naver {
         response: &EngineResponse,
         _query: &Query,
     ) -> Result<Vec<EngineItem>, EngineError> {
-        let html = parse_html(&response.text());
+        let body = response.text();
+        let blocked = || {
+            body.contains("비정상적인 접근")
+                || body.contains("보안문자")
+                || body.to_ascii_lowercase().contains("captcha")
+        };
         let mut results = Vec::new();
         if self.categ != "general" {
-            return Ok(results);
+            return if blocked() {
+                Err(EngineError::Captcha)
+            } else {
+                Ok(results)
+            };
         }
-        let Ok(items) = select_elements(&html, "div[class~='fds-web-normal-doc-root']") else {
-            return Ok(results);
-        };
-        for item in items {
+        let html = parse_html(&body);
+        for item in select_elements(&html, "div[class~='fds-web-normal-doc-root']")? {
             let title = text_of(item, TITLE).unwrap_or_default();
             // A block can start with the site profile link (for example
             // `https://github.com/`); the document link is the anchor around the title.
@@ -121,7 +128,7 @@ impl Engine for Naver {
             let Some(href) = link.and_then(|link| attr(link, "href")) else {
                 continue;
             };
-            if !href.starts_with("http") || href.contains("keep.naver.com") {
+            if !is_http_url(&href) || href.contains("keep.naver.com") {
                 continue;
             }
             if title.is_empty() {
@@ -139,6 +146,30 @@ impl Engine for Naver {
                 builder = builder.thumbnail(thumbnail);
             }
             results.push(builder.build());
+        }
+        if results.is_empty() {
+            for link in select_elements(&html, "a.link_tit, a.total_tit, div.total_wrap h3 a")? {
+                let Some(href) = attr(link, "href") else {
+                    continue;
+                };
+                let title = text(link);
+                if title.is_empty() || !is_http_url(&href) || href.contains("keep.naver.com") {
+                    continue;
+                }
+                let content = link
+                    .ancestors()
+                    .filter_map(scraper::ElementRef::wrap)
+                    .find(|node| {
+                        node.value().name() == "li"
+                            || node.value().classes().any(|c| c == "total_wrap")
+                    })
+                    .and_then(|card| text_of(card, ".total_dsc, .dsc_txt, .desc, p"))
+                    .unwrap_or_default();
+                results.push(result(href, title, content));
+            }
+        }
+        if results.is_empty() && blocked() {
+            return Err(EngineError::Captcha);
         }
         Ok(results)
     }
@@ -214,6 +245,33 @@ mod tests {
     }
 
     #[test]
+    fn falls_back_to_legacy_titles_and_reports_empty_challenges() {
+        let query = Query::parse("rust", &crate::engine::EngineRegistry::default(), &[]);
+        let parse = |body: &str| {
+            engine().parse(
+                &EngineResponse::new(200, BASE_URL, body.as_bytes().to_vec()),
+                &query,
+            )
+        };
+        let items = parse(
+            r#"<div class="fds-web-normal-doc-root"></div>
+            <a class="link_tit" href="https://example.org/">First</a>
+            <div class="total_wrap"><a class="total_tit" href="https://example.org/2">Second</a>
+              <div class="total_dsc">Description</div></div>
+            <a class="total_tit" href="https://keep.naver.com/">Keep</a> CAPTCHA"#,
+        )
+        .unwrap();
+        let [EngineItem::Result(first), EngineItem::Result(second)] = items.as_slice() else {
+            panic!("expected two results")
+        };
+        assert_eq!(first.title, "First");
+        assert_eq!(second.content, "Description");
+        for marker in ["비정상적인 접근", "보안문자", "CAPTCHA"] {
+            assert!(matches!(parse(marker), Err(EngineError::Captcha)));
+        }
+    }
+
+    #[test]
     fn builds_a_paged_request_with_the_category_step() {
         let query = Query::parse("rust", &crate::engine::EngineRegistry::default(), &[]);
         let request = engine().build_request(&query, 3).unwrap();
@@ -224,5 +282,9 @@ mod tests {
         );
         assert!(request.url.contains("start=31"));
         assert!(request.url.contains("where=web"));
+        assert_eq!(
+            request.headers["accept-language"],
+            "ko-KR,ko;q=0.9,en;q=0.4"
+        );
     }
 }

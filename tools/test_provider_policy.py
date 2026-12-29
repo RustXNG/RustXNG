@@ -14,8 +14,8 @@ class ProviderPolicyTests(unittest.TestCase):
         self.policy = json.loads((ROOT / "docs/provider-policy.json").read_text(encoding="utf-8"))
         self.pending = json.loads((ROOT / "docs/provider-review-pending.json").read_text(encoding="utf-8"))["engines"]
 
-    def test_shipped_standard_passes(self) -> None:
-        self.assertEqual(validate(self.settings, self.policy, self.pending), [])
+    def test_shipped_unified_passes(self) -> None:
+        self.assertEqual(validate(self.settings, self.policy, self.pending, "full"), [])
 
     def test_full_rejects_an_unreviewed_overlay_only_engine(self) -> None:
         for inherit in (True, False):
@@ -59,9 +59,11 @@ class ProviderPolicyTests(unittest.TestCase):
         self.assertEqual(validate(settings, self.policy, {}, "full"), [])
 
     def test_full_enforces_recorded_minimum_spacing(self) -> None:
+        settings = copy.deepcopy(self.settings)
+        settings["outgoing"]["host_spacing_overrides"].pop("itunes.apple.com", None)
         overlay = {"engines": [{"name": "apple_app_store", "disabled": False}]}
-        settings = profile_settings(self.settings, overlay)
-        errors = validate(settings, self.policy, {}, "full")
+        merged = profile_settings(settings, overlay)
+        errors = validate(merged, self.policy, {}, "full")
         self.assertIn("itunes.apple.com requires at least", " ".join(errors))
 
     def test_full_rejects_withdrawn_full_allowed_review(self) -> None:
@@ -78,41 +80,41 @@ class ProviderPolicyTests(unittest.TestCase):
         self.assertIn("overriding base_url/search_url in Full", " ".join(errors))
 
     def test_blocked_module_cannot_be_enabled_under_another_name(self) -> None:
-        self.settings["engines"].append({"name": "new bing alias", "engine": "bing"})
-        self.assertIn("must be disabled", " ".join(validate(self.settings, self.policy, self.pending)))
+        self.settings["engines"].append({"name": "new bing alias", "engine": "bing", "disabled": False})
+        self.assertIn("must be disabled", " ".join(validate(self.settings, self.policy, self.pending, "standard")))
 
     def test_shared_module_does_not_approve_a_new_provider(self) -> None:
-        self.settings["engines"].append({"name": "new wiki", "engine": "mediawiki"})
-        self.assertIn("permission review", " ".join(validate(self.settings, self.policy, self.pending)))
+        self.settings["engines"].append({"name": "new wiki", "engine": "mediawiki", "disabled": False})
+        self.assertIn("permission review", " ".join(validate(self.settings, self.policy, self.pending, "standard")))
 
     def test_allowlist_reenablement_cannot_bypass_permission_gate(self) -> None:
         self.settings["search"]["engine_allowlist"] = ["bing"]
-        self.assertIn("must be disabled", " ".join(validate(self.settings, self.policy, self.pending)))
+        self.assertIn("must be disabled", " ".join(validate(self.settings, self.policy, self.pending, "standard")))
 
     def test_unchanged_pending_snapshot_does_not_authorize_enablement(self) -> None:
         name = next(iter(self.pending))
         engine = next(e for e in self.settings["engines"] if e["name"] == name)
         engine["disabled"] = False
-        self.assertIn("permission review", " ".join(validate(self.settings, self.policy, self.pending)))
+        self.assertIn("permission review", " ".join(validate(self.settings, self.policy, self.pending, "standard")))
 
     def test_generic_module_cannot_inherit_another_sites_permission(self) -> None:
         self.policy["providers"]["mediawiki"] = copy.deepcopy(self.policy["engines"]["wikibooks"])
-        self.settings["engines"].append({"name":"another wiki", "engine":"mediawiki"})
-        self.assertIn("exact named endpoint", " ".join(validate(self.settings, self.policy, self.pending)))
+        self.settings["engines"].append({"name": "another wiki", "engine": "mediawiki", "disabled": False})
+        self.assertIn("exact named endpoint", " ".join(validate(self.settings, self.policy, self.pending, "standard")))
 
     def test_named_review_cannot_be_reused_for_another_adapter(self) -> None:
         engine = next(e for e in self.settings["engines"] if e["name"] == "wikibooks")
         engine["engine"] = "json_engine"
-        self.assertIn("does not match the configured module", " ".join(validate(self.settings, self.policy, self.pending)))
+        self.assertIn("does not match the configured module", " ".join(validate(self.settings, self.policy, self.pending, "full")))
 
     def test_adapter_changes_require_review(self) -> None:
         self.policy["providers"]["mwmbl"]["source_sha256"] = "0" * 64
-        self.assertIn("adapter changed", " ".join(validate(self.settings, self.policy, self.pending)))
+        self.assertIn("adapter changed", " ".join(validate(self.settings, self.policy, self.pending, "full")))
 
     def test_named_review_cannot_override_blocked_module(self) -> None:
         self.policy["engines"]["new bing alias"] = {"standard_allowed": True, "module": "bing"}
-        self.settings["engines"].append({"name": "new bing alias", "engine": "bing"})
-        self.assertIn("must be disabled", " ".join(validate(self.settings, self.policy, self.pending)))
+        self.settings["engines"].append({"name": "new bing alias", "engine": "bing", "disabled": False})
+        self.assertIn("must be disabled", " ".join(validate(self.settings, self.policy, self.pending, "standard")))
 
     def test_pending_endpoint_cannot_change_without_review(self) -> None:
         name = next(iter(self.pending))
@@ -120,12 +122,12 @@ class ProviderPolicyTests(unittest.TestCase):
         engine["disabled"] = False
         engine["base_url"] = "https://different.example.org"
         self.assertNotEqual(identity(engine), self.pending[name])
-        self.assertTrue(validate(self.settings, self.policy, self.pending))
+        self.assertTrue(validate(self.settings, self.policy, self.pending, "standard"))
 
     def test_reviewed_module_does_not_approve_an_unreviewed_endpoint(self) -> None:
         engine = next(e for e in self.settings["engines"] if e["name"] == "mwmbl")
         engine["base_url"] = "https://unreviewed.example.org/api/v2"
-        self.assertIn("endpoint review", " ".join(validate(self.settings, self.policy, self.pending)))
+        self.assertIn("endpoint review", " ".join(validate(self.settings, self.policy, self.pending, "full")))
 
     def test_nominatim_spacing_cannot_be_removed_or_disabled(self) -> None:
         for millis in (None, 0, 999):
@@ -135,12 +137,12 @@ class ProviderPolicyTests(unittest.TestCase):
                 del overrides["nominatim.openstreetmap.org"]
             else:
                 overrides["nominatim.openstreetmap.org"] = millis
-            self.assertIn("nominatim.openstreetmap.org requires", " ".join(validate(settings, self.policy, self.pending)))
+            self.assertIn("nominatim.openstreetmap.org requires", " ".join(validate(settings, self.policy, self.pending, "full")))
 
     def test_duplicate_normalized_spacing_domain_is_rejected(self) -> None:
         settings = copy.deepcopy(self.settings)
         settings["outgoing"]["host_spacing_overrides"]["nominatim.openstreetmap.org "] = 0
-        self.assertIn("duplicate normalized domain", " ".join(validate(settings, self.policy, self.pending)))
+        self.assertIn("duplicate normalized domain", " ".join(validate(settings, self.policy, self.pending, "full")))
 
     def test_overlay_only_entry_requires_explicit_engine(self) -> None:
         settings = profile_settings(self.settings, {"use_default_settings": False, "engines": [{"name": "wikipedia"}]})
@@ -165,7 +167,7 @@ class ProviderPolicyTests(unittest.TestCase):
         for field in ("terms_url", "review_date", "conditions"):
             policy = copy.deepcopy(self.policy)
             del policy["providers"]["openstreetmap"][field]
-            self.assertTrue(validate(self.settings, policy, self.pending), field)
+            self.assertTrue(validate(self.settings, policy, self.pending, "full"), field)
 
     def test_a_stale_review_asks_for_a_recheck(self) -> None:
         from datetime import date, timedelta
@@ -181,7 +183,7 @@ class ProviderPolicyTests(unittest.TestCase):
         )
         self.assertIsNotNone(engine, f"no shipped engine uses {name}")
         review["review_date"] = (date.today() - timedelta(days=400)).isoformat()
-        errors = " ".join(validate(self.settings, self.policy, self.pending))
+        errors = " ".join(validate(self.settings, self.policy, self.pending, "full"))
         self.assertIn("older than", errors)
 
 

@@ -1,0 +1,391 @@
+{
+ "version": 1,
+ "description": "Unseen held-out benchmark (40 queries: 20 EN + 20 JA) spanning general web, official sites, technical docs, repositories, and papers. Fixed before optimization work.",
+ "queries": [
+  {
+   "id": "hg-en-01",
+   "lang": "en",
+   "query": "stripe api reference payment intents",
+   "gold": [
+    "https://docs.stripe.com/api/payment_intents",
+    "https://stripe.com/docs/api/payment_intents"
+   ],
+   "category": "doc"
+  },
+  {
+   "id": "hg-en-02",
+   "lang": "en",
+   "query": "cloudflare workers documentation fetch",
+   "gold": [
+    "https://developers.cloudflare.com/workers"
+   ],
+   "category": "doc"
+  },
+  {
+   "id": "hg-en-03",
+   "lang": "en",
+   "query": "duckdb sql parquet read documentation",
+   "gold": [
+    "https://duckdb.org/docs"
+   ],
+   "category": "doc"
+  },
+  {
+   "id": "hg-en-04",
+   "lang": "en",
+   "query": "polars dataframe user guide python",
+   "gold": [
+    "https://docs.pola.rs"
+   ],
+   "category": "doc"
+  },
+  {
+   "id": "hg-en-05",
+   "lang": "en",
+   "query": "bun javascript runtime documentation",
+   "gold": [
+    "https://bun.sh/docs"
+   ],
+   "category": "doc"
+  },
+  {
+   "id": "hg-en-06",
+   "lang": "en",
+   "query": "astro web framework documentation",
+   "gold": [
+    "https://docs.astro.build"
+   ],
+   "category": "doc"
+  },
+  {
+   "id": "hg-en-07",
+   "lang": "en",
+   "query": "owasp top 10 web application security risks",
+   "gold": [
+    "https://owasp.org/www-project-top-ten",
+    "https://owasp.org/Top10"
+   ],
+   "category": "general"
+  },
+  {
+   "id": "hg-en-08",
+   "lang": "en",
+   "query": "rfc 9110 http semantics specification",
+   "gold": [
+    "https://www.rfc-editor.org/rfc/rfc9110",
+    "https://datatracker.ietf.org/doc/html/rfc9110",
+    "https://httpwg.org/specs/rfc9110"
+   ],
+   "category": "general"
+  },
+  {
+   "id": "hg-en-09",
+   "lang": "en",
+   "query": "cern official website",
+   "gold": [
+    "https://home.cern",
+    "https://www.cern.ch"
+   ],
+   "category": "official"
+  },
+  {
+   "id": "hg-en-10",
+   "lang": "en",
+   "query": "nasa official website",
+   "gold": [
+    "https://www.nasa.gov"
+   ],
+   "category": "official"
+  },
+  {
+   "id": "hg-en-11",
+   "lang": "en",
+   "query": "mozilla foundation official website",
+   "gold": [
+    "https://www.mozillafoundation.org",
+    "https://www.mozilla.org"
+   ],
+   "category": "official"
+  },
+  {
+   "id": "hg-en-12",
+   "lang": "en",
+   "query": "linux kernel archives official site",
+   "gold": [
+    "https://www.kernel.org"
+   ],
+   "category": "official"
+  },
+  {
+   "id": "hg-en-13",
+   "lang": "en",
+   "query": "ripgrep burntsushi github",
+   "gold": [
+    "https://github.com/BurntSushi/ripgrep"
+   ],
+   "category": "repo"
+  },
+  {
+   "id": "hg-en-14",
+   "lang": "en",
+   "query": "ollama github repository",
+   "gold": [
+    "https://github.com/ollama/ollama"
+   ],
+   "category": "repo"
+  },
+  {
+   "id": "hg-en-15",
+   "lang": "en",
+   "query": "astral uv python package manager github",
+   "gold": [
+    "https://github.com/astral-sh/uv"
+   ],
+   "category": "repo"
+  },
+  {
+   "id": "hg-en-16",
+   "lang": "en",
+   "query": "tantivy rust full text search crate",
+   "gold": [
+    "https://crates.io/crates/tantivy",
+    "https://github.com/quickwit-oss/tantivy",
+    "https://docs.rs/tantivy"
+   ],
+   "category": "repo"
+  },
+  {
+   "id": "hg-en-17",
+   "lang": "en",
+   "query": "lora low-rank adaptation of large language models arxiv",
+   "gold": [
+    "https://arxiv.org/abs/2106.09685"
+   ],
+   "category": "paper"
+  },
+  {
+   "id": "hg-en-18",
+   "lang": "en",
+   "query": "flashattention fast and memory-efficient exact attention paper",
+   "gold": [
+    "https://arxiv.org/abs/2205.14135"
+   ],
+   "category": "paper"
+  },
+  {
+   "id": "hg-en-19",
+   "lang": "en",
+   "query": "james webb space telescope",
+   "gold": [
+    "https://en.wikipedia.org/wiki/James_Webb_Space_Telescope",
+    "https://science.nasa.gov/mission/webb",
+    "https://webbtelescope.org"
+   ],
+   "category": "general"
+  },
+  {
+   "id": "hg-en-20",
+   "lang": "en",
+   "query": "iso 8601 date time format",
+   "gold": [
+    "https://en.wikipedia.org/wiki/ISO_8601",
+    "https://www.iso.org/iso-8601-date-and-time-format"
+   ],
+   "category": "general"
+  },
+  {
+   "id": "hg-ja-01",
+   "lang": "ja",
+   "query": "気象庁 天気予報 公式",
+   "gold": [
+    "https://www.jma.go.jp"
+   ],
+   "category": "official"
+  },
+  {
+   "id": "hg-ja-02",
+   "lang": "ja",
+   "query": "日本銀行 公式サイト",
+   "gold": [
+    "https://www.boj.or.jp"
+   ],
+   "category": "official"
+  },
+  {
+   "id": "hg-ja-03",
+   "lang": "ja",
+   "query": "JR東日本 公式サイト",
+   "gold": [
+    "https://www.jreast.co.jp"
+   ],
+   "category": "official"
+  },
+  {
+   "id": "hg-ja-04",
+   "lang": "ja",
+   "query": "京都大学 公式ホームページ",
+   "gold": [
+    "https://www.kyoto-u.ac.jp"
+   ],
+   "category": "official"
+  },
+  {
+   "id": "hg-ja-05",
+   "lang": "ja",
+   "query": "デジタル庁 公式サイト",
+   "gold": [
+    "https://www.digital.go.jp"
+   ],
+   "category": "official"
+  },
+  {
+   "id": "hg-ja-06",
+   "lang": "ja",
+   "query": "ソニー 公式",
+   "gold": [
+    "https://www.sony.jp",
+    "https://www.sony.com/ja"
+   ],
+   "category": "official"
+  },
+  {
+   "id": "hg-ja-07",
+   "lang": "ja",
+   "query": "Next.js App Router ドキュメント",
+   "gold": [
+    "https://nextjs.org/docs"
+   ],
+   "category": "doc"
+  },
+  {
+   "id": "hg-ja-08",
+   "lang": "ja",
+   "query": "PostgreSQL インデックス 公式ドキュメント",
+   "gold": [
+    "https://www.postgresql.jp/document",
+    "https://www.postgresql.org/docs"
+   ],
+   "category": "doc"
+  },
+  {
+   "id": "hg-ja-09",
+   "lang": "ja",
+   "query": "Git ブランチ リベース ドキュメント",
+   "gold": [
+    "https://git-scm.com/book/ja",
+    "https://git-scm.com/docs/git-rebase"
+   ],
+   "category": "doc"
+  },
+  {
+   "id": "hg-ja-10",
+   "lang": "ja",
+   "query": "TypeScript ジェネリクス 公式",
+   "gold": [
+    "https://www.typescriptlang.org/docs/handbook/2/generics",
+    "https://www.typescriptlang.org/ja/docs/handbook/2/generics"
+   ],
+   "category": "doc"
+  },
+  {
+   "id": "hg-ja-11",
+   "lang": "ja",
+   "query": "Docker Compose ネットワーク 設定",
+   "gold": [
+    "https://docs.docker.com/compose/how-tos/networking",
+    "https://docs.docker.com/compose/networking",
+    "https://matsuand.github.io/docs.docker.jp.onthefly/compose/networking"
+   ],
+   "category": "doc"
+  },
+  {
+   "id": "hg-ja-12",
+   "lang": "ja",
+   "query": "Rust トレイト ジェネリクス",
+   "gold": [
+    "https://doc.rust-jp.rs/book-ja/ch10",
+    "https://doc.rust-lang.org/book/ch10"
+   ],
+   "category": "doc"
+  },
+  {
+   "id": "hg-ja-13",
+   "lang": "ja",
+   "query": "Go 言語 並行処理 goroutine",
+   "gold": [
+    "https://go.dev/tour/concurrency",
+    "https://go-tour-jp.appspot.com/concurrency",
+    "https://go.dev/doc/effective_go"
+   ],
+   "category": "doc"
+  },
+  {
+   "id": "hg-ja-14",
+   "lang": "ja",
+   "query": "FastAPI 依存性注入 ドキュメント",
+   "gold": [
+    "https://fastapi.tiangolo.com/ja/tutorial/dependencies",
+    "https://fastapi.tiangolo.com/tutorial/dependencies"
+   ],
+   "category": "doc"
+  },
+  {
+   "id": "hg-ja-15",
+   "lang": "ja",
+   "query": "日本国憲法 e-Gov 法令",
+   "gold": [
+    "https://laws.e-gov.go.jp/law/321CONSTITUTION",
+    "https://elaws.e-gov.go.jp",
+    "https://ja.wikipedia.org/wiki/%E6%97%A5%E6%9C%AC%E5%9B%BD%E6%86%B2%E6%B3%95"
+   ],
+   "category": "general"
+  },
+  {
+   "id": "hg-ja-16",
+   "lang": "ja",
+   "query": "個人情報保護法 e-Gov",
+   "gold": [
+    "https://laws.e-gov.go.jp/law/415AC0000000057",
+    "https://www.ppc.go.jp"
+   ],
+   "category": "general"
+  },
+  {
+   "id": "hg-ja-17",
+   "lang": "ja",
+   "query": "新幹線 歴史 構造",
+   "gold": [
+    "https://ja.wikipedia.org/wiki/%E6%96%B0%E5%B9%B9%E7%B7%9A"
+   ],
+   "category": "general"
+  },
+  {
+   "id": "hg-ja-18",
+   "lang": "ja",
+   "query": "量子コンピュータ 仕組み",
+   "gold": [
+    "https://ja.wikipedia.org/wiki/%E9%87%8F%E5%AD%90%E3%82%B3%E3%83%B3%E3%83%94%E3%83%A5%E3%83%BC%E3%82%BF"
+   ],
+   "category": "general"
+  },
+  {
+   "id": "hg-ja-19",
+   "lang": "ja",
+   "query": "IPA 情報処理推進機構 脆弱性",
+   "gold": [
+    "https://www.ipa.go.jp"
+   ],
+   "category": "official"
+  },
+  {
+   "id": "hg-ja-20",
+   "lang": "ja",
+   "query": "国立国会図書館 サーチ",
+   "gold": [
+    "https://ndlsearch.ndl.go.jp",
+    "https://www.ndl.go.jp"
+   ],
+   "category": "official"
+  }
+ ]
+}

@@ -1,8 +1,7 @@
 //! HTTP layer, ported from `searx/network/`.
 //!
-//! Responsibilities kept from upstream: an honest, fixed user agent, per
-//! request timeout, proxies, a redirect limit, retries on transport errors
-//! and a response cache.
+//! Handles host-specific User-Agents, timeouts, proxies, redirects, retries
+//! and response caching.
 
 use std::collections::{BTreeMap, HashMap};
 use std::net::SocketAddr;
@@ -398,12 +397,27 @@ fn has_credentials(request: &EngineRequest, url: &reqwest::Url) -> bool {
             .is_some_and(|fields| fields.keys().any(|name| credential_name(name)))
 }
 
+// Redirects reuse the original headers, including the User-Agent.
+fn redirect_preserves_identity(
+    identified: bool,
+    previous: &[reqwest::Url],
+    target: &reqwest::Url,
+) -> bool {
+    identified
+        || !is_documented_api_host(target.as_str())
+        || previous
+            .first()
+            .is_some_and(|url| is_documented_api_host(url.as_str()))
+}
+
 fn engine_redirect_policy(
-    max_redirects: usize,
+    outgoing: &crate::settings::Outgoing,
     direct: Option<Arc<Matcher>>,
     engine_hosts: Arc<std::collections::BTreeSet<String>>,
     credentialed: bool,
 ) -> reqwest::redirect::Policy {
+    let max_redirects = outgoing.max_redirects;
+    let identified = outgoing.identified_ua;
     reqwest::redirect::Policy::custom(move |attempt| {
         if attempt.previous().len() >= max_redirects {
             return attempt.error("too many redirects");
@@ -412,6 +426,9 @@ fn engine_redirect_policy(
             && !is_same_origin(attempt.previous().last(), attempt.url())
         {
             return attempt.error("credentialed requests require same-origin redirects");
+        }
+        if !redirect_preserves_identity(identified, attempt.previous(), attempt.url()) {
+            return attempt.error("API redirect requires an identified User-Agent");
         }
         // A redirect must never switch from a NO_PROXY route to a
         // destination that requires a proxy on the direct client.
@@ -614,7 +631,7 @@ impl Network {
             outgoing,
             None,
             engine_redirect_policy(
-                outgoing.max_redirects,
+                outgoing,
                 outgoing.proxies.is_empty().then(|| system_proxy.clone()),
                 engine_hosts.clone(),
                 false,
@@ -787,7 +804,7 @@ impl Network {
                     &self.outgoing,
                     None,
                     engine_redirect_policy(
-                        self.outgoing.max_redirects,
+                        &self.outgoing,
                         self.outgoing
                             .proxies
                             .is_empty()
@@ -826,12 +843,7 @@ impl Network {
         let client = build_client(
             &self.outgoing,
             Some(configured),
-            engine_redirect_policy(
-                self.outgoing.max_redirects,
-                None,
-                self.engine_hosts.clone(),
-                false,
-            ),
+            engine_redirect_policy(&self.outgoing, None, self.engine_hosts.clone(), false),
             None,
         )?;
         if let Ok(mut cache) = self.proxied.lock() {
@@ -840,19 +852,20 @@ impl Network {
         Ok(client)
     }
 
-    /// The User-Agent of every engine request. No browser look-alike is ever
-    /// sent: an identifying instance uses `rustxng/<version> (+repo; contact)`,
-    /// otherwise the product-only `rustxng/<version>`.
+    /// Returns the default User-Agent for web engines.
     pub fn user_agent(&self) -> String {
+        const DESKTOP: &str =
+            "Mozilla/5.0 (X11; Linux x86_64; rv:136.0) Gecko/20100101 Firefox/136.0";
         if let Some(identified) = &self.identified {
             return identified.clone();
         }
-        format!("{} {}", default_user_agent(), self.suffix)
-            .trim()
-            .to_string()
+        match self.suffix.trim() {
+            "" => DESKTOP.to_string(),
+            suffix => format!("{DESKTOP} {suffix}"),
+        }
     }
 
-    fn default_headers(&self) -> HeaderMap {
+    fn request_headers(&self, request: &EngineRequest) -> Result<HeaderMap, NetworkError> {
         let mut headers = HeaderMap::new();
         headers.insert(
             reqwest::header::ACCEPT,
@@ -868,10 +881,20 @@ impl Network {
             reqwest::header::HeaderName::from_static("dnt"),
             HeaderValue::from_static("1"),
         );
-        if let Ok(value) = HeaderValue::from_str(&self.user_agent()) {
+        for (name, value) in &request.headers {
+            headers.insert(name.clone(), value.clone());
+        }
+        // Engine overrides must never replace the identity required by API hosts.
+        if is_documented_api_host(&request.url) {
+            let value = HeaderValue::from_str(&self.api_agent)
+                .map_err(|_| NetworkError::Build("invalid API User-Agent".into()))?;
+            headers.insert(reqwest::header::USER_AGENT, value);
+        } else if self.identified.is_some() || !headers.contains_key(reqwest::header::USER_AGENT) {
+            let value = HeaderValue::from_str(&self.user_agent())
+                .map_err(|_| NetworkError::Build("invalid web User-Agent".into()))?;
             headers.insert(reqwest::header::USER_AGENT, value);
         }
-        headers
+        Ok(headers)
     }
 
     /// Fetch a request, using the cache when one is given.
@@ -1222,16 +1245,7 @@ impl Network {
             Method::Post => reqwest::Method::POST,
         };
         self.wait_for_host_slot(&request.url, timeout).await?;
-        let mut headers = self.default_headers();
-        // Documented APIs get the full identity even in product-only mode.
-        if is_documented_api_host(&request.url) {
-            if let Ok(value) = HeaderValue::from_str(&self.api_agent) {
-                headers.insert(reqwest::header::USER_AGENT, value);
-            }
-        }
-        for (name, value) in request.headers.iter() {
-            headers.insert(name.clone(), value.clone());
-        }
+        let mut headers = self.request_headers(request)?;
         if !request.cookies.is_empty() {
             let cookie = request
                 .cookies
@@ -1446,6 +1460,7 @@ const DOCUMENTED_API_SUFFIXES: &[&str] = &[
     "api.mwmbl.org",
     "api2.marginalia-search.com",
     "qiita.com",
+    "zenn.dev",
     "hn.algolia.com",
     "www.ebi.ac.uk",
     "eutils.ncbi.nlm.nih.gov",
@@ -1462,6 +1477,7 @@ pub fn is_documented_api_host(url: &str) -> bool {
     else {
         return false;
     };
+    let host = host.trim_end_matches('.');
     DOCUMENTED_API_SUFFIXES
         .iter()
         .any(|suffix| host == *suffix || host.ends_with(&format!(".{suffix}")))
@@ -1479,8 +1495,7 @@ pub fn identified_user_agent(contact: &str) -> String {
     }
 }
 
-/// The honest product-only User-Agent used when `identified_ua` is disabled:
-/// it still names RustXNG and never imitates a browser.
+/// Returns the product identifier for clients without engine headers.
 pub fn default_user_agent() -> String {
     format!("rustxng/{}", env!("CARGO_PKG_VERSION"))
 }
@@ -2531,15 +2546,73 @@ mod tests {
     }
 
     #[test]
-    fn a_non_identified_instance_still_names_itself_honestly() {
+    fn redirects_cannot_forward_a_desktop_agent_to_an_api() {
+        let web = reqwest::Url::parse("https://example.org/").unwrap();
+        let api = reqwest::Url::parse("https://pypi.org/pypi/demo/json").unwrap();
+        assert!(!redirect_preserves_identity(
+            false,
+            std::slice::from_ref(&web),
+            &api
+        ));
+        assert!(redirect_preserves_identity(
+            true,
+            std::slice::from_ref(&web),
+            &api
+        ));
+        assert!(redirect_preserves_identity(
+            false,
+            std::slice::from_ref(&web),
+            &web
+        ));
+        assert!(redirect_preserves_identity(
+            false,
+            &[api.clone(), web],
+            &api
+        ));
+    }
+
+    #[test]
+    fn invalid_user_agent_configuration_fails_closed() {
+        let web = EngineRequest::get("https://www.bing.com/search");
+        let api = EngineRequest::get("https://pypi.org/pypi/demo/json");
+        let network = network_with(|outgoing| {
+            outgoing.identified_ua = false;
+            outgoing.useragent_suffix = "extra\r\nInjected: value".into();
+            outgoing.contact = "address\nInjected: value".into();
+        });
+        for request in [web, api] {
+            assert!(matches!(
+                network.request_headers(&request),
+                Err(NetworkError::Build(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn desktop_agent_applies_only_to_web_requests() {
+        let desktop = "Mozilla/5.0 (X11; Linux x86_64; rv:136.0) Gecko/20100101 Firefox/136.0";
+        assert_eq!(
+            network_with(|o| o.identified_ua = false).user_agent(),
+            desktop
+        );
         let network = network_with(|outgoing| {
             outgoing.identified_ua = false;
             outgoing.useragent_suffix = "(extra)".into();
+            outgoing.contact = "ops@example.org".into();
         });
-        let agent = network.user_agent();
-        assert!(agent.starts_with("rustxng/"), "{agent}");
-        assert!(agent.ends_with("(extra)"), "{agent}");
-        assert!(!agent.contains("Mozilla"), "{agent}");
+        let web = EngineRequest::get("https://www.bing.com/search");
+        assert_eq!(
+            network.request_headers(&web).unwrap()["user-agent"],
+            format!("{desktop} (extra)")
+        );
+        for host in DOCUMENTED_API_SUFFIXES {
+            let api =
+                EngineRequest::get(format!("https://{host}/")).header("User-Agent", "override");
+            assert_eq!(
+                network.request_headers(&api).unwrap()["user-agent"],
+                identified_user_agent("ops@example.org")
+            );
+        }
     }
 
     #[tokio::test]
@@ -2781,12 +2854,16 @@ mod tests {
         ));
         assert!(is_documented_api_host("https://crates.io/api/v1/crates"));
         assert!(is_documented_api_host(
+            "https://pypi.org./pypi/requests/json"
+        ));
+        assert!(is_documented_api_host(
             "https://api.github.com/search/repositories"
         ));
         assert!(is_documented_api_host(
             "https://api2.marginalia-search.com/search"
         ));
         assert!(is_documented_api_host("https://qiita.com/api/v2/items"));
+        assert!(is_documented_api_host("https://zenn.dev/api/search"));
         assert!(is_documented_api_host("https://photon.komoot.io/api/"));
         assert!(is_documented_api_host("https://api.perplexity.ai/search"));
         assert!(is_documented_api_host("https://api.linkup.so/v1/search"));

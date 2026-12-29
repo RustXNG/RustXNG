@@ -118,27 +118,19 @@ fn clean_profile_remains_local_only_with_full_settings_overlay() {
 }
 
 #[test]
-fn full_profile_notice_prints_once_on_startup() {
+fn legacy_full_profile_flag_starts_cleanly() {
     let empty_workdir = tempfile::tempdir().unwrap();
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_rustxng"))
         .current_dir(empty_workdir.path())
-        .args(["mcp", "--profile", "full"])
-        .stdin(std::process::Stdio::null())
+        .args(["--check-config", "--profile", "full"])
         .output()
         .unwrap();
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(!stderr.contains("panicked"), "{stderr}");
-    assert_eq!(
-        stderr.matches("NOTICE: the `full` profile").count(),
-        1,
-        "{stderr}"
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
     );
-    for key in [
-        "EXA_API_KEY",
-        "TAVILY_API_KEY",
-        "SERPER_API_KEY",
-        "FIRECRAWL_API_KEY",
-    ] {
-        assert!(stderr.contains(key), "missing {key} in {stderr}");
-    }
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["profile"], "default");
+    assert_eq!(report["ready"], true);
 }

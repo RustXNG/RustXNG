@@ -1000,7 +1000,7 @@ fn the_binary_serves_mcp_on_stdio() {
     assert_eq!(initialized["result"]["serverInfo"]["name"], "rustxng");
     let instructions = initialized["result"]["instructions"].as_str().unwrap();
     assert!(
-        instructions.starts_with("Profile: standard. External engines: "),
+        instructions.starts_with("Profile: default. External engines: "),
         "{instructions}"
     );
     assert!(instructions.contains("; local indexes: "), "{instructions}");

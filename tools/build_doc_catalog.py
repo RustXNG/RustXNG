@@ -65,8 +65,10 @@ SPARSE = 30
 WORD = re.compile(r"\w+")
 OBJECTS = {"module", "function", "class", "method", "exception", "data", "attribute", "macro", "type", "option", "directive", "command", "envvar", "term"}
 MAX_NAMES = 80
-# Hosts whose sitemap mixes unrelated projects.
-SHARED = re.compile(r"(^|\.)(docs\.rs|github\.(com|io)|gitlab\.(com|io)|readthedocs\.(io|org)|hexdocs\.pm|pkg\.go\.dev|npmjs\.com)$")
+# Multi-tenant hubs whose origin sitemaps are blocked entirely.
+SHARED = re.compile(r"(^|\.)(github\.com|gitlab\.com|npmjs\.com)$")
+# Shared doc hosts whose sitemaps are filtered to the seed's folder prefixes.
+PREFIX_SHARED = re.compile(r"(^|\.)(docs\.rs|pkg\.go\.dev|readthedocs\.(io|org)|hexdocs\.pm|github\.io|gitlab\.io)$")
 # Abbreviations and product names that the project list does not carry.
 ALIASES = {
     "mozilla": ["mdn"], "kubernetes": ["k8s"], "postgresql": ["postgres"], "kernel": ["linux", "linux kernel"],
@@ -387,7 +389,15 @@ def collect(seeds: list[str], cap: int, delay: float, cache: Path | None) -> lis
                 bases.append(link)
     pages: dict[str, str] = {}
     keywords: dict[str, str] = {}
+    seed_prefixes: dict[str, list[str]] = defaultdict(list)
+    for seed in dict.fromkeys(seeds):
+        seed_parts = urllib.parse.urlsplit(seed)
+        seed_origin = f"{seed_parts.scheme}://{seed_parts.netloc}"
+        seed_folder = seed if seed.endswith("/") else seed.rsplit("/", 1)[0] + "/"
+        if seed_folder not in seed_prefixes[seed_origin]:
+            seed_prefixes[seed_origin].append(seed_folder)
     origins = []
+    origin_prefixes: dict[str, list[str]] = defaultdict(list)
     for base in dict.fromkeys(bases):
         folder = base if base.endswith("/") else base.rsplit("/", 1)[0] + "/"
         if folder.count("/") >= 3:
@@ -403,20 +413,30 @@ def collect(seeds: list[str], cap: int, delay: float, cache: Path | None) -> lis
                     keywords[url] = names
                 break
         parts = urllib.parse.urlsplit(base)
-        origins.append(f"{parts.scheme}://{parts.netloc}")
+        origin = f"{parts.scheme}://{parts.netloc}"
+        origins.append(origin)
+        if folder not in origin_prefixes[origin]:
+            origin_prefixes[origin].append(folder)
     for origin in dict.fromkeys(origins):
         if any(url.startswith(origin) for url in pages):
             continue
-        if SHARED.search(urllib.parse.urlsplit(origin).netloc) or owner(origin) not in owners:
+        origin_host = urllib.parse.urlsplit(origin).netloc
+        if SHARED.search(origin_host) or owner(origin) not in owners:
             continue
+        scoped = bool(PREFIX_SHARED.search(origin_host))
+        prefixes = seed_prefixes.get(origin) or origin_prefixes[origin]
         site.rules(origin)
         for sitemap in (site.sitemaps.get(origin) or [origin + "/sitemap.xml"])[:3]:
             for url in sitemap_pages(site, urllib.parse.urljoin(origin, sitemap)):
                 parts = urllib.parse.urlsplit(url)
                 if parts.scheme not in ("http", "https") or parts.query:
                     continue
-                if is_documentation(url):
-                    pages.setdefault(url, "")
+                if scoped:
+                    if not any(url.startswith(prefix) for prefix in prefixes):
+                        continue
+                elif not is_documentation(url):
+                    continue
+                pages.setdefault(url, "")
     for base in sorted(dict.fromkeys(bases), key=lambda url: not is_documentation(url))[:6]:
         folder = base.rsplit("/", 1)[0].split("://")[-1] + "/"
         known = sum(1 for url in pages if url.split("://")[-1].startswith(folder))
@@ -427,7 +447,7 @@ def collect(seeds: list[str], cap: int, delay: float, cache: Path | None) -> lis
     best: dict[str, tuple[tuple, str]] = {}
     for url in pages:
         key, rank = family(url)
-        if SKIP_PATH.search(urllib.parse.urlsplit(url).path) or locale_of(url) not in ("en", "ja"):
+        if SKIP_PATH.search(urllib.parse.urlsplit(url).path) or locale_of(url) not in ("en", "ja", "ko"):
             continue
         # Among numbered versions the highest number is the newest.
         order = (rank, [-int(n) for n in re.findall(r"\d+", url)[:3]] if rank == 2 else [])

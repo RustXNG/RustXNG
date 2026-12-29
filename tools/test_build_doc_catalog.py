@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 TOOLS = Path(__file__).resolve().parent
 ROOT = TOOLS.parent
@@ -30,9 +31,13 @@ def url_set(*locs: str) -> bytes:
 class FakeSite:
     """Stand-in for Site: serves canned bodies and records every request."""
 
-    def __init__(self, responses: dict[str, bytes]) -> None:
+    def __init__(self, responses: dict[str, bytes], sitemaps: dict[str, list[str]] | None = None) -> None:
         self.responses = responses
+        self.sitemaps = dict(sitemaps or {})
         self.requests: list[str] = []
+
+    def rules(self, origin: str):
+        return None
 
     def get(self, url: str):
         self.requests.append(url)
@@ -179,6 +184,50 @@ class AuditTest(unittest.TestCase):
         self.assertIn("projects with 0 rows:", result.stdout)
         self.assertIn("top 10 projects by rows:", result.stdout)
         self.assertIn("bottom 10 projects by rows:", result.stdout)
+
+
+class CollectTest(unittest.TestCase):
+    def test_collect_retains_ko_alongside_en_and_ja(self):
+        responses = {
+            "https://docs.example.com/sitemap.xml": url_set(
+                "https://docs.example.com/en/guide.html",
+                "https://docs.example.com/ja/guide.html",
+                "https://docs.example.com/ko/guide.html",
+                "https://docs.example.com/fr/guide.html",
+            ),
+        }
+        with mock.patch.object(bdc, "Site", side_effect=lambda delay, cache: FakeSite(responses)):
+            rows = bdc.collect(["https://docs.example.com/"], cap=50, delay=0.0, cache=None)
+        by_url = {url: locale for locale, url, _, _ in rows}
+        self.assertEqual(by_url.get("https://docs.example.com/en/guide.html"), "en")
+        self.assertEqual(by_url.get("https://docs.example.com/ja/guide.html"), "ja")
+        self.assertEqual(by_url.get("https://docs.example.com/ko/guide.html"), "ko")
+        self.assertNotIn("https://docs.example.com/fr/guide.html", by_url)
+
+    def test_collect_prefix_scoped_shared_doc_host(self):
+        responses = {
+            "https://example.github.io/sitemap.xml": url_set(
+                "https://example.github.io/myproj/intro.html",
+                "https://example.github.io/myproj/docs/api.html",
+                "https://example.github.io/otherproj/docs/api.html",
+                "https://example.github.io/myproj-extra/docs/api.html",
+            ),
+        }
+        with mock.patch.object(bdc, "Site", side_effect=lambda delay, cache: FakeSite(responses)):
+            rows = bdc.collect(["https://example.github.io/myproj/"], cap=50, delay=0.0, cache=None)
+        urls = {url for _, url, _, _ in rows}
+        self.assertIn("https://example.github.io/myproj/intro.html", urls)
+        self.assertIn("https://example.github.io/myproj/docs/api.html", urls)
+        self.assertNotIn("https://example.github.io/otherproj/docs/api.html", urls)
+        self.assertNotIn("https://example.github.io/myproj-extra/docs/api.html", urls)
+
+    def test_collect_still_blocks_whole_host_multi_tenant_hubs(self):
+        responses = {
+            "https://github.com/sitemap.xml": url_set("https://github.com/org/repo/docs/guide.html"),
+        }
+        with mock.patch.object(bdc, "Site", side_effect=lambda delay, cache: FakeSite(responses)):
+            rows = bdc.collect(["https://github.com/org/repo/"], cap=50, delay=0.0, cache=None)
+        self.assertEqual(rows, [])
 
 
 if __name__ == "__main__":

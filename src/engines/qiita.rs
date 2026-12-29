@@ -222,7 +222,7 @@ mod tests {
             assert!(engine().build_request(&query(), page).is_err());
         }
         assert!(
-            crate::settings::Settings::defaults()
+            !crate::settings::Settings::defaults()
                 .engine("qiita")
                 .unwrap()
                 .disabled

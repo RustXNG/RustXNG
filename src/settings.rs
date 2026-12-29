@@ -166,7 +166,7 @@ impl Default for Settings {
             mcp: McpSettings::default(),
             categories_as_tabs: Vec::new(),
             doi_resolvers: None,
-            profile: Profile::Standard,
+            profile: Profile::Full,
         }
     }
 }
@@ -879,7 +879,7 @@ impl Default for Search {
             dedup_fuzzy: true,
             max_results_per_domain: 3,
             embedding_url: String::new(),
-            embedding_model: "BAAI/bge-small-en-v1.5".into(),
+            embedding_model: "intfloat/multilingual-e5-small".into(),
             local_index_path: String::new(),
             local_index_merge: true,
             mode: None,
@@ -1243,7 +1243,7 @@ impl Settings {
     /// Load settings from `path`, merged onto the built-in defaults, then apply
     /// the `SEARXNG_*` environment overrides.
     pub fn load(path: Option<&Path>) -> Result<Settings, SettingsError> {
-        Self::load_profile(path, Profile::Standard)
+        Self::load_profile(path, Profile::Full)
     }
 
     /// Load settings for a profile: the built-in defaults, then the profile's
@@ -1302,6 +1302,8 @@ impl Settings {
             settings.search.mode = Some(SearchMode::LocalOnly);
             settings.search.autocomplete.clear();
             settings.search.official_sites = false;
+            settings.search.embedding_url.clear();
+            settings.search.rerank_url.clear();
         }
         settings.validate()?;
         Ok(settings)
@@ -1909,28 +1911,26 @@ impl Settings {
 
 /// Take the `engines` array out of a raw document. Engine lists merge by name
 /// on the typed form, never by value.
-/// A set of built-in settings to start from (`--profile`).
+/// A set of built-in settings to start from (kept for `--profile` compatibility).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Profile {
-    /// `settings.toml`: reviewed keyless default entries, subject to their recorded conditions.
-    #[default]
+    /// Deprecated alias for the unified default configuration (`settings.toml`).
     Standard,
-    /// `settings.full.toml`: `standard` plus shipped web/HTML scrapers and optional
-    /// BYOK API providers (key-gated APIs skipped at startup when unset). Operator
-    /// terms, rate limits, and billing apply.
+    /// Unified default RustXNG configuration (`settings.toml`).
+    #[default]
     Full,
     /// `settings.clean.toml`: search only locally prebuilt crawl and dump indexes.
     Clean,
 }
 
 impl Profile {
-    pub const NAMES: &'static str = "standard, full, clean";
+    pub const NAMES: &'static str = "default, full, standard, clean";
 
-    /// Parse a profile name (`default` and `normal` mean `standard`).
+    /// Parse a profile name (`default`, `normal`, `standard`, and `full` all
+    /// resolve to the unified RustXNG default configuration).
     pub fn parse(name: &str) -> Result<Profile, String> {
         match name.trim().to_ascii_lowercase().as_str() {
-            "standard" | "default" | "normal" => Ok(Profile::Standard),
-            "full" => Ok(Profile::Full),
+            "default" | "normal" | "standard" | "full" => Ok(Profile::Full),
             "clean" => Ok(Profile::Clean),
             other => Err(format!(
                 "unknown profile {other:?} (choose one of: {})",
@@ -1949,8 +1949,7 @@ impl Profile {
 
     pub fn name(self) -> &'static str {
         match self {
-            Profile::Standard => "standard",
-            Profile::Full => "full",
+            Profile::Standard | Profile::Full => "default",
             Profile::Clean => "clean",
         }
     }
@@ -1958,8 +1957,7 @@ impl Profile {
     /// The settings this profile lays over the defaults.
     fn overlay(self) -> Option<&'static str> {
         match self {
-            Profile::Standard => None,
-            Profile::Full => Some(include_str!("../settings.full.toml")),
+            Profile::Standard | Profile::Full => None,
             Profile::Clean => Some(include_str!("../settings.clean.toml")),
         }
     }
@@ -2464,15 +2462,18 @@ shortcut = "only"
     }
 
     #[test]
-    fn restricted_html_providers_are_not_enabled_by_default() {
+    fn high_risk_and_excluded_providers_stay_disabled_by_default() {
         let settings = Settings::defaults();
-        for name in ["yahoo japan", "mojeek"] {
+        for name in ["annas_archive", "kickass", "iqiyi", "braveapi"] {
             assert_eq!(settings.engine(name).unwrap().disabled, Some(true));
             assert!(!settings.enabled_engines().any(|engine| engine.name == name));
         }
         let partial = merged_toml("[server]\nport = 9999\n");
-        assert_eq!(partial.engine("yahoo japan").unwrap().disabled, Some(true));
-        assert_eq!(partial.engine("mojeek").unwrap().disabled, Some(true));
+        assert_eq!(partial.engine("braveapi").unwrap().disabled, Some(true));
+        assert_eq!(
+            partial.engine("annas_archive").unwrap().disabled,
+            Some(true)
+        );
     }
 
     #[test]
@@ -2517,25 +2518,28 @@ proxy = "http://127.0.0.1:18888"
 
     #[test]
     fn a_user_can_enable_an_engine_that_ships_disabled() {
-        // exaapi ships disabled in the defaults
+        // braveapi ships disabled in the defaults
         let shipped = Settings::defaults();
         assert_eq!(
-            shipped.engine("exaapi").expect("exaapi exists").disabled,
+            shipped
+                .engine("braveapi")
+                .expect("braveapi exists")
+                .disabled,
             Some(true)
         );
 
         let settings = merged_toml(
             r#"
 [[engines]]
-name = "exaapi"
-engine = "exaapi"
-shortcut = "exa"
+name = "braveapi"
+engine = "braveapi"
+shortcut = "bapi"
 categories = ["general", "web"]
 disabled = false
 api_key = "test-key"
 "#,
         );
-        let enabled = settings.engine("exaapi").expect("exaapi kept");
+        let enabled = settings.engine("braveapi").expect("braveapi kept");
         assert_eq!(enabled.disabled, Some(false), "explicit false must win");
         assert_eq!(enabled.api_key.as_deref(), Some("test-key"));
     }
@@ -3111,6 +3115,7 @@ engines:
 
     #[test]
     fn profiles_switch_the_provider_set() {
+        let unified = Settings::load(None).unwrap();
         let standard = Settings::load_profile(None, Profile::Standard).unwrap();
         let full = Settings::load_profile(None, Profile::Full).unwrap();
         let clean = Settings::load_profile(None, Profile::Clean).unwrap();
@@ -3118,7 +3123,6 @@ engines:
         let enabled = |settings: &Settings, name: &str| {
             settings.enabled_engines().any(|engine| engine.name == name)
         };
-        assert!(!enabled(&standard, "exaapi"));
         for name in [
             "yahoo",
             "yahoo japan",
@@ -3128,9 +3132,18 @@ engines:
             "duckduckgo",
             "bing",
             "brave",
+            "exaapi",
+            "wikipedia",
         ] {
-            assert!(!enabled(&standard, name), "{name} enabled in Standard");
+            assert!(
+                enabled(&unified, name),
+                "{name} should be enabled by default"
+            );
             assert!(enabled(&full, name), "{name} should be enabled in Full");
+            assert!(
+                enabled(&standard, name),
+                "{name} should match unified default"
+            );
         }
         for name in [
             "braveapi",
@@ -3147,17 +3160,19 @@ engines:
             "bing Germany",
             "bing Japan",
         ] {
-            assert!(!enabled(&full, name), "{name} should stay disabled in Full");
+            assert!(
+                !enabled(&unified, name),
+                "{name} should stay disabled by default"
+            );
         }
-        assert!(!enabled(&standard, "openalex"));
-        assert!(standard.enabled_engines().all(|e| enabled(&full, &e.name)));
-        assert!(enabled(&full, "exaapi"));
-        assert!(enabled(&full, "wikipedia"));
         assert_eq!(clean.enabled_engines().count(), 0, "clean runs no engine");
         assert_eq!(clean.search.local_index_path, "index-docs");
         assert_eq!(clean.search.wikipedia_index_path, "index-wikipedia");
         assert!(!clean.search.official_sites);
-        assert_eq!(Profile::parse("normal"), Ok(Profile::Standard));
+        assert_eq!(Profile::parse("normal"), Ok(Profile::Full));
+        assert_eq!(Profile::parse("standard"), Ok(Profile::Full));
+        assert_eq!(Profile::parse("full"), Ok(Profile::Full));
+        assert_eq!(Profile::parse("default"), Ok(Profile::Full));
         assert!(Profile::parse("everything").is_err());
     }
 
@@ -3174,7 +3189,7 @@ engines:
         let settings = Settings::load_profile(Some(&path), Profile::Full).unwrap();
         std::fs::remove_dir_all(&dir).ok();
         assert_eq!(settings.server.port, 19999);
-        assert_eq!(settings.general.instance_name, "RustXNG (full)");
+        assert_eq!(settings.general.instance_name, "RustXNG");
         assert!(
             !settings
                 .enabled_engines()
@@ -3356,10 +3371,10 @@ disabled = false
     }
 
     #[test]
-    fn deepseek_engine_is_disabled_by_default() {
+    fn deepseek_engine_is_key_gated_in_unified_defaults() {
         let settings = Settings::defaults();
         let engine = settings.engine("deepseek").expect("deepseek entry");
-        assert_eq!(engine.disabled, Some(true));
+        assert_eq!(engine.disabled, Some(false));
     }
 
     #[test]

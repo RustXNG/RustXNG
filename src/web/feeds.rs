@@ -64,6 +64,9 @@ impl Serialize for ResultJson<'_> {
         map.serialize_entry("content", &r.content)?;
         map.serialize_entry("engine", &r.engine)?;
         map.serialize_entry("engines", &r.engines)?;
+        if !r.highlights.is_empty() {
+            map.serialize_entry("highlights", &r.highlights)?;
+        }
         map.serialize_entry("img_src", r.img_src.as_deref().unwrap_or_default())?;
         if !r.merged_sources.is_empty() {
             map.serialize_entry("merged_sources", &r.merged_sources)?;
@@ -373,6 +376,9 @@ fn trim_search(full: &Value, keep: &Keep) -> Value {
                 (text.chars().count() > max).then(|| truncate(text, max))
             };
             let (raw, snippet) = (cut("raw_content", keep.raw), cut("content", keep.snippet));
+            if keep.raw == 0 {
+                result.remove("highlights");
+            }
             if let Some(raw) = raw {
                 if keep.raw == 0 {
                     result.remove("raw_content");
@@ -724,7 +730,40 @@ mod tests {
             assert!(!result.contains_key("raw_content"));
             assert!(!result.contains_key("raw_content_status"));
             assert!(!result.contains_key("raw_content_error"));
+            assert!(!result.contains_key("highlights"));
         }
+    }
+
+    #[test]
+    fn both_json_forms_serialize_and_budget_trim_highlights() {
+        let query =
+            crate::query::Query::parse("test", &crate::engine::EngineRegistry::default(), &[]);
+        let mut response = crate::aggregator::SearchResponse::new(&query);
+        let mut result = crate::results::SearchResult::new("https://example.org/", "source");
+        result.raw_content = Some("full page body".into());
+        result.highlights = vec!["relevant excerpt".into()];
+        response.results.push(result);
+        for value in [upstream_value(&response, &[]), full_value(&response, &[])] {
+            assert_eq!(
+                value["results"][0]["highlights"],
+                serde_json::json!(["relevant excerpt"])
+            );
+        }
+        let full = full_value(&response, &[]);
+        let trimmed = trim_search(
+            &full,
+            &Keep {
+                raw: 0,
+                topics: 0,
+                conflicts: 0,
+                snippet: 100,
+                quotes: 0,
+                extras: 1,
+                results: 1,
+                evidence: 0,
+            },
+        );
+        assert!(trimmed["results"][0].get("highlights").is_none());
     }
 
     #[test]

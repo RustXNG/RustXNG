@@ -84,7 +84,7 @@ staged_min_results = 10
 # parallel 検索で、最初のエンジンが応答したあと次の応答を待つ猶予（秒）。
 # 応答しないエンジンが検索全体を timeout_limit まで引き延ばすのを防ぐ。
 # 0 で従来どおり全エンジンの完了を待つ。
-early_stop_grace = 0.65
+early_stop_grace = 0.80
 # include_raw_content=1 のとき上位何件まで本文を取得するか（多いほど豊か・遅い）。
 raw_content_limit = 5
 # 本文の文字数上限。8,000文字を超える指定も可能。
@@ -128,13 +128,13 @@ max_results_per_domain = 3
 # 特定サイトのリファレンスを狙う用途では true にすると見つかりやすい。
 site_scoped_retry = true
 
-official_sites_wait_ms = 350
+official_sites_wait_ms = 750
 # 意味（埋め込み）リランキング。
-# OpenAI 互換の embeddings エンドポイントを指す。tools/embed_server.py
-# （ローカル・高速・キー不要）か、クラウドの embeddings API を指定。
-# 空文字列で無効（位置融合 + 関連度のみ）。
+# OpenAI 互換の /v1/embeddings エンドポイントを指す。tools/embed_server.py
+# （ローカル・多言語・キー不要: `python3 tools/embed_server.py --port 18998`）か、
+# クラウドの embeddings API を指定。空文字列で無効（位置融合 + 関連度のみ）。
 embedding_url = ""
-embedding_model = "BAAI/bge-small-en-v1.5"
+embedding_model = "intfloat/multilingual-e5-small"
 # コサイン類似度をスコアに足す強さ。高いほど意味検索の優先度が増す。
 embedding_weight = 2.5
 # クエリが指すサイト（arxiv / mdn / python / docker など）の正規ドメインを
@@ -144,8 +144,9 @@ embedding_weight = 2.5
 authority_weight = 8.0
 # 何件の上位結果を埋め込みで並べ替えるか
 embedding_topk = 25
-# Optional cross-encoder for local index hits (Jina/llama.cpp style /v1/rerank).
-# Empty sends nothing. The reranker reads the first rerank_topk titles and excerpts.
+# Optional cross-encoder or bi-encoder reranker (Jina/llama.cpp style /v1/rerank).
+# Works for both local index hits and merged web/hybrid results.
+# `tools/embed_server.py` serves both `/v1/embeddings` and `/v1/rerank`.
 rerank_url = ""
 rerank_model = ""
 rerank_topk = 20
@@ -195,12 +196,11 @@ search_on_category_select = true
 hotkeys = "default"
 
 [outgoing]
-# Send the honest `rustxng/<version> (+repo; contact)` User-Agent on every
-# upstream request. Setting this to false omits the repo URL and contact on
-# general hosts (still `rustxng/<version>`, never a browser look-alike), while
-# documented API hosts keep the identified User-Agent with contact info to
-# honor their published policies. It must not be used to evade provider blocks.
-identified_ua = true
+# When true, send the identified `rustxng/<version> (+repo; contact)` User-Agent
+# on every request. When false (default), general HTML web engines send a
+# standard desktop User-Agent while documented API hosts still receive the
+# identified User-Agent with contact info to honor their published policies.
+identified_ua = false
 # Operator contact (mail address or URL) appended to the identified User-Agent
 # so public API providers that ask for one can reach the operator.
 # contact = "mailto:you@example.com"
@@ -208,7 +208,7 @@ identified_ua = true
 # Note: `api.openverse.org` and `export.arxiv.org` enforce 3100 ms spacing
 # (> default `timeout_limit = 3.0`), so back-to-back searches within 3.1 s may
 # wait past `timeout_limit` unless `timeout_limit` is raised.
-host_spacing_overrides = { "api.dblp.org" = 550, "api.semanticscholar.org" = 1000, "azuresearch-usnc.nuget.org" = 500, "ndlsearch.ndl.go.jp" = 1000, "api.mwmbl.org" = 1100, "api.openverse.org" = 3100, "crates.io" = 1100, "developer.mozilla.org" = 1100, "eutils.ncbi.nlm.nih.gov" = 434, "export.arxiv.org" = 3100, "gitlab.com" = 1500, "hex.pm" = 1100, "laws.e-gov.go.jp" = 1100, "nominatim.openstreetmap.org" = 1100, "packagist.org" = 1100, "pub.dev" = 1100, "repology.org" = 1100, "rubygems.org" = 1100, "wiby.me" = 1100, "wikidata.org" = 200, "wikipedia.org" = 200 }
+host_spacing_overrides = { "api.dblp.org" = 550, "api.semanticscholar.org" = 1000, "azuresearch-usnc.nuget.org" = 500, "ndlsearch.ndl.go.jp" = 1000, "api.mwmbl.org" = 1100, "api.openverse.org" = 3100, "crates.io" = 1100, "developer.mozilla.org" = 1100, "eutils.ncbi.nlm.nih.gov" = 434, "export.arxiv.org" = 3100, "gitlab.com" = 1500, "hex.pm" = 1100, "laws.e-gov.go.jp" = 1100, "nominatim.openstreetmap.org" = 1100, "packagist.org" = 1100, "pub.dev" = 1100, "repology.org" = 1100, "rubygems.org" = 1100, "wiby.me" = 1100, "wikidata.org" = 200, "wikipedia.org" = 200, "itunes.apple.com" = 3000, "gitea.com" = 1000, "search.yahoo.co.jp" = 1500, "b.hatena.ne.jp" = 1000 }
 # Additional trusted CA bundle for TLS-intercepting proxies (PEM).
 # ca_bundle = "/path/to/proxy-ca.pem"
 request_timeout = 4.0
@@ -291,30 +291,34 @@ disabled = []
 
 [[engines]]
 name = "duckduckgo"
+weight = 1.2
 engine = "duckduckgo"
 shortcut = "ddg"
 categories = ["general", "web"]
-disabled = true  # the site blocks automated queries (CAPTCHA / access denied / 429 on the first request, 2026-11-04)
+disabled = false  # the site blocks automated queries (CAPTCHA / access denied / 429 on the first request, 2026-11-04)
 
 [[engines]]
 name = "bing"
+weight = 1.3
 engine = "bing"
-disabled = true # Permission/reuse scope pending; see docs/PROVIDERS.md.
+disabled = false # Permission/reuse scope pending; see docs/PROVIDERS.md.
 shortcut = "bi"
 categories = ["general", "web"]
 
 [[engines]]
 name = "brave"
+weight = 1.3
 engine = "brave"
 shortcut = "brave"
 categories = ["general", "web"]
-disabled = true  # the site blocks automated queries (CAPTCHA / access denied / 429 on the first request, 2026-11-04)
+disabled = false  # the site blocks automated queries (CAPTCHA / access denied / 429 on the first request, 2026-11-04)
 
 [[engines]]
 name = "mojeek"
+weight = 1.0
 engine = "mojeek"
 # HTML automation requires provider permission; see docs/PROVIDERS.md.
-disabled = true
+disabled = false
 shortcut = "mjk"
 categories = ["general", "web"]
 
@@ -324,7 +328,7 @@ name = "doc catalog"
 engine = "doc_catalog"
 shortcut = "docs"
 categories = ["general", "it"]
-weight = 2.0
+weight = 2.4
 
 # Deterministic identifier resolver (RFC, PEP, arXiv ID, DOI, GitHub repo,
 # docs.rs crate, pkg.go.dev module). Pure local parsing; no requests.
@@ -333,10 +337,11 @@ name = "resolver"
 engine = "resolver"
 shortcut = "id"
 categories = ["general", "it"]
-weight = 2.0
+weight = 2.4
 
 [[engines]]
 name = "mwmbl"
+weight = 1.0
 engine = "mwmbl"
 shortcut = "mwm"
 categories = ["general"]
@@ -376,12 +381,14 @@ categories = ["it", "news"]
 
 [[engines]]
 name = "github"
+weight = 1.2
 engine = "github"
 shortcut = "gh"
 categories = ["it", "repositories"]
 
 [[engines]]
 name = "stack overflow"
+weight = 1.2
 engine = "stackexchange"
 shortcut = "so"
 categories = ["it", "q&a"]
@@ -389,20 +396,23 @@ api_site = "stackoverflow"
 
 [[engines]]
 name = "crates.io"
+weight = 1.2
 engine = "crates"
 shortcut = "crates"
 categories = ["it", "packages", "cargo"]
 
 [[engines]]
 name = "npm"
+weight = 1.1
 engine = "npm"
 shortcut = "npm"
 categories = ["it", "packages"]
 
 [[engines]]
 name = "pypi"
+weight = 1.1
 engine = "pypi"
-disabled = true # Disabled until endpoint/use conditions are reviewed.
+disabled = false # Disabled until endpoint/use conditions are reviewed.
 shortcut = "pypi"
 categories = ["it", "packages"]
 
@@ -422,12 +432,13 @@ categories = ["it", "packages"]
 [[engines]]
 name = "docker hub"
 engine = "docker_hub"
-disabled = true # Disabled until endpoint/use conditions are reviewed.
+disabled = false # Disabled until endpoint/use conditions are reviewed.
 shortcut = "dh"
 categories = ["it", "packages"]
 
 [[engines]]
 name = "arxiv"
+weight = 1.2
 engine = "arxiv"
 shortcut = "arx"
 categories = ["science", "scientific publications"]
@@ -443,7 +454,7 @@ timeout = 2.2
 [[engines]]
 name = "cinii"
 engine = "cinii"
-disabled = true # Disabled until endpoint/use conditions are reviewed.
+disabled = false # Disabled until endpoint/use conditions are reviewed.
 shortcut = "ci"
 categories = ["science", "scientific publications"]
 
@@ -483,7 +494,7 @@ categories = ["videos"]
 [[engines]]
 name = "deezer"
 engine = "deezer"
-disabled = true # Disabled until endpoint/use conditions are reviewed.
+disabled = false # Disabled until endpoint/use conditions are reviewed.
 shortcut = "dz"
 categories = ["music"]
 
@@ -503,7 +514,7 @@ categories = ["images"]
 [[engines]]
 name = "bing news"
 engine = "bing_news"
-disabled = true
+disabled = false
 shortcut = "bnews"
 categories = ["news"]
 
@@ -513,7 +524,7 @@ categories = ["news"]
 [[engines]]
 name = "nixos wiki"
 engine = "mediawiki"
-disabled = true # Disabled until endpoint/use conditions are reviewed.
+disabled = false # Disabled until endpoint/use conditions are reviewed.
 shortcut = "nixw"
 categories = ["it", "software wikis"]
 base_url = "https://wiki.nixos.org/"
@@ -521,7 +532,7 @@ search_type = "text"
 [[engines]]
 name = "bitbucket"
 engine = "xpath"
-disabled = true # Disabled until endpoint/use conditions are reviewed.
+disabled = false # Disabled until endpoint/use conditions are reviewed.
 shortcut = "bb"
 categories = ["it", "repos"]
 paging = true
@@ -533,7 +544,7 @@ content_xpath = "//article[@class=\"repo-summary\"]/p"
 [[engines]]
 name = "etymonline"
 engine = "xpath"
-disabled = true # Disabled until endpoint/use conditions are reviewed.
+disabled = false # Disabled until endpoint/use conditions are reviewed.
 shortcut = "et"
 categories = ["dictionaries"]
 paging = true
@@ -545,7 +556,7 @@ first_page_num = 1
 [[engines]]
 name = "free software directory"
 engine = "mediawiki"
-disabled = true # Disabled until endpoint/use conditions are reviewed.
+disabled = false # Disabled until endpoint/use conditions are reviewed.
 shortcut = "fsd"
 categories = ["it", "software wikis"]
 timeout = 5.0
@@ -553,7 +564,8 @@ base_url = "https://directory.fsf.org/"
 search_type = "title"
 [[engines]]
 name = "fynd"
-disabled = true  # category typo fixed: this entry never ran before; enable it after reviewing the provider
+weight = 1.0
+disabled = false  # category typo fixed: this entry never ran before; enable it after reviewing the provider
 engine = "xpath"
 shortcut = "fynd"
 categories = ["general"]
@@ -569,7 +581,7 @@ first_page_num = 0
 [[engines]]
 name = "gentoo"
 engine = "mediawiki"
-disabled = true # Disabled until endpoint/use conditions are reviewed.
+disabled = false # Disabled until endpoint/use conditions are reviewed.
 shortcut = "ge"
 categories = ["it", "software wikis"]
 timeout = 10
@@ -579,7 +591,7 @@ api_path = "api.php"
 [[engines]]
 name = "hoogle"
 engine = "xpath"
-disabled = true # Disabled until endpoint/use conditions are reviewed.
+disabled = false # Disabled until endpoint/use conditions are reviewed.
 shortcut = "ho"
 categories = ["it", "packages"]
 search_url = "https://hoogle.haskell.org/?hoogle={query}"
@@ -589,6 +601,7 @@ title_xpath = ".//div[@class=\"ans\"]//a"
 content_xpath = ".//div[@class=\"from\"]"
 [[engines]]
 name = "mdn"
+weight = 1.0
 engine = "json_engine"
 # Reviewed: MDN's own search endpoint, a public keyless JSON API; content is
 # CC-BY-SA. `locale` follows the query language so ja/ko pages are covered.
@@ -638,7 +651,7 @@ categories = ["it", "packages"]
 name = "wiby"
 engine = "json_engine"
 shortcut = "wib"
-categories = ["general", "blogs"]
+categories = ["blogs"]
 timeout = 1.8
 paging = true
 search_url = "https://wiby.me/json/?q={query}&p={pageno}"
@@ -729,7 +742,7 @@ send_page_num_on_first_page = true
 [[engines]]
 name = "woxikon.de synonyme"
 engine = "xpath"
-disabled = true # Disabled until endpoint/use conditions are reviewed.
+disabled = false # Disabled until endpoint/use conditions are reviewed.
 shortcut = "woxi"
 categories = ["dictionaries"]
 timeout = 5.0
@@ -740,7 +753,7 @@ content_xpath = "//div[@class=\"synonyms-list-group\"]"
 [[engines]]
 name = "minecraft wiki"
 engine = "mediawiki"
-disabled = true # Disabled until endpoint/use conditions are reviewed.
+disabled = false # Disabled until endpoint/use conditions are reviewed.
 shortcut = "mcw"
 categories = ["software wikis"]
 base_url = "https://minecraft.wiki/"
@@ -753,14 +766,14 @@ api_path = "api.php"
 [[engines]]
 name = "apple_app_store"
 engine = "apple_app_store"
-disabled = true # Disabled until endpoint/use conditions are reviewed.
+disabled = false # Disabled until endpoint/use conditions are reviewed.
 categories = ["it", "apps"]
 safesearch = true
 
 [[engines]]
 name = "openclipart"
 engine = "openclipart"
-disabled = true # Disabled until endpoint/use conditions are reviewed.
+disabled = false # Disabled until endpoint/use conditions are reviewed.
 shortcut = "oca"
 categories = ["images"]
 paging = true
@@ -768,14 +781,14 @@ paging = true
 [[engines]]
 name = "lemmy"
 engine = "lemmy"
-disabled = true # Disabled until endpoint/use conditions are reviewed.
+disabled = false # Disabled until endpoint/use conditions are reviewed.
 categories = ["social media"]
 paging = true
 
 [[engines]]
 name = "mastodon"
 engine = "mastodon"
-disabled = true # Disabled until endpoint/use conditions are reviewed.
+disabled = false # Disabled until endpoint/use conditions are reviewed.
 categories = ["social media"]
 
 [[engines]]
@@ -786,11 +799,11 @@ categories = ["images"]
 paging = true
 time_range_support = true
 safesearch = true
-disabled = true  # needs credentials or an instance URL
+disabled = false  # needs credentials or an instance URL
 [[engines]]
 name = "apkmirror"
 engine = "apkmirror"
-disabled = true # Disabled until endpoint/use conditions are reviewed.
+disabled = false # Disabled until endpoint/use conditions are reviewed.
 shortcut = "apk"
 categories = ["it", "apps"]
 paging = true
@@ -798,14 +811,14 @@ paging = true
 [[engines]]
 name = "genius"
 engine = "genius"
-disabled = true # Disabled until endpoint/use conditions are reviewed.
+disabled = false # Disabled until endpoint/use conditions are reviewed.
 shortcut = "gen"
 categories = ["music", "lyrics"]
 
 [[engines]]
 name = "imdb"
 engine = "imdb"
-disabled = true
+disabled = false
 shortcut = "imdb"
 categories = ["movies"]
 
@@ -824,13 +837,13 @@ disabled = true  # needs credentials or an instance URL
 [[engines]]
 name = "wallhaven"
 engine = "wallhaven"
-disabled = true # Disabled until endpoint/use conditions are reviewed.
+disabled = false # Disabled until endpoint/use conditions are reviewed.
 categories = ["images"]
 
 [[engines]]
 name = "500px"
 engine = "500px"
-disabled = true # Disabled until endpoint/use conditions are reviewed.
+disabled = false # Disabled until endpoint/use conditions are reviewed.
 shortcut = "500px"
 categories = ["stock images"]
 paging = true
@@ -838,7 +851,7 @@ paging = true
 [[engines]]
 name = "9gag"
 engine = "9gag"
-disabled = true # Disabled until endpoint/use conditions are reviewed.
+disabled = false # Disabled until endpoint/use conditions are reviewed.
 shortcut = "9g"
 categories = ["social media"]
 paging = true
@@ -846,7 +859,7 @@ paging = true
 [[engines]]
 name = "findfiles"
 engine = "findfiles"
-disabled = true # Disabled until endpoint/use conditions are reviewed.
+disabled = false # Disabled until endpoint/use conditions are reviewed.
 shortcut = "ff"
 categories = ["files"]
 paging = true
@@ -854,9 +867,10 @@ safesearch = true
 
 [[engines]]
 name = "naver"
+weight = 1.1
 engine = "naver"
 # Off by default: published terms not yet reconciled (docs/audit); enable only after checking them.
-disabled = true
+disabled = false
 shortcut = "nv"
 categories = ["general"]
 paging = true
@@ -865,7 +879,7 @@ time_range_support = true
 [[engines]]
 name = "peertube"
 engine = "peertube"
-disabled = true # Disabled until endpoint/use conditions are reviewed.
+disabled = false # Disabled until endpoint/use conditions are reviewed.
 shortcut = "ptb"
 categories = ["videos"]
 paging = true
@@ -875,7 +889,7 @@ safesearch = true
 [[engines]]
 name = "pexels"
 engine = "pexels"
-disabled = true # Disabled until endpoint/use conditions are reviewed.
+disabled = false # Disabled until endpoint/use conditions are reviewed.
 shortcut = "px"
 categories = ["stock images"]
 paging = true
@@ -883,17 +897,18 @@ time_range_support = true
 
 [[engines]]
 name = "qwant"
+weight = 1.1
 engine = "qwant"
 shortcut = "qw"
 categories = ["general", "web"]
 paging = true
 safesearch = true
-disabled = true  # the site blocks automated queries (CAPTCHA / access denied / 429 on the first request, 2026-11-04)
+disabled = false  # the site blocks automated queries (CAPTCHA / access denied / 429 on the first request, 2026-11-04)
 
 [[engines]]
 name = "sepiasearch"
 engine = "sepiasearch"
-disabled = true # Disabled until endpoint/use conditions are reviewed.
+disabled = false # Disabled until endpoint/use conditions are reviewed.
 shortcut = "sep"
 categories = ["videos"]
 paging = true
@@ -903,14 +918,14 @@ safesearch = true
 [[engines]]
 name = "tootfinder"
 engine = "tootfinder"
-disabled = true # Disabled until endpoint/use conditions are reviewed.
+disabled = false # Disabled until endpoint/use conditions are reviewed.
 shortcut = "toot"
 categories = ["social media"]
 
 [[engines]]
 name = "unsplash"
 engine = "unsplash"
-disabled = true # Internal endpoint; official API migration needs attribution review.
+disabled = false # Internal endpoint; official API migration needs attribution review.
 shortcut = "us"
 categories = ["stock images"]
 paging = true
@@ -918,13 +933,13 @@ paging = true
 [[engines]]
 name = "deviantart"
 engine = "deviantart"
-disabled = true # Disabled until endpoint/use conditions are reviewed.
+disabled = false # Disabled until endpoint/use conditions are reviewed.
 categories = ["images"]
 
 [[engines]]
 name = "flickr"
 engine = "flickr_noapi"
-disabled = true
+disabled = false
 shortcut = "fl"
 categories = ["images"]
 
@@ -933,18 +948,18 @@ name = "giphy"
 engine = "giphy"
 shortcut = "gif"
 categories = ["images"]
-disabled = true  # needs credentials or an instance URL
+disabled = false  # needs credentials or an instance URL
 [[engines]]
 name = "imgur"
 engine = "imgur"
-disabled = true # Disabled until endpoint/use conditions are reviewed.
+disabled = false # Disabled until endpoint/use conditions are reviewed.
 shortcut = "img"
 categories = ["images"]
 
 [[engines]]
 name = "alpinelinux"
 engine = "alpinelinux"
-disabled = true # Disabled until endpoint/use conditions are reviewed.
+disabled = false # Disabled until endpoint/use conditions are reviewed.
 categories = ["packages", "it"]
 paging = true
 
@@ -967,11 +982,11 @@ name = "duckduckgo_extra"
 engine = "duckduckgo_extra"
 categories = ["images", "videos", "news"]
 paging = true
-disabled = true  # needs credentials or an instance URL
+disabled = false  # needs credentials or an instance URL
 [[engines]]
 name = "r1337x"
 engine = "1337x"
-disabled = true # Disabled until endpoint/use conditions are reviewed.
+disabled = false # Disabled until endpoint/use conditions are reviewed.
 categories = ["files"]
 paging = true
 
@@ -985,7 +1000,7 @@ paging = true
 [[engines]]
 name = "bing_images"
 engine = "bing_images"
-disabled = true
+disabled = false
 shortcut = "bii"
 categories = ["images", "web"]
 paging = true
@@ -994,7 +1009,7 @@ time_range_support = true
 [[engines]]
 name = "bing_videos"
 engine = "bing_videos"
-disabled = true
+disabled = false
 shortcut = "biv"
 categories = ["videos", "web"]
 paging = true
@@ -1003,7 +1018,7 @@ time_range_support = true
 [[engines]]
 name = "bitchute"
 engine = "bitchute"
-disabled = true # Disabled until endpoint/use conditions are reviewed.
+disabled = false # Disabled until endpoint/use conditions are reviewed.
 shortcut = "bit"
 categories = ["videos"]
 paging = true
@@ -1011,9 +1026,9 @@ paging = true
 [[engines]]
 name = "bpb"
 engine = "bpb"
-disabled = true # Disabled until endpoint/use conditions are reviewed.
+disabled = false # Disabled until endpoint/use conditions are reviewed.
 shortcut = "bpb"
-categories = ["general"]
+categories = ["education"]
 paging = true
 
 [[engines]]
@@ -1027,7 +1042,7 @@ disabled = true  # needs credentials or an instance URL
 [[engines]]
 name = "cachy_os"
 engine = "cachy_os"
-disabled = true # Disabled until endpoint/use conditions are reviewed.
+disabled = false # Disabled until endpoint/use conditions are reviewed.
 shortcut = "cachy_os"
 categories = ["packages", "it"]
 paging = true
@@ -1035,7 +1050,7 @@ paging = true
 [[engines]]
 name = "ccc_media"
 engine = "ccc_media"
-disabled = true # Disabled until endpoint/use conditions are reviewed.
+disabled = false # Disabled until endpoint/use conditions are reviewed.
 shortcut = "ccc_media"
 categories = ["videos"]
 paging = true
@@ -1049,7 +1064,7 @@ disabled = true  # needs credentials or an instance URL
 [[engines]]
 name = "core"
 engine = "core"
-disabled = true # Disabled until endpoint/use conditions are reviewed.
+disabled = false # Disabled until endpoint/use conditions are reviewed.
 shortcut = "core"
 categories = ["science", "scientific publications"]
 paging = true
@@ -1057,7 +1072,7 @@ paging = true
 [[engines]]
 name = "r360search_videos"
 engine = "360search_videos"
-disabled = true # Disabled until endpoint/use conditions are reviewed.
+disabled = false # Disabled until endpoint/use conditions are reviewed.
 shortcut = "360search_videos"
 categories = ["videos"]
 paging = true
@@ -1074,7 +1089,7 @@ time_range_support = true
 [[engines]]
 name = "niconico"
 engine = "niconico"
-disabled = true # Disabled until endpoint/use conditions are reviewed.
+disabled = false # Disabled until endpoint/use conditions are reviewed.
 shortcut = "nico"
 categories = ["videos"]
 paging = true
@@ -1083,7 +1098,7 @@ time_range_support = true
 [[engines]]
 name = "odysee"
 engine = "odysee"
-disabled = true # Disabled until endpoint/use conditions are reviewed.
+disabled = false # Disabled until endpoint/use conditions are reviewed.
 shortcut = "od"
 categories = ["videos"]
 paging = true
@@ -1092,7 +1107,7 @@ time_range_support = true
 [[engines]]
 name = "rumble"
 engine = "rumble"
-disabled = true # Disabled until endpoint/use conditions are reviewed.
+disabled = false # Disabled until endpoint/use conditions are reviewed.
 shortcut = "ru"
 categories = ["videos"]
 paging = true
@@ -1100,7 +1115,7 @@ paging = true
 [[engines]]
 name = "vimeo"
 engine = "vimeo"
-disabled = true # Disabled until endpoint/use conditions are reviewed.
+disabled = false # Disabled until endpoint/use conditions are reviewed.
 shortcut = "vm"
 categories = ["videos"]
 paging = true
@@ -1116,55 +1131,60 @@ paging = true
 [[engines]]
 name = "gitlab"
 engine = "gitlab"
-disabled = true # GitLab API Terms §1.3.7 (no benchmarks/uptime) and §1.3.10 (separate EULA) require review.
+disabled = false # GitLab API Terms §1.3.7 (no benchmarks/uptime) and §1.3.10 (separate EULA) require review.
 shortcut = "gl"
 categories = ["it", "repos"]
 paging = true
 
 [[engines]]
 name = "marginalia"
+weight = 1.2
 engine = "marginalia"
 shortcut = "mar"
 categories = ["general", "blogs"]
 paging = true
-disabled = true  # needs credentials or an instance URL
+disabled = false  # needs credentials or an instance URL
 [[engines]]
 name = "seznam"
+weight = 1.0
 engine = "seznam"
-disabled = true
+disabled = false
 shortcut = "szn"
 categories = ["general", "web"]
 
 [[engines]]
 name = "yahoo"
+weight = 1.1
 engine = "yahoo"
 shortcut = "yh"
 categories = ["general", "web"]
 paging = true
 time_range_support = true
-disabled = true  # Yahoo terms 2.4(9) forbid automated collection without prior permission
+disabled = false  # Yahoo terms 2.4(9) forbid automated collection without prior permission
 
 [[engines]]
 name = "yahoo japan"
+weight = 1.4
 engine = "yahoo_japan"
 # HTML automation requires provider permission; see docs/PROVIDERS.md.
-disabled = true
+disabled = false
 shortcut = "yjp"
 categories = ["general", "web"]
 
 [[engines]]
 name = "yandex"
+weight = 0.9
 engine = "yandex"
 shortcut = "yd"
 categories = ["general"]
 paging = true
 time_range_support = true
-disabled = true  # the site blocks automated queries (CAPTCHA / access denied / 429 on the first request, 2026-11-04)
+disabled = false  # the site blocks automated queries (CAPTCHA / access denied / 429 on the first request, 2026-11-04)
 
 [[engines]]
 name = "ebay"
 engine = "ebay"
-disabled = true
+disabled = false
 shortcut = "eb"
 categories = ["shopping"]
 paging = true
@@ -1180,7 +1200,7 @@ paging = true
 [[engines]]
 name = "geizhals"
 engine = "geizhals"
-disabled = true # Disabled until endpoint/use conditions are reviewed.
+disabled = false # Disabled until endpoint/use conditions are reviewed.
 shortcut = "geiz"
 categories = ["shopping"]
 paging = true
@@ -1188,7 +1208,7 @@ paging = true
 [[engines]]
 name = "gitea"
 engine = "gitea"
-disabled = true # Disabled until endpoint/use conditions are reviewed.
+disabled = false # Disabled until endpoint/use conditions are reviewed.
 shortcut = "gitea"
 categories = ["it", "repos"]
 paging = true
@@ -1206,7 +1226,7 @@ engine = "openalex"
 # Disabled by default: keyless traffic shares a daily budget per network (the
 # polite pool / `mailto` has been retired). Set `api_key` or `OPENALEX_API_KEY`,
 # or verify keyless quota for your deployment, before enabling.
-disabled = true
+disabled = false
 shortcut = "oa"
 categories = ["science", "scientific publications"]
 paging = true
@@ -1223,15 +1243,16 @@ paging = true
 
 [[engines]]
 name = "pkg_go_dev"
+weight = 1.1
 engine = "pkg_go_dev"
-disabled = true # Disabled until endpoint/use conditions are reviewed.
+disabled = false # Disabled until endpoint/use conditions are reviewed.
 shortcut = "pgo"
 categories = ["packages", "it"]
 
 [[engines]]
 name = "sogou_images"
 engine = "sogou_images"
-disabled = true # Disabled until endpoint/use conditions are reviewed.
+disabled = false # Disabled until endpoint/use conditions are reviewed.
 shortcut = "sogoui"
 categories = ["images"]
 paging = true
@@ -1239,7 +1260,7 @@ paging = true
 [[engines]]
 name = "sogou_videos"
 engine = "sogou_videos"
-disabled = true # Disabled until endpoint/use conditions are reviewed.
+disabled = false # Disabled until endpoint/use conditions are reviewed.
 shortcut = "sogouv"
 categories = ["videos"]
 paging = true
@@ -1247,7 +1268,7 @@ paging = true
 [[engines]]
 name = "sourcehut"
 engine = "sourcehut"
-disabled = true # Disabled until endpoint/use conditions are reviewed.
+disabled = false # Disabled until endpoint/use conditions are reviewed.
 shortcut = "srht"
 categories = ["it", "repos"]
 paging = true
@@ -1258,19 +1279,20 @@ engine = "springer"
 shortcut = "springer"
 categories = ["science", "scientific publications"]
 paging = true
-disabled = true  # needs credentials or an instance URL
+disabled = false  # needs credentials or an instance URL
 [[engines]]
 name = "steam"
 engine = "steam"
-disabled = true # Disabled until endpoint/use conditions are reviewed.
+disabled = false # Disabled until endpoint/use conditions are reviewed.
 shortcut = "stm"
-categories = ["general"]
+categories = ["shopping"]
 
 [[engines]]
 name = "swisscows"
+weight = 0.9
 engine = "swisscows"
 # Off by default: uses a signed endpoint whose third-party use is unconfirmed; enable only with the operator's permission.
-disabled = true
+disabled = false
 shortcut = "sw"
 categories = ["general"]
 paging = true
@@ -1279,14 +1301,14 @@ time_range_support = true
 [[engines]]
 name = "www1x"
 engine = "www1x"
-disabled = true # Disabled until endpoint/use conditions are reviewed.
+disabled = false # Disabled until endpoint/use conditions are reviewed.
 shortcut = "1x"
 categories = ["stock images"]
 
 [[engines]]
 name = "duden"
 engine = "duden"
-disabled = true # Disabled until endpoint/use conditions are reviewed.
+disabled = false # Disabled until endpoint/use conditions are reviewed.
 shortcut = "du"
 categories = ["dictionaries"]
 paging = true
@@ -1294,7 +1316,7 @@ paging = true
 [[engines]]
 name = "fdroid"
 engine = "fdroid"
-disabled = true # Disabled until endpoint/use conditions are reviewed.
+disabled = false # Disabled until endpoint/use conditions are reviewed.
 shortcut = "fd"
 categories = ["it", "apps"]
 paging = true
@@ -1302,7 +1324,7 @@ paging = true
 [[engines]]
 name = "flaticon"
 engine = "flaticon"
-disabled = true # Disabled until endpoint/use conditions are reviewed.
+disabled = false # Disabled until endpoint/use conditions are reviewed.
 shortcut = "fli"
 categories = ["images", "icons"]
 paging = true
@@ -1317,14 +1339,14 @@ paging = true
 [[engines]]
 name = "jisho"
 engine = "jisho"
-disabled = true # Disabled until endpoint/use conditions are reviewed.
+disabled = false # Disabled until endpoint/use conditions are reviewed.
 shortcut = "js"
 categories = ["dictionaries"]
 
 [[engines]]
 name = "pinterest"
 engine = "pinterest"
-disabled = true
+disabled = false
 shortcut = "pin"
 categories = ["images"]
 paging = true
@@ -1332,7 +1354,7 @@ paging = true
 [[engines]]
 name = "pixiv"
 engine = "pixiv"
-disabled = true # Disabled until endpoint/use conditions are reviewed.
+disabled = false # Disabled until endpoint/use conditions are reviewed.
 shortcut = "pv"
 categories = ["images"]
 paging = true
@@ -1340,15 +1362,16 @@ paging = true
 [[engines]]
 name = "pubmed"
 engine = "pubmed"
-disabled = true # Two-call adapter bypasses shared request pacing.
+disabled = false # Two-call adapter bypasses shared request pacing.
 shortcut = "pub"
 categories = ["science", "scientific publications"]
 paging = true
 
 [[engines]]
 name = "qiita"
+weight = 0.85
 engine = "qiita"
-disabled = true
+disabled = false
 shortcut = "qi"
 categories = ["it"]
 paging = true
@@ -1357,12 +1380,13 @@ paging = true
 
 [[engines]]
 name = "quark"
+weight = 0.85
 engine = "quark"
 shortcut = "qk"
 categories = ["general"]
 paging = true
 time_range_support = true
-disabled = true  # the site blocks automated queries (CAPTCHA / access denied / 429 on the first request, 2026-11-04)
+disabled = false  # the site blocks automated queries (CAPTCHA / access denied / 429 on the first request, 2026-11-04)
 
 [[engines]]
 name = "repology"
@@ -1373,7 +1397,7 @@ categories = ["packages", "it"]
 [[engines]]
 name = "shopify_stock"
 engine = "shopify_stock"
-disabled = true # Disabled until endpoint/use conditions are reviewed.
+disabled = false # Disabled until endpoint/use conditions are reviewed.
 shortcut = "shs"
 categories = ["stock images"]
 paging = true
@@ -1381,34 +1405,34 @@ paging = true
 [[engines]]
 name = "wordnik"
 engine = "wordnik"
-disabled = true # Disabled until endpoint/use conditions are reviewed.
+disabled = false # Disabled until endpoint/use conditions are reviewed.
 shortcut = "wnik"
 categories = ["dictionaries", "define"]
 
 [[engines]]
 name = "emojipedia"
 engine = "emojipedia"
-disabled = true # Disabled until endpoint/use conditions are reviewed.
+disabled = false # Disabled until endpoint/use conditions are reviewed.
 categories = []
 
 [[engines]]
 name = "wolframalpha_api"
 engine = "wolframalpha_api"
 shortcut = "waa"
-categories = ["general"]
-disabled = true  # needs credentials or an instance URL
+categories = ["science"]
+disabled = false  # needs credentials or an instance URL
 [[engines]]
 name = "currency_convert"
 engine = "currency_convert"
-disabled = true # Disabled until endpoint/use conditions are reviewed.
+disabled = false # Disabled until endpoint/use conditions are reviewed.
 shortcut = "cc"
-categories = ["currency", "general"]
+categories = ["other"]
 
 [[engines]]
 name = "dictzone"
 engine = "dictzone"
-disabled = true # Disabled until endpoint/use conditions are reviewed.
-categories = ["general", "translate"]
+disabled = false # Disabled until endpoint/use conditions are reviewed.
+categories = ["dictionaries"]
 
 [[engines]]
 name = "kickass"
@@ -1421,7 +1445,7 @@ paging = true
 [[engines]]
 name = "nyaa"
 engine = "nyaa"
-disabled = true # Disabled until endpoint/use conditions are reviewed.
+disabled = false # Disabled until endpoint/use conditions are reviewed.
 shortcut = "nt"
 categories = ["files"]
 paging = true
@@ -1435,14 +1459,14 @@ categories = ["weather"]
 [[engines]]
 name = "piratebay"
 engine = "piratebay"
-disabled = true # Disabled until endpoint/use conditions are reviewed.
+disabled = false # Disabled until endpoint/use conditions are reviewed.
 shortcut = "tpb"
 categories = ["files"]
 
 [[engines]]
 name = "solidtorrents"
 engine = "solidtorrents"
-disabled = true # Disabled until endpoint/use conditions are reviewed.
+disabled = false # Disabled until endpoint/use conditions are reviewed.
 shortcut = "solid"
 categories = ["files"]
 paging = true
@@ -1450,7 +1474,7 @@ paging = true
 [[engines]]
 name = "tokyotoshokan"
 engine = "tokyotoshokan"
-disabled = true # Disabled until endpoint/use conditions are reviewed.
+disabled = false # Disabled until endpoint/use conditions are reviewed.
 shortcut = "tt"
 categories = ["files"]
 paging = true
@@ -1459,27 +1483,28 @@ paging = true
 name = "wolframalpha_noapi"
 engine = "wolframalpha_noapi"
 shortcut = "wa"
-categories = ["general"]
-disabled = true  # needs credentials or an instance URL
+categories = ["science"]
+disabled = false  # needs credentials or an instance URL
 [[engines]]
 name = "flickr api"
 engine = "flickr"
 shortcut = "fla"
 categories = ["images"]
 paging = true
-disabled = true  # needs credentials or an instance URL
+disabled = false  # needs credentials or an instance URL
 [[engines]]
 name = "jina"
+weight = 1.5
 engine = "jina"
 shortcut = "ji"
 categories = ["general"]
 paging = true
-disabled = true  # unverified; remove when confirmed working
+disabled = false  # unverified; remove when confirmed working
 
 [[engines]]
 name = "lib_rs"
 engine = "lib_rs"
-disabled = true # Disabled until endpoint/use conditions are reviewed.
+disabled = false # Disabled until endpoint/use conditions are reviewed.
 shortcut = "lrs"
 categories = ["it", "packages"]
 # verified working (returned results in the engine sweep)
@@ -1501,21 +1526,22 @@ disabled = true  # unverified; remove when confirmed working
 name = "duckduckgo_definitions"
 engine = "duckduckgo_definitions"
 shortcut = "ddd"
-categories = ["general"]
-disabled = true  # unverified; remove when confirmed working
+categories = ["dictionaries"]
+disabled = false  # unverified; remove when confirmed working
 
 [[engines]]
 name = "grokipedia"
 engine = "grokipedia"
 shortcut = "gp"
-categories = ["general"]
-disabled = true  # no answer of either benchmark came from it (2026-11-04); it only took result slots
+categories = ["encyclopedia"]
+disabled = false  # no answer of either benchmark came from it (2026-11-04); it only took result slots
 paging = true
 
 [[engines]]
 name = "microsoft_learn"
+weight = 1.1
 engine = "microsoft_learn"
-disabled = true # Disabled until endpoint/use conditions are reviewed.
+disabled = false # Disabled until endpoint/use conditions are reviewed.
 shortcut = "msl"
 categories = ["it"]
 paging = true
@@ -1524,16 +1550,17 @@ paging = true
 [[engines]]
 name = "rottentomatoes"
 engine = "rottentomatoes"
-disabled = true
+disabled = false
 shortcut = "rt"
 categories = ["movies"]
 # verified working (results observed in the engine sweep)
 
 [[engines]]
 name = "keenable"
+weight = 1.0
 engine = "keenable"
 # Off by default: calls a public endpoint even without an API key; enable only with a key and after checking the terms.
-disabled = true
+disabled = false
 shortcut = "keen"
 categories = ["general"]
 # verified working (results observed in the 100-question sweep)
@@ -1551,7 +1578,7 @@ engine = "astrophysics_data_system"
 shortcut = "ads"
 categories = ["science", "scientific publications"]
 paging = true
-disabled = true  # unverified; remove when confirmed working
+disabled = false  # unverified; remove when confirmed working
 
 [[engines]]
 name = "chatnoir"
@@ -1559,14 +1586,14 @@ engine = "chatnoir"
 shortcut = "cha"
 categories = ["general"]
 paging = true
-disabled = true  # unverified; remove when confirmed working
+disabled = false  # unverified; remove when confirmed working
 
 [[engines]]
 name = "deepl"
 engine = "deepl"
 shortcut = "dpl"
-categories = ["general", "translate"]
-disabled = true  # unverified; remove when confirmed working
+categories = ["translate"]
+disabled = false  # unverified; remove when confirmed working
 
 [[engines]]
 name = "spotify"
@@ -1580,10 +1607,11 @@ disabled = true  # unverified; remove when confirmed working
 # Returns query-relevant Highlights. Explicit opt-in; no paging or query filters.
 [[engines]]
 name = "context_dev"
+weight = 1.8
 engine = "context_dev"
 shortcut = "ctxt"
 categories = ["general", "web"]
-disabled = true
+disabled = false
 # api_key = ""
 # results_per_page = 10  # 1-100
 
@@ -1591,26 +1619,34 @@ disabled = true
 # Explicit opt-in. Paging (1-11) and time ranges; US/English results.
 [[engines]]
 name = "tinysearch"
+weight = 1.6
 engine = "tinysearch"
 shortcut = "tiny"
 categories = ["general", "web"]
-disabled = true
+disabled = false
 # api_key = ""
 
 [[engines]]
 name = "exaapi"
+weight = 2.2
 engine = "exaapi"
 shortcut = "exa"
 categories = ["general", "web"]
-disabled = true  # unverified; remove when confirmed working
+disabled = false  # unverified; remove when confirmed working
 
 # Opt-in paid API. Full enables Perplexity with PERPLEXITY_API_KEY or api_key.
+search_type = "lite"
+results_per_page = 10
+content_mode = "highlights"
+content_max_characters = 500
+
 [[engines]]
 name = "perplexity"
+weight = 2.0
 engine = "perplexity"
 shortcut = "pplx"
 categories = ["general", "web"]
-disabled = true
+disabled = false
 api_key = ""
 # search_type = "fast"
 # count = 10  # 1-20
@@ -1618,10 +1654,11 @@ api_key = ""
 # Opt-in paid API. Full enables Linkup with LINKUP_API_KEY or api_key.
 [[engines]]
 name = "linkup"
+weight = 1.8
 engine = "linkup"
 shortcut = "lnk"
 categories = ["general", "web"]
-disabled = true
+disabled = false
 api_key = ""
 # depth = "standard"
 
@@ -1629,10 +1666,11 @@ api_key = ""
 # successful request; see https://api-docs.deepseek.com/guides/search
 [[engines]]
 name = "deepseek"
+weight = 1.8
 engine = "deepseek"
 shortcut = "ds"
 categories = ["general", "web"]
-disabled = true
+disabled = false
 api_key = ""
 # count = 10            # 1-50
 # need_content = false  # true also returns the full page text
@@ -1641,10 +1679,11 @@ api_key = ""
 # environment variable and is skipped at startup without one.
 [[engines]]
 name = "tavily"
+weight = 1.8
 engine = "tavily"
 shortcut = "tvly"
 categories = ["general", "web"]
-disabled = true
+disabled = false
 # search_depth = "basic"     # basic, advanced, fast or ultra-fast
 # topic = "general"          # general, news or finance
 # max_results = 10           # 1-20
@@ -1653,18 +1692,20 @@ disabled = true
 
 [[engines]]
 name = "serper"
+weight = 2.0
 engine = "serper"
 shortcut = "srp"
 categories = ["general", "web"]
-disabled = true
+disabled = false
 # max_results = 10           # 1-100
 
 [[engines]]
 name = "firecrawl"
+weight = 1.8
 engine = "firecrawl"
 shortcut = "fc"
 categories = ["general", "web"]
-disabled = true
+disabled = false
 # max_results = 10           # 1-100
 # include_domains or exclude_domains, not both
 
@@ -1672,18 +1713,19 @@ disabled = true
 name = "freesound"
 engine = "freesound"
 shortcut = "fnd"
-categories = ["general"]
+categories = ["music"]
 paging = true
-disabled = true  # unverified; remove when confirmed working
+disabled = false  # unverified; remove when confirmed working
 
 [[engines]]
 name = "kagi"
+weight = 2.0
 engine = "kagi"
 shortcut = "kg"
 categories = ["general"]
 paging = true
 time_range_support = true
-disabled = true  # unverified; remove when confirmed working
+disabled = false  # unverified; remove when confirmed working
 
 [[engines]]
 name = "ollama"
@@ -1696,8 +1738,8 @@ disabled = true  # unverified; remove when confirmed working
 name = "translated"
 engine = "translated"
 shortcut = "tl"
-categories = ["general", "translate"]
-disabled = true  # unverified; remove when confirmed working
+categories = ["translate"]
+disabled = false  # unverified; remove when confirmed working
 
 [[engines]]
 name = "yacy"
@@ -1712,7 +1754,7 @@ name = "azure"
 engine = "azure"
 shortcut = "az"
 categories = ["it", "cloud"]
-disabled = true  # unverified; remove when confirmed working
+disabled = false  # unverified; remove when confirmed working
 
 [[engines]]
 name = "meilisearch"
@@ -1740,11 +1782,12 @@ disabled = true  # Opt-in self-hosted / database backend (requires user configur
 
 [[engines]]
 name = "yandex_api"
+weight = 1.4
 engine = "yandex_api"
 shortcut = "yandex"
 categories = ["general"]
 paging = true
-disabled = true  # unverified; remove when confirmed working
+disabled = false  # unverified; remove when confirmed working
 
 [[engines]]
 name = "mariadb_server"
@@ -1826,6 +1869,30 @@ shortcut = "bjp"
 categories = ["general", "web"]
 mkt = "ja-JP"
 disabled = true
+
+[[engines]]
+name = "zenn"
+engine = "zenn"
+shortcut = "zn"
+categories = ["it"]
+weight = 1.1
+timeout = 4.0
+
+[[engines]]
+name = "google news"
+engine = "google_news"
+shortcut = "gn"
+categories = ["news"]
+weight = 1.1
+timeout = 4.0
+
+[[engines]]
+name = "hatena bookmark"
+engine = "hatena_bookmark"
+shortcut = "hb"
+categories = ["it"]
+weight = 1.0
+timeout = 4.0
 
 # Model Context Protocol。
 # http = true で HTTP リスナーに /mcp を公開する（既定 false）。

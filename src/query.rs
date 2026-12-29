@@ -688,7 +688,7 @@ pub(crate) struct RankingHints {
 }
 
 // One vote per concept, regardless of the number of translations on a page.
-const CONCEPTS: &[&[&str]] = &[
+pub(crate) const CONCEPTS: &[&[&str]] = &[
     &["ai", "artificial intelligence", "人工知能", "인공지능"],
     &["ml", "machine learning", "機械学習", "머신러닝"],
     &[
@@ -714,6 +714,51 @@ const CONCEPTS: &[&[&str]] = &[
     &["installation", "install", "インストール", "설치"],
     &["configuration", "configure", "設定", "설정"],
     &["price", "pricing", "価格", "料金", "가격"],
+];
+
+// Technical bilingual groups used for CJK/Hangul cross-lingual ranking and
+// doc_catalog bridging without double-counting plain English terms.
+pub(crate) const TECH_CONCEPTS: &[&[&str]] = &[
+    &["ownership", "所有権", "소유권"],
+    &["borrowing", "borrow", "借用", "빌림"],
+    &["trait", "traits", "トレイト", "트레이트"],
+    &["generics", "generic", "ジェネリクス", "제네릭"],
+    &[
+        "concurrency",
+        "concurrent",
+        "並行",
+        "並行処理",
+        "並列処理",
+        "동시성",
+    ],
+    &["scheduler", "スケジューラ", "스케줄러"],
+    &["async", "asyncio", "asynchronous", "非同期", "비동기"],
+    &["dependencies", "dependency", "依存性注入", "의존성"],
+    &["networking", "network", "ネットワーク", "네트워크"],
+    &["service", "services", "サービス", "서비스"],
+    &["manifest", "マニフェスト", "매니페스트"],
+    &["container", "containers", "コンテナ", "컨테이너"],
+    &["deployment", "deploy", "デプロイ", "배포"],
+    &["index", "indexes", "インデックス", "인덱스"],
+    &["queryset", "querysets", "クエリセット", "쿼리셋"],
+    &["branch", "ブランチ", "브랜치"],
+    &["rebase", "リベース", "리베이스"],
+    &["computed", "算出プロパティ", "계산된"],
+    &["array", "arrays", "配列", "배열"],
+    &[
+        "broadcast",
+        "broadcasting",
+        "ブロードキャスト",
+        "브로드캐스팅",
+    ],
+    &["dict", "dictionary", "辞書", "딕셔너리"],
+    &["regex", "正規表現", "정규표현식"],
+    &["typing", "型ヒント", "타입"],
+    &["hook", "hooks", "フック", "훅"],
+    &["grid", "グリッド", "그리드"],
+    &["flexbox", "フレックスボックス", "플렉스박스"],
+    &["coroutine", "コルーチン", "코루틴"],
+    &["tutorial", "使い方", "入門", "튜토리얼"],
 ];
 
 /// Do not match short Latin aliases inside words such as "email" or "html".
@@ -747,8 +792,13 @@ impl QueryUnderstanding {
         {
             return RankingHints::default();
         }
-        let aliases = CONCEPTS
-            .iter()
+        let has_cjk = text.chars().any(is_cjk);
+        let groups = CONCEPTS.iter().chain(if has_cjk {
+            TECH_CONCEPTS.iter()
+        } else {
+            [].iter()
+        });
+        let aliases = groups
             .copied()
             .filter(|group| group.iter().any(|term| contains_concept(&text, term)))
             .take(4)
@@ -1996,6 +2046,35 @@ mod tests {
 
     fn understand(text: &str) -> QueryUnderstanding {
         QueryUnderstanding::analyze(text)
+    }
+
+    #[test]
+    fn technical_aliases_work_for_cjk_cross_lingual_queries() {
+        for (english, japanese, korean) in [
+            ("ownership", "所有権", "소유권"),
+            ("borrowing", "借用", "빌림"),
+            ("generics", "ジェネリクス", "제네릭"),
+            ("concurrency", "並行処理", "동시성"),
+            ("concurrent", "並行", "동시성"),
+            ("scheduler", "スケジューラ", "스케줄러"),
+            ("dependencies", "依存性注入", "의존성"),
+            ("networking", "ネットワーク", "네트워크"),
+            ("services", "サービス", "서비스"),
+            ("manifest", "マニフェスト", "매니페스트"),
+            ("containers", "コンテナ", "컨테이너"),
+            ("deploy", "デプロイ", "배포"),
+            ("querysets", "クエリセット", "쿼리셋"),
+            ("broadcasting", "ブロードキャスト", "브로드캐스팅"),
+            ("hooks", "フック", "훅"),
+        ] {
+            // Plain English queries avoid double-counting single terms in text_match.
+            assert!(understand(english).ranking_hints().aliases.is_empty());
+            for term in [japanese, korean] {
+                let aliases = understand(term).ranking_hints().aliases;
+                assert_eq!(aliases.len(), 1, "{term}");
+                assert!(aliases[0].contains(&english), "{term}");
+            }
+        }
     }
 
     #[test]

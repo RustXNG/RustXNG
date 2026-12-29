@@ -56,19 +56,18 @@ Kickassはトレント索引であり、規約に加えて権利上のリスク�
 iQiyiは[利用規約](https://www.iqiyi.com/kszt/iQIYI_Partner_Services_Terms_of_Use.html)が事前の明示的な書面同意なしの取得を禁止しています。
 この3件について、有効化を前提とした個別許諾の確認は行いません。
 
-CIの`python tools/check_provider_policy.py`はStandard・Clean・Fullを検査します。Cleanは検索時に外部プロバイダーを呼ばないローカル索引専用構成です。StandardとCleanでは確認記録を持つ検索元のみを許可します。Fullは利用者が明示的に選ぶオプトイン構成であり、確認済みエントリの整合性（ソースハッシュ・期限・キーゲート・最低間隔）と同梱アダプターの存在・記録済み最低間隔を検証した上で、`standard`で無効なWeb/HTMLスクレイパーや任意のBYOK/API検索元を有効化できます。
-**有効45件（外部43件・ローカル検索元2件）すべてに、対象の取得先と用途を限定した確認記録があります。** 未確認・制限対象は既定無効です。
+CIの`python tools/check_provider_policy.py`は統合デフォルト設定（`settings.toml`）とローカル索引専用の`clean`構成を検査します。Cleanは検索時に外部プロバイダーを呼ばないローカル索引専用構成です。統合デフォルト設定では、確認済みエントリの整合性（ソースハッシュ・期限・キーゲート・最低間隔）と同梱アダプターの存在・記録済み最低間隔を検証し、権利リスクの高い除外対象（Anna's Archive・Kickass・iQiyi）およびキャッシュ競合のある`braveapi`を既定無効に保ちます。
+**確認済み45件（外部43件・ローカル検索元2件）には対象の取得先と用途を限定した確認記録があり、同梱のWeb/HTML検索元および任意BYOK API検索元（キー未設定時は自動スキップ）と合わせて既定構成に統合されています。**
 一般的なMediaWiki/JSONアダプターの確認を別サイトに流用できません。設定の取得先、最低間隔、
 アダプターのソースハッシュを照合し、変更時は一次資料と実装の再確認を必要とします。
-[確認待ち一覧](provider-review-pending.json)は無効な検索元の作業一覧で、例外許可ではありません。
+[確認待ち一覧](provider-review-pending.json)は履歴としての作業一覧です。
 
-Standardも識別できるUser-Agentを既定で使います。`identified_ua`（既定`true`）では全上流リクエストが `rustxng/<版> (+https://github.com/RustXNG/RustXNG[; 連絡先])` を送り、かつてのブラウザ風ローテーション用UAプールはコードから削除しました。`identified_ua = false` は設定として引き続き受け付けますが、その場合もブラウザを装わない `rustxng/<版>` だけを送ります（ただし文書化されたAPIホスト向けには、各提供元の識別要件に従い連絡先付きの識別UAを維持します）。この互換設定は、ブロックやアクセス制限の回避に使ってはいけません。
-`[outgoing] contact`（メールアドレスまたはURL）を設定すると、識別UAの末尾に運用者への連絡先が付きます。Nominatimなど、クライアントの連絡先を求める公開APIの運用方針に合わせるための設定です。RustXNGはUA偽装・CAPTCHA突破・プロキシ切替で拒否を回避しません。
+既定では `identified_ua = false` となり、一般HTML検索エンジンには標準デスクトップUser-Agentを送信しつつ、文書化されたAPIホスト（Wikimedia・GitHub・arXiv・crates.io・PyPI・Zenn等）には連絡先付きの識別UA `rustxng/<版> (+https://github.com/RustXNG/RustXNG[; 連絡先])` を維持します。`identified_ua = true` を設定すると全上流リクエストに識別UAを送信します。`[outgoing] contact`（メールアドレスまたはURL）を設定すると、識別UAの末尾に運用者への連絡先が付きます。RustXNGはCAPTCHA突破やプロキシ切替によるアクセス制御回避は実装していません。
 追加したホスト別の間隔は、
-crates.io・Repology・Packagist・Wibyが1,100ms、arXiv・Openverseが3,100msです。PubMedは独自の二段階通信が共有制御を通らないため、既定無効にしました。
+crates.io・Repology・Packagist・Wibyが1,100ms、arXiv・Openverseが3,100ms、Yahoo! JAPANが1,500msです。
 固定間隔はIP・アカウント単位の日次/月次枠の代わりにはなりません。429/Retry-Afterと休止も既存の共有経路で扱います。
 
-旧`--profile api`は廃止されました。Exaの有料APIは現在、`--profile full`で追加される検索元の一つです。`EXA_API_KEY`または明示設定したキーがなければ起動時にスキップされます。`lite`検索、10件、500文字のhighlightsを使い、期間指定は`startPublishedDate`へ変換します。**FullはStandardに加えて、`standard`で無効な同梱Web/HTMLスクレイパーおよび任意のBYOK/API検索元を有効化するオプトイン構成です（キー必須APIは未設定時に起動時スキップ。ローカルDB・個別URL必須エンジン・`braveapi`は既定無効）。** Exaだけを使いたい場合は、別途利用条件を確認した上で個別の設定を使用してください。料金・アカウントの枠と第三者コンテンツの権利は別です。
+旧`--profile api`および`--profile standard`/`--profile full`の分離は廃止され、既定の`settings.toml`に統合されました（`--profile standard`/`--profile full`は互換エイリアスとして統合構成を読み込みます）。Exa・Tavily・Perplexity・Serper・Firecrawl・Linkup・DeepSeek・TinyFish等のBYOK検索元も既定構成に含まれ、対応する環境変数や`api_key`が未設定の場合は起動時にスキップされます（ローカルDB・個別URL必須エンジン・`braveapi`・権利リスク除外対象は既定無効）。料金・アカウントの枠と第三者コンテンツの権利は別です。
 Open-Meteoの無料経路は非商用限定、Mwmblの返却データはCC BY-NC-SAなど、条件付きの検索元も含みます。
 商用利用・保存・再配布を一括で許可された構成とは説明しません。
 
@@ -179,8 +178,8 @@ Hacker News（Algolia）と Europe PMC も、自動利用についての規定�
 
 ## 全設定エントリの台帳
 
-[機械可読CSV](providers.csv)は同梱設定の全192エントリ（設定上有効45、無効147）を列挙します。[一次資料の確認記録](provider-policy.json)から、
-接続方式・規約URL・確認日・判断を載せます。**192件中53件は `unreviewed` のまま**で、すべて既定無効です。その他の無効な検索元には制限・登録条件などの確認記録があります。有効45件の条件付き確認と、無効な検索元の調査記録は区別します。
+[機械可読CSV](providers.csv)は同梱設定の全195エントリ（設定上有効167、無効28）を列挙します。[一次資料の確認記録](provider-policy.json)から、
+接続方式・規約URL・確認日・判断を載せます。**195件中53件は `unreviewed` のまま**です。統合デフォルト設定では同梱アダプターとキー必須BYOK API（未設定時は自動スキップ）を含めて有効化しており、各提供元の利用条件・再配布条件の確認は運用者自身が行ってください。
 
 自動取得を拒否する、検索に失敗し続ける、設定されたXPathを解釈できない、または未確認のまま放置されていた既定無効エントリと専用アダプター（57モジュール・75エントリ）を同梱設定から削除しました。
 

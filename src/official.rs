@@ -417,7 +417,7 @@ pub fn parse_wbsearchentities(json: &serde_json::Value, limit: usize) -> Vec<(St
         .and_then(|value| value.as_str())
         .map(str::trim)
         .filter(|term| !term.is_empty());
-    entries
+    let mut matches: Vec<(bool, String, String)> = entries
         .iter()
         .filter_map(|entry| {
             let id = entry.get("id")?.as_str()?;
@@ -432,9 +432,16 @@ pub fn parse_wbsearchentities(json: &serde_json::Value, limit: usize) -> Vec<(St
             if term.is_some_and(|term| !label_matches_term(label, term)) {
                 return None;
             }
-            Some((id.to_string(), label.to_string()))
+            let exact = term.is_some_and(|term| label.eq_ignore_ascii_case(term));
+            Some((exact, id.to_string(), label.to_string()))
         })
+        .collect();
+    // Prefer exact entity-label matches over broader compound names.
+    matches.sort_by_key(|(exact, _, _)| !*exact);
+    matches
+        .into_iter()
         .take(limit)
+        .map(|(_, id, label)| (id, label))
         .collect()
 }
 
@@ -516,6 +523,17 @@ pub fn parse_targets(
     targets: &[Target],
     kinds: &[Kind],
 ) -> Vec<(usize, Kind, String)> {
+    parse_targets_for_locale(json, targets, kinds, "")
+}
+
+/// Like [`parse_targets`], preferring HTTPS and URLs matching `locale` when an item
+/// lists multiple official websites (e.g. `/en/index.html` and `/ja/index.html`).
+fn parse_targets_for_locale(
+    json: &serde_json::Value,
+    targets: &[Target],
+    kinds: &[Kind],
+    locale: &str,
+) -> Vec<(usize, Kind, String)> {
     let Some(rows) = json
         .pointer("/results/bindings")
         .and_then(|value| value.as_array())
@@ -527,12 +545,29 @@ pub fn parse_targets(
             .and_then(|value| value.as_str())
             .map(str::to_string)
     };
+    let wanted = locale
+        .split(['-', '_'])
+        .next()
+        .map(str::to_ascii_lowercase)
+        .filter(|lang| !lang.is_empty() && lang != "all");
+    let site_rank = |url: &str| -> (u8, bool, bool) {
+        let https = url.starts_with("https://");
+        let root = path_is_root(url);
+        let lang_rank = match (wanted.as_deref(), crate::results::page_language(url)) {
+            (Some(want), Some(lang)) if lang == want => 3,
+            (Some(_), None) => 2,
+            (None, _) => 2,
+            (_, Some("en")) => 1,
+            _ => 0,
+        };
+        (lang_rank, https, root)
+    };
     let mut found: Vec<(usize, Kind, String)> = Vec::new();
     for kind in kinds {
         for (index, target) in targets.iter().enumerate() {
             let iri = target.iri();
             let https_iri = iri.replace("http://", "https://");
-            let url = rows.iter().find_map(|row| {
+            let mut candidates = rows.iter().filter_map(|row| {
                 let row_article = field(row, "article")?;
                 if (row_article != iri && row_article != https_iri)
                     || field(row, "kind").as_deref() != Some(kind.tag())
@@ -541,6 +576,20 @@ pub fn parse_targets(
                 }
                 kind.url(&field(row, "value")?)
             });
+            let url = if *kind == Kind::Site && wanted.is_some() {
+                let mut best: Option<String> = None;
+                for candidate in candidates {
+                    if best
+                        .as_deref()
+                        .is_none_or(|current| site_rank(&candidate) > site_rank(current))
+                    {
+                        best = Some(candidate);
+                    }
+                }
+                best
+            } else {
+                candidates.next()
+            };
             let Some(url) = url else { continue };
             if found.iter().any(|(_, _, known)| *known == url) {
                 continue;
@@ -633,7 +682,12 @@ async fn lookup_inner(
         .next()
         .unwrap_or_default()
         .to_string();
-    let found = parse_targets(&json, targets, kinds);
+    let site_locale = if language.is_empty() || language.eq_ignore_ascii_case("all") {
+        "en"
+    } else {
+        language.as_str()
+    };
+    let found = parse_targets_for_locale(&json, targets, kinds, site_locale);
     let mut results = Vec::new();
     // Probe only the first (most relevant) official site, and only a bare
     // root: a deep path has its own language routing.
@@ -1013,6 +1067,43 @@ mod tests {
         assert!(label_matches_term("ソニー・ミュージック", "ソニー"));
         assert!(!label_matches_term("ソニック", "ソニー"));
         assert!(!label_matches_term("Vercel-Villedieu-le-Camp", "vercel"));
+    }
+
+    #[test]
+    fn prefers_exact_entity_label_matches_first() {
+        let json = serde_json::json!({"searchinfo":{"search":"European Space Agency"}, "search":[
+            {"id":"Q5412279","label":"European Space Agency Directorate"},
+            {"id":"Q42262","label":"European Space Agency"}
+        ]});
+        assert_eq!(
+            parse_wbsearchentities(&json, 2),
+            vec![
+                ("Q42262".into(), "European Space Agency".into()),
+                (
+                    "Q5412279".into(),
+                    "European Space Agency Directorate".into()
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn parse_targets_prefers_locale_matching_https_site() {
+        let targets = [Target::Entity {
+            id: "Q7842".into(),
+            label: "東京大学".into(),
+        }];
+        let json = serde_json::json!({
+            "results": {"bindings": [
+                {"article": {"value": "http://www.wikidata.org/entity/Q7842"}, "kind": {"value": "site"}, "value": {"value": "https://www.u-tokyo.ac.jp/en/index.html"}},
+                {"article": {"value": "http://www.wikidata.org/entity/Q7842"}, "kind": {"value": "site"}, "value": {"value": "https://www.u-tokyo.ac.jp/ja/index.html"}},
+                {"article": {"value": "http://www.wikidata.org/entity/Q7842"}, "kind": {"value": "site"}, "value": {"value": "http://www.u-tokyo.ac.jp/ja/index.html"}}
+            ]}
+        });
+        let ja = parse_targets_for_locale(&json, &targets, &[Kind::Site], "ja-JP");
+        assert_eq!(ja[0].2, "https://www.u-tokyo.ac.jp/ja/index.html");
+        let en = parse_targets_for_locale(&json, &targets, &[Kind::Site], "en");
+        assert_eq!(en[0].2, "https://www.u-tokyo.ac.jp/en/index.html");
     }
 
     #[test]

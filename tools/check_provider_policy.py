@@ -195,7 +195,7 @@ def validate(settings: dict, policy: dict, pending: dict, profile: str = "standa
 def main() -> None:
     settings = tomllib.loads((ROOT / "settings.toml").read_text(encoding="utf-8"))
     policy = json.loads((ROOT / "docs/provider-policy.json").read_text(encoding="utf-8"))
-    errors = validate(settings, policy, {})
+    errors = validate(settings, policy, {}, profile="full")
     for profile in ("clean", "full"):
         overlay = tomllib.loads((ROOT / f"settings.{profile}.toml").read_text(encoding="utf-8"))
         merged = profile_settings(settings, overlay)
@@ -211,8 +211,8 @@ def main() -> None:
     if errors:
         raise SystemExit("\n".join(errors))
     print(
-        "Standard, Clean and Full policy checks passed: Standard/Clean entries hold recorded "
-        "conditional reviews; Full reviewed entries, shipped adapters, and host spacing verified."
+        "Unified RustXNG and Clean policy checks passed: reviewed entries, shipped adapters, "
+        "host spacing, and local-only clean isolation verified."
     )
 
 

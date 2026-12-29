@@ -66,30 +66,51 @@ impl Engine for Seznam {
         if response.final_url.contains("/verify") {
             return Err(EngineError::AccessDenied);
         }
-        let html = parse_html(&response.text());
+        let html = response.html()?;
         let mut results = Vec::new();
-        for element in select_elements(&html, "#searchpage-root .Layout--left .f2c528")? {
-            let Some(title_element) = child(element, "h3 a") else {
-                continue;
-            };
-            let Some(data_element) = child(element, "div.c8774a, div.e69e8d.a11657") else {
-                continue;
-            };
-            let Some(href) = attr(title_element, "href") else {
-                continue;
-            };
-            let Some(url) = absolute_url(&href, BASE_URL) else {
-                continue;
-            };
-            let title = text(title_element);
-            if title.is_empty() || !url.starts_with("http") {
-                continue;
+        let mut seen = std::collections::HashSet::new();
+        for (cards, snippets) in [
+            (
+                "#searchpage-root .Layout--left .f2c528",
+                Some("div.c8774a, div.e69e8d.a11657"),
+            ),
+            (
+                "#searchpage-root article, #searchpage-root main section",
+                None,
+            ),
+        ] {
+            for element in select_elements(&html, cards)? {
+                let Some(link) = child(element, "h3 a[href]") else {
+                    continue;
+                };
+                let Some(href) = attr(link, "href") else {
+                    continue;
+                };
+                let Some(url) = absolute_url(&href, BASE_URL).filter(|url| is_http_url(url)) else {
+                    continue;
+                };
+                let title = text(link);
+                let snippet = match snippets {
+                    Some(css) => child(element, css),
+                    None => child(element, "p")
+                        .or_else(|| child(element, "h3 ~ div, header ~ div"))
+                        .or_else(|| {
+                            children(element, "div")
+                                .into_iter()
+                                .find(|div| child(*div, "h3").is_none())
+                        }),
+                };
+                // A section can wrap an article and match the same heading twice.
+                if let Some(snippet) = snippet
+                    && !title.is_empty()
+                    && seen.insert(link.id())
+                {
+                    results.push(result(url, title, text(snippet)));
+                }
             }
-            results.push(
-                ResultBuilder::new(url, title)
-                    .content(text(data_element))
-                    .build(),
-            );
+            if !results.is_empty() {
+                break;
+            }
         }
         Ok(results)
     }
@@ -132,6 +153,34 @@ mod tests {
             EngineItem::Result(result) => assert_eq!(result.content, "Documentation."),
             _ => panic!("expected a result"),
         }
+    }
+
+    #[test]
+    fn falls_back_to_structural_cards_only_after_empty_primary_results() {
+        let cards = r#"<main><section><article><h3><a href="/a">First</a></h3><div><p>One</p></div></article></section>
+            <section><h3><a href="/b">Second</a></h3><div>Two</div></section>
+            <section><h3><a href="data:text/plain,x">Bad</a></h3><p>Bad</p></section></main>"#;
+        let parse = |primary: &str| {
+            let body = format!(
+                r#"<div id="searchpage-root"><div class="Layout--left">
+                <div class="f2c528">{primary}</div></div>{cards}</div>"#
+            );
+            engine()
+                .parse(
+                    &EngineResponse::new(200, BASE_URL, body.into_bytes()),
+                    &query("rust"),
+                )
+                .unwrap()
+        };
+        let items = parse("");
+        let [EngineItem::Result(first), EngineItem::Result(second)] = items.as_slice() else {
+            panic!("expected two results");
+        };
+        assert_eq!(first.url, "https://search.seznam.cz/a");
+        assert_eq!(first.content, "One");
+        assert_eq!(second.content, "Two");
+        let primary = r#"<h3><a href="/c">Third</a></h3><div class="c8774a">Three</div>"#;
+        assert_eq!(parse(primary).len(), 1);
     }
 
     #[test]

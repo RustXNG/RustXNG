@@ -9,6 +9,9 @@
 //! become line breaks, and `<pre>` blocks keep their own lines and
 //! indentation, so code, configuration files and lists stay usable.
 
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashMap, HashSet};
+
 use scraper::{ElementRef, Html};
 
 mod chunker;
@@ -3230,6 +3233,304 @@ fn tidy(line: &str) -> String {
     out
 }
 
+struct HighlightCandidate {
+    score: (usize, usize),
+    index: usize,
+    passage: String,
+    lower: String,
+}
+
+impl HighlightCandidate {
+    fn key(&self) -> (Reverse<(usize, usize)>, usize) {
+        (Reverse(self.score), self.index)
+    }
+}
+
+impl PartialEq for HighlightCandidate {
+    fn eq(&self, other: &Self) -> bool {
+        self.key() == other.key()
+    }
+}
+
+impl Eq for HighlightCandidate {}
+
+impl PartialOrd for HighlightCandidate {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for HighlightCandidate {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.key().cmp(&other.key())
+    }
+}
+
+struct HighlightKey<'a> {
+    words: HashSet<&'a str>,
+    bigrams: Option<HashSet<(char, char)>>,
+}
+
+impl<'a> HighlightKey<'a> {
+    fn new(lower: &'a str) -> Self {
+        let words: HashSet<&'a str> = lower.split_whitespace().collect();
+        let token_count = lower.split_whitespace().take(3).count();
+        let bigrams = (token_count <= 2 && lower.chars().any(is_cjk_letter))
+            .then(|| cjk_bigrams(lower))
+            .filter(|set| !set.is_empty());
+        Self { words, bigrams }
+    }
+}
+
+fn cjk_bigrams(text: &str) -> HashSet<(char, char)> {
+    let mut chars = text.chars().filter(|ch| ch.is_alphanumeric());
+    let Some(mut prev) = chars.next() else {
+        return HashSet::new();
+    };
+    let mut bigrams = HashSet::new();
+    for ch in chars {
+        bigrams.insert((prev, ch));
+        prev = ch;
+    }
+    bigrams
+}
+
+fn near_duplicate(candidate: &HighlightKey<'_>, other: &HighlightKey<'_>) -> bool {
+    if let (Some(a), Some(b)) = (&candidate.bigrams, &other.bigrams) {
+        let smaller = a.len().min(b.len());
+        let shared = a.intersection(b).count();
+        return smaller > 0 && 4 * shared >= 3 * smaller;
+    }
+    let shared = candidate.words.intersection(&other.words).count();
+    let union = candidate.words.len() + other.words.len() - shared;
+    union > 0 && 5 * shared >= 4 * union
+}
+
+/// Returns ranked query matches, preserving short code blocks.
+pub fn extract_highlights(
+    text: &str,
+    query: &str,
+    max_highlights: usize,
+    max_chars: usize,
+) -> Vec<String> {
+    let text = prefix_within(text, 256 * 1024, 256 * 1024);
+    let query = utf8_prefix(query, crate::query::MAX_QUERY_CHARS);
+    if max_highlights == 0 || max_chars == 0 || text.trim().is_empty() || query.trim().is_empty() {
+        return Vec::new();
+    }
+    let query = query.to_lowercase();
+    let terms = highlight_terms(&query);
+    if terms.is_empty() {
+        return Vec::new();
+    }
+    let cap = max_highlights.saturating_mul(4).max(16);
+    let mut ranked: BinaryHeap<HighlightCandidate> = BinaryHeap::with_capacity(cap);
+    let mut index = 0usize;
+    for_each_highlight_span(text, |span, code| {
+        let current_index = index;
+        index += 1;
+        let passage = if code {
+            span.to_owned()
+        } else {
+            normalise(span)
+        };
+        let lower = passage.to_lowercase();
+        let mut excerpt = utf8_prefix(&passage, max_chars);
+        let mut score = (0, 0);
+        let mut first = lower.len();
+        for (&term, &exact) in &terms {
+            if crate::results::rank::matches_term(&lower, term) {
+                score.0 += 1;
+                score.1 += usize::from(exact);
+                if excerpt.len() < passage.len()
+                    && let Some(at) = lower.find(term)
+                {
+                    first = first.min(at);
+                }
+            }
+        }
+        if score.0 == 0 {
+            return;
+        }
+        if ranked.len() == cap
+            && let Some(worst) = ranked.peek()
+            && (Reverse(score), current_index) >= worst.key()
+        {
+            return;
+        }
+        if first < lower.len() && first >= excerpt.len() {
+            // Map a late match back to the original text even if lowercasing expanded it.
+            let start = passage
+                .char_indices()
+                .flat_map(|(at, ch)| ch.to_lowercase().map(move |_| at))
+                .nth(lower[..first].chars().count())
+                .unwrap_or(0);
+            let from = passage[..start]
+                .char_indices()
+                .rev()
+                .take(max_chars / 4)
+                .last()
+                .map_or(start, |(at, _)| at);
+            excerpt = utf8_prefix(&passage[from..], max_chars);
+        }
+        if ranked.len() == cap {
+            ranked.pop();
+        }
+        ranked.push(HighlightCandidate {
+            score,
+            index: current_index,
+            passage: excerpt.to_owned(),
+            lower: excerpt.to_lowercase(),
+        });
+    });
+    let ranked = ranked.into_sorted_vec();
+    let mut selected: Vec<HighlightKey<'_>> = Vec::new();
+    let mut highlights = Vec::new();
+    for candidate in &ranked {
+        let key = HighlightKey::new(&candidate.lower);
+        if selected.iter().any(|other| near_duplicate(&key, other)) {
+            continue;
+        }
+        selected.push(key);
+        highlights.push(candidate.passage.clone());
+        if highlights.len() == max_highlights {
+            break;
+        }
+    }
+    highlights
+}
+
+fn highlight_terms(query: &str) -> HashMap<&str, bool> {
+    const MAX_TERMS: usize = 64;
+    let mut terms = HashMap::new();
+    for term in query.split_whitespace() {
+        if term.chars().nth(1).is_some() || term.chars().any(is_cjk_letter) {
+            terms.insert(term, true);
+            if terms.len() == MAX_TERMS {
+                return terms;
+            }
+        }
+    }
+    if !query.chars().any(is_cjk_letter) {
+        return terms;
+    }
+    for group in crate::query::CONCEPTS
+        .iter()
+        .chain(crate::query::TECH_CONCEPTS)
+    {
+        if group
+            .iter()
+            .any(|&alias| !alias.is_ascii() && query.contains(alias))
+        {
+            for &alias in *group {
+                if alias.is_ascii() {
+                    terms.entry(alias).or_insert(false);
+                    if terms.len() == MAX_TERMS {
+                        return terms;
+                    }
+                }
+            }
+        }
+    }
+    for run in query.split(|c| !is_cjk_letter(c)) {
+        let mut previous = None;
+        for (index, c) in run.char_indices() {
+            if let Some(start) = previous {
+                terms
+                    .entry(&run[start..index + c.len_utf8()])
+                    .or_insert(false);
+                if terms.len() == MAX_TERMS {
+                    return terms;
+                }
+            }
+            previous = Some(index);
+        }
+    }
+    terms
+}
+
+fn for_each_highlight_span<'a>(text: &'a str, mut visit: impl FnMut(&'a str, bool)) {
+    // Cap boilerplate deduplication memory while still scanning the full 256 KiB slice.
+    const MAX_SEEN_SPANS: usize = 4_096;
+    let mut seen = HashSet::new();
+    let mut push = |span: &'a str, code: bool| {
+        if !span.is_empty() && !seen.contains(span) {
+            if seen.len() < MAX_SEEN_SPANS {
+                seen.insert(span);
+            }
+            visit(span, code);
+        }
+    };
+    let mut offset = 0;
+    let mut lines = text.split_inclusive('\n');
+    while let Some(line) = lines.next() {
+        let start = offset;
+        offset += line.len();
+        if let Some(fence) = fence_marker(line) {
+            for next in lines.by_ref() {
+                offset += next.len();
+                if closes_fence(next, fence) {
+                    break;
+                }
+            }
+            push(text[start..offset].trim_end_matches(['\r', '\n']), true);
+            continue;
+        }
+        let mut from = 0;
+        for (at, ch) in line.match_indices(['.', '!', '?', '。', '！', '？']) {
+            let end = at + ch.len();
+            let mut cut = at;
+            if ch.is_ascii() {
+                let tail = &line[end..];
+                let after =
+                    tail.trim_start_matches(['"', '\'', ')', ']', '}', '”', '’', '」', '』']);
+                if !after.is_empty()
+                    && !after.starts_with(char::is_whitespace)
+                    && !after.starts_with(is_cjk_letter)
+                {
+                    continue;
+                }
+                if after.len() != tail.len() {
+                    cut = line.len() - after.len();
+                }
+            }
+            push(line[from..cut].trim(), false);
+            from = cut.max(end);
+        }
+        push(line[from..].trim(), false);
+    }
+}
+
+#[cfg(test)]
+fn highlight_spans(text: &str) -> Vec<(&str, bool)> {
+    let mut spans = Vec::new();
+    for_each_highlight_span(text, |span, code| spans.push((span, code)));
+    spans
+}
+
+fn is_cjk_letter(character: char) -> bool {
+    // Han, kana and Hangul blocks also contain marks and punctuation.
+    character.is_alphabetic()
+        && matches!(
+            character as u32,
+            0x1100..=0x11ff
+                | 0x3040..=0x30ff
+                | 0x3130..=0x318f
+                | 0x31f0..=0x31ff
+                | 0x3400..=0x4dbf
+                | 0x4e00..=0x9fff
+                | 0xa960..=0xa97f
+                | 0xac00..=0xd7ff
+                | 0xf900..=0xfaff
+                | 0xff66..=0xff9d
+                | 0x1aff0..=0x1afff
+                | 0x1b000..=0x1b16f
+                | 0x20000..=0x2ee5f
+                | 0x2f800..=0x2fa1f
+                | 0x30000..=0x323af
+        )
+}
+
 /// Collapse whitespace and drop empty lines.
 pub(crate) fn normalise(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -3247,6 +3548,116 @@ pub(crate) fn truncate(text: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn highlights_preserve_dotted_names_versions_and_urls() {
+        let sentence = "See tokio.spawn v1.8.0 at docs.python.org/3.14/example.html?q=a!b";
+        let text = format!("Intro. {sentence}. More details.");
+        assert_eq!(extract_highlights(&text, "tokio", 3, 200), [sentence]);
+        assert_eq!(
+            extract_highlights("He said “Rust!” Next sentence.", "Rust", 3, 200),
+            ["He said “Rust!”"]
+        );
+    }
+
+    #[test]
+    fn highlights_keep_short_fenced_code_intact() {
+        for fence in ["```", "~~~"] {
+            let block = format!(
+                "{fence}rust\nfn run() {{\n    // Wait.\n\n    tokio.spawn(task);\n}}\n{fence}"
+            );
+            let text = format!("Intro\n{block}\nMore text");
+            assert_eq!(
+                extract_highlights(&text, "tokio", 3, block.chars().count()),
+                [block]
+            );
+        }
+    }
+
+    #[test]
+    fn highlights_find_late_english_and_japanese_evidence() {
+        let text = format!(
+            "{}The treaty was signed in 1877. 大学は1877年に創立しました。",
+            "Introduction. ".repeat(800)
+        );
+        assert_eq!(
+            extract_highlights(&text, "treaty", 3, 100),
+            ["The treaty was signed in 1877"]
+        );
+        assert_eq!(
+            extract_highlights(&text, "東京大学の創立年", 3, 100),
+            ["大学は1877年に創立しました"]
+        );
+        let long = format!("{} rust ownership", "日本語 ".repeat(3000));
+        assert!(extract_highlights(&long, "ownership", 1, 80)[0].ends_with("rust ownership"));
+    }
+
+    #[test]
+    fn highlights_expand_cjk_concepts_and_rank_direct_matches_first() {
+        let text = "Use async functions. See the docs. Borrowing is safe. 非同期処理。";
+        assert_eq!(
+            extract_highlights(text, "非同期", 3, 80),
+            ["非同期処理", "Use async functions"]
+        );
+        assert_eq!(
+            extract_highlights(text, "借用", 3, 80),
+            ["Borrowing is safe"]
+        );
+        assert_eq!(
+            extract_highlights(text, "ドキュメント", 3, 80),
+            ["See the docs"]
+        );
+    }
+
+    #[test]
+    fn highlights_deduplicate_and_bound_untrusted_input() {
+        let text =
+            "Rust has one owner. RUST  has one owner. Rust has one owner here. Rust borrows.";
+        assert_eq!(
+            extract_highlights(text, "rust", 3, 50),
+            ["Rust has one owner", "Rust borrows"]
+        );
+        assert!(extract_highlights(text, " ", 3, 50).is_empty());
+        assert!(extract_highlights(text, "rust", 0, 50).is_empty());
+        assert!(extract_highlights(text, "rust", 3, 0).is_empty());
+        assert!(extract_highlights("  ", "rust", 3, 50).is_empty());
+        let huge = format!("{}。rust", "猫".repeat(256 * 1024 / 3 + 1));
+        assert!(extract_highlights(&huge, "rust", 3, 50).is_empty());
+        let lines = (0..700)
+            .map(|n| n.to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(highlight_spans(&lines).len(), 700);
+    }
+
+    #[test]
+    fn highlights_find_evidence_past_700_distinct_sentences() {
+        let mut text = (0..700)
+            .map(|n| format!("Filler sentence number {n}."))
+            .collect::<Vec<_>>()
+            .join(" ");
+        text.push_str(" Crucial needle evidence appears here.");
+        assert_eq!(
+            extract_highlights(&text, "needle", 3, 100),
+            ["Crucial needle evidence appears here"]
+        );
+    }
+
+    #[test]
+    fn highlights_deduplicate_near_identical_unspaced_japanese_passages() {
+        let text = concat!(
+            "Rustの所有権システムはメモリ安全性をコンパイル時に保証します。",
+            "Rustの所有権システムはメモリ安全性をコンパイル時に保証しています。",
+            "Rustの非同期ランタイムは軽量なタスクを効率よく実行します。",
+        );
+        assert_eq!(
+            extract_highlights(text, "Rust", 3, 100),
+            [
+                "Rustの所有権システムはメモリ安全性をコンパイル時に保証します",
+                "Rustの非同期ランタイムは軽量なタスクを効率よく実行します",
+            ]
+        );
+    }
 
     #[test]
     fn link_header_parses_next_and_prev() {

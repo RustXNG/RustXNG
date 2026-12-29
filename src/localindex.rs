@@ -520,6 +520,18 @@ impl LocalIndex {
             BooleanQuery::union_with_minimum_required_clauses(terms, needed),
         )];
         let mut clauses: Vec<(Occur, Box<dyn Query>)> = Vec::new();
+        // On mixed Latin+CJK queries (e.g. "linux カーネル スケジューラ"), require at
+        // least one non-CJK anchor term so generic CJK bigrams cannot flood unrelated pages.
+        if !options.loose && cjk_query && self.fields.v4.is_some() {
+            let anchors: Vec<Box<dyn Query>> = words
+                .iter()
+                .filter(|word| !self.uses_bigrams(word) && word.chars().count() >= 2)
+                .map(|word| self.word_query(word, cjk_query))
+                .collect();
+            if !anchors.is_empty() && anchors.len() < words.len() {
+                clauses.push((Occur::Must, Box::new(BooleanQuery::union(anchors))));
+            }
+        }
 
         // URL terms have no positions; phrases only use title and body.
         if words.len() >= 2 {
@@ -635,7 +647,13 @@ impl LocalIndex {
                 grams.push(gram);
             }
         }
-        let needed = required_matches(grams.len());
+        // Require full bigram coverage for short CJK words (<=4 chars / <=3 bigrams)
+        // so unrelated pages sharing only 1-2 common bigrams cannot match.
+        let needed = if grams.len() <= 3 {
+            grams.len()
+        } else {
+            required_matches(grams.len())
+        };
         let fields = [
             (self.fields.title_ja, TITLE_BOOST),
             (self.fields.body_ja, 1.0),

@@ -81,8 +81,12 @@ impl Engine for Brave {
         if let Some(country) = country {
             request = request.cookie("country", country);
         }
+        if language != "all" && !language.is_empty() {
+            request = request
+                .cookie("ui_lang", &language)
+                .header("Accept-Language", &language);
+        }
         Ok(request
-            .cookie("ui_lang", &language)
             .header("Accept-Encoding", "gzip, deflate")
             .header("Referer", "https://search.brave.com/"))
     }
@@ -93,9 +97,6 @@ impl Engine for Brave {
         _query: &Query,
     ) -> Result<Vec<EngineItem>, EngineError> {
         let body = response.text();
-        if body.contains("captcha") && body.contains("Brave") {
-            return Err(EngineError::Captcha);
-        }
         let html = parse_html(&body);
         let mut results = Vec::new();
         for element in select_elements(&html, "div.snippet, div.snippet-cta")? {
@@ -119,6 +120,12 @@ impl Engine for Brave {
                 .unwrap_or_default();
             results.push(ResultBuilder::new(url, title).content(content).build());
         }
+        if results.is_empty() {
+            let body = body.to_ascii_lowercase();
+            if body.contains("captcha") && body.contains("brave") {
+                return Err(EngineError::Captcha);
+            }
+        }
         Ok(results)
     }
 }
@@ -140,9 +147,27 @@ mod tests {
             ("fr", None),
             ("fr-all", None),
             ("all", None),
+            ("", None),
         ] {
             query.locale = locale.into();
             let request = engine.build_request(&query, 1).unwrap();
+            let language = locale_language(locale);
+            let expected = (language != "all").then_some(language.as_str());
+            assert_eq!(
+                request
+                    .cookies
+                    .iter()
+                    .find(|(key, _)| key == "ui_lang")
+                    .map(|(_, value)| value.as_str()),
+                expected
+            );
+            assert_eq!(
+                request
+                    .headers
+                    .get("accept-language")
+                    .map(|v| v.to_str().unwrap()),
+                expected
+            );
             assert_eq!(
                 request
                     .cookies
@@ -152,5 +177,25 @@ mod tests {
                 country,
             );
         }
+    }
+
+    #[test]
+    fn captcha_mentions_in_search_results_are_allowed() {
+        let engine =
+            Brave::from_config(&EngineConfig::new("brave", "brave", "brave", &["general"]))
+                .unwrap();
+        let query = Query::parse("captcha", &crate::engine::EngineRegistry::default(), &[]);
+        let challenge = EngineResponse::new(200, BASE_URL, b"Brave CAPTCHA".to_vec());
+        assert!(matches!(
+            engine.parse(&challenge, &query),
+            Err(EngineError::Captcha)
+        ));
+        let results = EngineResponse::new(
+            200,
+            BASE_URL,
+            br#"<div class="snippet"><a href="https://example.org/">Brave captcha</a></div>"#
+                .to_vec(),
+        );
+        assert_eq!(engine.parse(&results, &query).unwrap().len(), 1);
     }
 }

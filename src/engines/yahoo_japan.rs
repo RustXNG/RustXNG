@@ -48,6 +48,12 @@ fn is_organic(url: &str) -> bool {
         return false;
     };
     let host = host.trim_end_matches('.');
+    // Skip Yahoo Japan's own cross-vertical search-box cards (e.g. chiebukuro /search/).
+    if (host == "yahoo.co.jp" || host.ends_with(".yahoo.co.jp"))
+        && url.path().starts_with("/search")
+    {
+        return false;
+    }
     matches!(url.scheme(), "http" | "https")
         && ![
             "search.yahoo.co.jp",
@@ -72,16 +78,21 @@ impl Engine for YahooJapan {
     }
 
     fn build_request(&self, query: &Query, pageno: u32) -> Result<EngineRequest, EngineError> {
-        let offset = (pageno.saturating_sub(1)) * 10 + 1;
+        let offset = u64::from(pageno.saturating_sub(1)) * 10 + 1;
         let pairs: Vec<(&str, String)> = vec![
             ("p", query.query_text()),
             ("b", offset.to_string()),
             ("ei", "UTF-8".to_string()),
         ];
+        let language = locale_language(&query.locale);
+        let accept_language = match language.as_str() {
+            "ja" | "all" => "ja,ja-JP;q=0.9,en;q=0.3".to_string(),
+            _ => query.locale.trim().replace('_', "-"),
+        };
         Ok(
             EngineRequest::get(format!("{BASE}?{}", query_string(&pairs)))
                 .header("Accept", "text/html,application/xhtml+xml")
-                .header("Accept-Language", "ja,ja-JP;q=0.9"),
+                .header("Accept-Language", &accept_language),
         )
     }
 
@@ -90,23 +101,44 @@ impl Engine for YahooJapan {
         response: &EngineResponse,
         _query: &Query,
     ) -> Result<Vec<EngineItem>, EngineError> {
-        let html = response.html()?;
+        let mut body = response.text();
+        let html = crate::content::parse_html(&body).map_err(EngineError::Parse)?;
         let mut results = Vec::new();
-        for card in select_elements(&html, "div.sw-Card")? {
-            let Some(url) = attr_of(card, "a.sw-Card__titleInner", "href") else {
-                continue;
-            };
-            if !is_organic(&url) {
-                continue;
+        for (container, anchor) in [
+            (
+                "div.sw-Card",
+                "a.sw-Card__titleInner[href], div.sw-Card__title a[href]",
+            ),
+            ("div#web ol li", "h3 a[href]"),
+        ] {
+            for card in select_elements(&html, container)? {
+                let Some(link) = child(card, anchor) else {
+                    continue;
+                };
+                let Some(url) = attr(link, "href").filter(|url| is_organic(url)) else {
+                    continue;
+                };
+                let title = text_of(card, "h3.sw-Card__titleMain")
+                    .or_else(|| text_of(card, "h3"))
+                    .unwrap_or_else(|| text(link));
+                if title.is_empty() {
+                    continue;
+                }
+                let content = text_of(card, "p.sw-Card__summary, div.sw-Card__summary")
+                    .or_else(|| text_of(card, "p"))
+                    .unwrap_or_default();
+                results.push(ResultBuilder::new(url, title).content(content).build());
             }
-            let title = text_of(card, "h3").unwrap_or_default();
-            if title.is_empty() {
-                continue;
+            if !results.is_empty() {
+                return Ok(results);
             }
-            let content = text_of(card, "p.sw-Card__summary")
-                .or_else(|| text_of(card, "p"))
-                .unwrap_or_default();
-            results.push(ResultBuilder::new(url, title).content(content).build());
+        }
+        body.make_ascii_lowercase();
+        if body.contains("captcha")
+            || body.contains("access denied")
+            || (body.contains("認証") && select_one(&html, "form")?.is_some())
+        {
+            return Err(EngineError::Captcha);
         }
         Ok(results)
     }
@@ -165,13 +197,74 @@ mod tests {
         let config = EngineConfig::new("yahoo_japan", "yahoo_japan", "yjp", &["general"]);
         let engine = YahooJapan::from_config(&config).expect("engine");
         let registry = crate::engine::EngineRegistry::default();
-        let query = Query::parse("test", &registry, &[]);
+        let mut query = Query::parse("test", &registry, &[]);
         let first = engine.build_request(&query, 1).expect("request");
         let second = engine.build_request(&query, 2).expect("request");
         assert!(engine.meta().language_support);
-        assert_eq!(first.headers["accept-language"], "ja,ja-JP;q=0.9");
+        assert_eq!(first.headers["accept-language"], "ja,ja-JP;q=0.9,en;q=0.3");
+        for (locale, expected) in [
+            ("ja", "ja,ja-JP;q=0.9,en;q=0.3"),
+            ("all", "ja,ja-JP;q=0.9,en;q=0.3"),
+            ("fr-CA", "fr-CA"),
+            ("en_US", "en-US"),
+        ] {
+            query.locale = locale.into();
+            assert_eq!(
+                engine.build_request(&query, 1).unwrap().headers["accept-language"],
+                expected
+            );
+        }
         assert!(first.url.contains("b=1"), "{}", first.url);
         assert!(second.url.contains("b=11"), "{}", second.url);
+    }
+
+    #[test]
+    fn falls_back_to_alternate_cards_then_organic_list_items() {
+        let engine = YahooJapan::from_config(&EngineConfig::new(
+            "yahoo_japan",
+            "yahoo_japan",
+            "yjp",
+            &["general"],
+        ))
+        .unwrap();
+        let query = Query::parse("rust", &crate::engine::EngineRegistry::default(), &[]);
+        let list = r#"<div id="web"><ol>
+            <li><h3><a href="https://rd.yahoo.co.jp/ad">Ad</a></h3></li>
+            <li><h3><a href="https://example.org/">List</a></h3><p>Summary</p></li>
+        </ol></div>"#;
+        let card = r#"<div class="sw-Card"><div class="sw-Card__title"><a href="https://example.org/">Card</a></div>
+            <p>Breadcrumb</p><div class="sw-Card__summary">Summary</div></div>"#;
+        for (prefix, title) in [(card, "Card"), (r#"<div class="sw-Card"></div>"#, "List")] {
+            let response =
+                EngineResponse::new(200, BASE, format!("{prefix}{list} CAPTCHA").into_bytes());
+            let items = engine.parse(&response, &query).unwrap();
+            let [EngineItem::Result(result)] = items.as_slice() else {
+                panic!("expected one result")
+            };
+            assert_eq!(result.title, title);
+            assert_eq!(result.content, "Summary");
+        }
+    }
+
+    #[test]
+    fn detects_empty_challenge_pages() {
+        let engine = YahooJapan::from_config(&EngineConfig::new(
+            "yahoo_japan",
+            "yahoo_japan",
+            "yjp",
+            &["general"],
+        ))
+        .unwrap();
+        let query = Query::parse("rust", &crate::engine::EngineRegistry::default(), &[]);
+        for body in ["CAPTCHA", "Access Denied", "<form>認証</form>"] {
+            let response = EngineResponse::new(200, BASE, body.as_bytes().to_vec());
+            assert!(matches!(
+                engine.parse(&response, &query),
+                Err(EngineError::Captcha)
+            ));
+        }
+        let empty = EngineResponse::new(200, BASE, "認証".as_bytes().to_vec());
+        assert!(engine.parse(&empty, &query).unwrap().is_empty());
     }
 
     #[test]
@@ -196,5 +289,9 @@ mod tests {
         ] {
             assert!(!is_organic(&format!("https://{host}:443/item")), "{host}");
         }
+        assert!(!is_organic("https://chiebukuro.yahoo.co.jp/search/?p=test"));
+        assert!(is_organic(
+            "https://detail.chiebukuro.yahoo.co.jp/qa/question_detail/q123"
+        ));
     }
 }

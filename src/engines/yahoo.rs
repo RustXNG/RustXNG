@@ -103,7 +103,8 @@ impl Engine for Yahoo {
             Some(TimeRange::Day) => "d",
             Some(TimeRange::Week) => "w",
             Some(TimeRange::Month) => "m",
-            _ => "",
+            Some(TimeRange::Year) => "y",
+            None => "",
         };
         if !btf.is_empty() {
             pairs.push(("btf", btf.to_string()));
@@ -111,7 +112,7 @@ impl Engine for Yahoo {
         if pageno == 1 {
             pairs.push(("iscqry", String::new()));
         } else {
-            pairs.push(("b", (pageno * 7 + 1).to_string()));
+            pairs.push(("b", (u64::from(pageno) * 7 + 1).to_string()));
             pairs.push(("pz", "7".to_string()));
             pairs.push(("bct", "0".to_string()));
             pairs.push(("xargs", "0".to_string()));
@@ -128,7 +129,11 @@ impl Engine for Yahoo {
             domain(&region),
             query_string(&pairs)
         );
-        Ok(EngineRequest::get(url).cookie("sB", &sb))
+        let mut request = EngineRequest::get(url).cookie("sB", &sb);
+        if code != "all" {
+            request.set_header("Accept-Language", &query.locale.trim().replace('_', "-"));
+        }
+        Ok(request)
     }
 
     fn parse(
@@ -136,7 +141,8 @@ impl Engine for Yahoo {
         response: &EngineResponse,
         _query: &Query,
     ) -> Result<Vec<EngineItem>, EngineError> {
-        let html = parse_html(&response.text());
+        let body = response.text();
+        let html = parse_html(&body);
         let mut items = Vec::new();
         for element in select_elements(&html, "div[class*='algo-sr']")? {
             let Some(href) = attr_of(element, "div[class*='compTitle'] a", "href") else {
@@ -162,6 +168,15 @@ impl Engine for Yahoo {
             let suggestion = strip_tags(&text(element));
             if !suggestion.is_empty() {
                 items.push(EngineItem::Suggestion(suggestion));
+            }
+        }
+        if items.is_empty() {
+            let body = body.to_ascii_lowercase();
+            if ["captcha", "unusual traffic", "are you a robot"]
+                .iter()
+                .any(|s| body.contains(s))
+            {
+                return Err(EngineError::Captcha);
             }
         }
         Ok(items)
@@ -218,6 +233,7 @@ mod tests {
         assert!(request.url.starts_with("https://search.yahoo.com/search?"));
         assert!(request.url.contains("p=rust"));
         assert!(request.url.contains("btf=w"));
+        assert_eq!(request.headers["accept-language"], "ja-JP");
         assert!(request.url.contains("b=15"));
         assert!(request.url.contains("pz=7"));
         let sb = "v=1&vm=r&fl=1&vl=lang_ja&pn=10&rw=new&userset=1";
@@ -230,6 +246,23 @@ mod tests {
                 .url
                 .starts_with("https://de.search.yahoo.com/search?")
         );
+        german.locale = "all".into();
+        german.time_range = Some(TimeRange::Year);
+        let request = engine().build_request(&german, 1).unwrap();
+        assert!(request.url.contains("btf=y"));
+        assert!(!request.headers.contains_key("accept-language"));
+    }
+
+    #[test]
+    fn detects_block_pages_without_results() {
+        for body in ["CAPTCHA", "Unusual traffic", "Are you a robot?"] {
+            let response =
+                EngineResponse::new(200, "https://search.yahoo.com/", body.as_bytes().to_vec());
+            assert!(matches!(
+                engine().parse(&response, &query("rust")),
+                Err(EngineError::Captcha)
+            ));
+        }
     }
 
     #[test]

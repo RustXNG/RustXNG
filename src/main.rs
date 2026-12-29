@@ -46,43 +46,37 @@ const HELP: &str = "rustxng - a Rust rewrite of the SearXNG metasearch engine
 
 USAGE:
     rustxng [OPTIONS]
-    rustxng setup [--profile standard|full] [--config FILE] [--bind ADDRESS] [--port PORT] [--yes] [--json] [--force]
-                                   Guided and AI-friendly profile setup (prompts for standard vs full)
-    rustxng --check-engines [--profile NAME] [--query TEXT] [--timeout SECS] [--json]
-    rustxng mcp [--profile NAME] [--config FILE]
-                                   Serve MCP tools on stdin/stdout
+    rustxng setup [--config FILE] [--bind ADDRESS] [--port PORT] [--yes] [--json] [--force]
+                                   Guided and AI-friendly setup
+    rustxng --check-engines [--query TEXT] [--timeout SECS] [--json]
+    rustxng mcp [--config FILE]    Serve MCP tools on stdin/stdout
 
 OPTIONS:
-    --profile <NAME>       Built-in provider set (default: standard)
-                             standard  keyless providers that allow automated use
-                             full      standard + shipped web/HTML scrapers and
-                                       optional BYOK API providers (key-gated
-                                       APIs skipped until keys are set; see
-                                       docs/PROVIDERS.md for terms)
-                             clean     local indexes only, no external search;
-                                       build them first (--check-config shows
-                                       `ready` in its JSON)
-    -c, --config <FILE>    Settings file laid over the profile
+    -c, --config <FILE>    Settings file laid over the built-in defaults
                            (default: $SEARXNG_SETTINGS_PATH)
     -b, --bind <ADDRESS>   Address to listen on (default: server.bind_address)
     -p, --port <PORT>      Port to listen on (default: server.port)
-    --check-config        Validate the settings, build the engines and print
-                          whether this instance can search (no socket is opened)
-    --check-engines       Ask every enabled engine once and print its health
-                          (diagnostic; the exit code stays 0 unless the profile
-                          cannot be built). The probe does not use the cache
-    --query <TEXT>        Query sent by --check-engines (default: rust)
-    --timeout <SECS>      Per-engine deadline for --check-engines (default: 5)
-    --json                Print the --check-engines or setup report as JSON
-    -y, --yes             Accept defaults without prompting (setup only)
-    --force               Overwrite an existing --config file (setup only)
-    --check-update        Check the latest official release
-    --update              Download, verify and install the latest release
+    --check-config         Validate settings, build engines and print readiness
+                           JSON (no socket is opened)
+    --check-engines        Ask every enabled engine once and print its health
+                           (diagnostic; exit code stays 0 unless config fails)
+    --query <TEXT>         Query sent by --check-engines (default: rust)
+    --timeout <SECS>       Per-engine deadline for --check-engines (default: 5)
+    --json                 Print the --check-engines or setup report as JSON
+    -y, --yes              Accept defaults without prompting (setup only)
+    --force                Overwrite an existing --config file (setup only)
+    --check-update         Check the latest official release
+    --update               Download, verify and install the latest release
     -v, --version          Print the version
     -h, --help             Print this help
 
+COMPATIBILITY:
+    --profile <NAME>       Deprecated alias (`default`/`full`/`standard` all
+                           use unified rustxng defaults; `clean` runs local
+                           indexes only)
+
 ENVIRONMENT:
-    RUSTXNG_PROFILE, SEARXNG_SETTINGS_PATH, SEARXNG_BIND_ADDRESS, SEARXNG_PORT, SEARXNG_SECRET,
+    SEARXNG_SETTINGS_PATH, SEARXNG_BIND_ADDRESS, SEARXNG_PORT, SEARXNG_SECRET,
     SEARXNG_BASE_URL, SEARXNG_DEBUG, SEARXNG_ENABLE_METRICS, RUST_LOG
 ";
 
@@ -377,7 +371,7 @@ async fn run(args: Args) -> ExitCode {
             eprintln!("error: {error}");
             return ExitCode::from(2);
         }
-        None => Profile::Standard,
+        None => Profile::Full,
     };
     let settings_path = args.config.or_else(Settings::path_from_env);
     let mut settings = match Settings::load_profile(settings_path.as_deref(), profile) {
@@ -1017,24 +1011,9 @@ impl StopSignals {
     }
 }
 
-/// A one-time startup notice for the selected profile. `None` means no extra
-/// notice: Standard ships only reviewed keyless entries and Clean makes no
-/// external provider requests.
-fn profile_notice(profile: Profile) -> Option<&'static str> {
-    match profile {
-        Profile::Full => Some(
-            "NOTICE: the `full` profile enables shipped web/HTML scrapers and \
-             optional BYOK API providers disabled in `standard` (key-gated APIs \
-             are skipped at startup when unset: EXA_API_KEY, CONTEXT_DEV_API_KEY, \
-             DEEPSEEK_API_KEY, PERPLEXITY_API_KEY, LINKUP_API_KEY, TAVILY_API_KEY, \
-             SERPER_API_KEY, FIRECRAWL_API_KEY, JINA_API_KEY, TINYFISH_API_KEY, \
-             or Marginalia `api_key`). Note Tavily's data/training terms and \
-             Firecrawl's commercial-use restrictions, and review provider terms, \
-             rate limits, billing, and data-reuse conditions in docs/PROVIDERS.md \
-             before sending queries.",
-        ),
-        Profile::Standard | Profile::Clean => None,
-    }
+/// Startup profile notice hook (no banner emitted under unified defaults).
+fn profile_notice(_profile: Profile) -> Option<&'static str> {
+    None
 }
 
 /// Print the profile notice once to stderr so MCP stdio transport stays clean.
@@ -1100,28 +1079,8 @@ mod tests {
     }
 
     #[test]
-    fn full_profile_notice_warns_about_provider_terms() {
-        let notice = profile_notice(Profile::Full).expect("full prints a notice");
-        assert!(notice.contains("HTML scrapers"), "{notice}");
-        assert!(notice.contains("optional BYOK API providers"), "{notice}");
-        for key in [
-            "EXA_API_KEY",
-            "CONTEXT_DEV_API_KEY",
-            "DEEPSEEK_API_KEY",
-            "PERPLEXITY_API_KEY",
-            "LINKUP_API_KEY",
-            "TAVILY_API_KEY",
-            "SERPER_API_KEY",
-            "FIRECRAWL_API_KEY",
-            "JINA_API_KEY",
-            "TINYFISH_API_KEY",
-        ] {
-            assert!(notice.contains(key), "missing {key} in {notice}");
-        }
-        assert!(notice.contains("training"), "{notice}");
-        assert!(notice.contains("commercial"), "{notice}");
-        assert!(notice.contains("docs/PROVIDERS.md"), "{notice}");
-        assert!(notice.contains("terms"), "{notice}");
+    fn unified_startup_emits_no_profile_notice_banner() {
+        assert!(profile_notice(Profile::Full).is_none());
         assert!(profile_notice(Profile::Standard).is_none());
         assert!(profile_notice(Profile::Clean).is_none());
     }

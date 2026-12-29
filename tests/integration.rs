@@ -1714,8 +1714,10 @@ fn every_configured_engine_builds_requests_within_the_page_limit() {
         .map(|(engine, _, _)| engine.as_str())
         .collect();
     for (engine, pageno, error) in &failures {
+        let documented_page_cap =
+            *pageno > 2 && (error.contains("API limit") || error.contains("supports pages"));
         assert!(
-            *pageno == 1 || config_errors.contains(engine.as_str()),
+            *pageno == 1 || config_errors.contains(engine.as_str()) || documented_page_cap,
             "{engine} builds page 1 but fails at page {pageno}: {error}"
         );
     }

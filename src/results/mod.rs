@@ -170,6 +170,9 @@ pub struct SearchResult {
     /// Short reader message behind `raw_content_status`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub raw_content_error: Option<String>,
+    /// Query-focused passages extracted from `raw_content`, when requested.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub highlights: Vec<String>,
     /// 転載統合（distillation）でこの結果にまとめた転載元のタイトルと URL。
     ///
     /// SearXNG には無い上流超えの蒸留: 同じ原発表の転載（ベンダー公告 → 記事 → ミラー）を
@@ -739,6 +742,13 @@ impl ResultContainer {
         }
         self.main = candidates.into_iter().map(|copy| copy.result).collect();
 
+        if understanding.is_some() {
+            let wanted = crate::query::query_language(query_text);
+            if matches!(wanted, "ja" | "ko" | "zh") {
+                promote_localized_twins(&mut self.main, wanted);
+            }
+        }
+
         // Merging adds engines, so provenance is only known from here on.
         for result in &mut self.main {
             result.source_family = Some(source_family(&result.engines).to_string());
@@ -964,6 +974,78 @@ fn plain_host(host: &str) -> bool {
     })
 }
 
+fn doc_twin_key(url: &str) -> Option<(String, String)> {
+    let parsed = url::Url::parse(url).ok()?;
+    let host = parsed.host_str()?;
+    let host = host.strip_prefix("www.").unwrap_or(host);
+    let host = match host.split_once('.') {
+        Some(("ja" | "ko" | "en" | "zh" | "zh-cn" | "zh-tw", rest)) => rest,
+        _ => host,
+    };
+    let path = parsed.path().trim_end_matches('/');
+    let localized = path
+        .strip_prefix("/translations/")
+        .or_else(|| path.strip_prefix('/'))
+        .unwrap_or(path);
+    let locale = localized.split('/').next()?;
+    let path = if locale.len() <= 5
+        && matches!(
+            locale.to_ascii_lowercase().replace('_', "-").as_str(),
+            "ja" | "ja-jp" | "ko" | "ko-kr" | "en" | "en-us" | "zh" | "zh-cn" | "zh-tw"
+        ) {
+        &localized[locale.len()..]
+    } else {
+        path
+    };
+    // Strip one leading version segment (e.g. `/6.1/` vs `/6.0/`, `/3.12/` vs `/3/`)
+    // so localized doc editions match their English counterpart across minor versions.
+    let path = if let Some(rest) = path.strip_prefix('/')
+        && let Some((first, _)) = rest.split_once('/')
+        && (matches!(first, "stable" | "latest" | "current")
+            || (!first.is_empty()
+                && first.bytes().next().is_some_and(|b| b.is_ascii_digit())
+                && first
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || matches!(b, b'.' | b'x' | b'X'))))
+    {
+        &rest[first.len()..]
+    } else {
+        path
+    };
+    Some((host.to_owned(), path.to_owned()))
+}
+
+fn promote_localized_twins(results: &mut [SearchResult], wanted: &str) {
+    let mut english = HashMap::new();
+    let mut localized = Vec::new();
+    for result in results {
+        match page_language(&result.url) {
+            None | Some("en") => {
+                if let Some(key) = doc_twin_key(&result.url) {
+                    let best = english.entry(key).or_insert(result.score);
+                    *best = best.max(result.score);
+                }
+            }
+            Some(language) if language == wanted => localized.push(result),
+            _ => {}
+        }
+    }
+    for result in localized {
+        if let Some(key) = doc_twin_key(&result.url)
+            && let Some(&score) = english.get(&key)
+        {
+            let gap = score - result.score;
+            if gap > 0.0 && gap <= 3.5 {
+                let lift = gap + 0.15;
+                result.score += lift;
+                if let Some(breakdown) = &mut result.score_breakdown {
+                    breakdown.language += lift;
+                }
+            }
+        }
+    }
+}
+
 /// How strongly one spelling of a document is preferred for display when
 /// merged copies keep a single URL: https beats http, the canonical host of
 /// an alias group beats its aliases, and a page format beats a raw text file.
@@ -1077,7 +1159,21 @@ fn merge_result(origin: &mut SearchResult, other: &SearchResult) {
         origin.title = other.title.clone();
     }
     // MCP authorization requires an exact URL returned by an engine.
-    if origin.url != other.url && display_preference(&other.url) > display_preference(&origin.url) {
+    if origin.url != other.url
+        && (display_preference(&other.url) > display_preference(&origin.url)
+            || (other.engine == "github"
+                && origin.engine != "github"
+                && host_of(&other.url).as_deref() == Some("github.com")
+                && host_of(&origin.url).as_deref() == Some("github.com"))
+            || (other.engine == "official site"
+                && origin.engine != "official site"
+                && origin.url.starts_with("https://")
+                && other.url.starts_with("https://")
+                && host_of_cow(&other.url)
+                    .as_deref()
+                    .and_then(|host| host.strip_prefix("www."))
+                    .is_some_and(|bare| Some(bare) == host_of_cow(&origin.url).as_deref())))
+    {
         origin.url.clone_from(&other.url);
     }
     if origin.content.chars().count() < other.content.chars().count() {
@@ -1177,26 +1273,232 @@ fn title_numbers(title: &str) -> Vec<String> {
     out
 }
 
-/// Picks the snippet covering the most query terms; ties keep the longest.
-/// Returns the prepared (lowercased) body of the snippet that stayed, so the
-/// scoring pass does not fold the same content again.
-fn choose_snippet(result: &mut SearchResult, others: Vec<String>, terms: &[String]) -> String {
-    let mut best_body = rank::lower_snippet(&result.content);
-    if others.is_empty() || terms.is_empty() {
-        return best_body;
-    }
-    let mut best = rank::snippet_coverage(&best_body, terms);
-    for snippet in others {
-        let body = rank::lower_snippet(&snippet);
-        let coverage = rank::snippet_coverage(&body, terms);
-        let longer = || snippet.chars().count() > result.content.chars().count();
-        if coverage > best || (coverage == best && longer()) {
-            best = coverage;
-            result.content = snippet;
-            best_body = body;
+fn snippet_sentences(mut text: &str) -> impl Iterator<Item = &str> {
+    std::iter::from_fn(move || {
+        loop {
+            text = text.trim_start();
+            if text.is_empty() {
+                return None;
+            }
+            let mut end = text.len();
+            let mut next = end;
+            for (i, ch) in text.char_indices() {
+                let after = i + ch.len_utf8();
+                if ch == ' ' && text[i..].starts_with(" ... ") {
+                    end = i;
+                    next = i + 5;
+                    break;
+                }
+                if ch == '。' || (matches!(ch, '.' | '!' | '?') && text[after..].starts_with(' '))
+                {
+                    end = after;
+                    next = after;
+                    break;
+                }
+            }
+            let sentence = text[..end].trim_end();
+            text = &text[next..];
+            if !sentence.is_empty() && sentence != "..." {
+                return Some(sentence);
+            }
+        }
+    })
+}
+
+fn splitmix64(state: &mut u64) -> u64 {
+    *state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    let mut x = *state;
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^ (x >> 31)
+}
+
+fn sentence_simhash(lower: &str) -> [u64; 4] {
+    use crate::query::is_cjk;
+
+    const MAX_CHARS: usize = 600;
+    let lower = match lower.char_indices().nth(MAX_CHARS) {
+        Some((end, _)) => &lower[..end],
+        None => lower,
+    };
+
+    let mut votes = [[0i32; 64]; 4];
+    let mut vote = |token: &str| {
+        let mut state = key_hash64(token.as_bytes());
+        for lane in &mut votes {
+            let bits = splitmix64(&mut state);
+            for (bit, count) in lane.iter_mut().enumerate() {
+                *count += if bits & (1 << bit) != 0 { 1 } else { -1 };
+            }
+        }
+    };
+    for word in lower.split(|c: char| !c.is_alphanumeric() || is_cjk(c)) {
+        if !word.is_empty() {
+            vote(word);
         }
     }
-    best_body
+    for run in lower.split(|c: char| !is_cjk(c)) {
+        let mut starts = run.char_indices().map(|(i, _)| i);
+        let Some(mut first) = starts.next() else {
+            continue;
+        };
+        let Some(mut second) = starts.next() else {
+            vote(run);
+            continue;
+        };
+        let mut previous = None;
+        for end in starts.chain([run.len()]) {
+            vote(&run[first..end]);
+            if let Some(start) = previous {
+                vote(&run[start..end]);
+            }
+            previous = Some(first);
+            first = second;
+            second = end;
+        }
+    }
+    votes.map(|lane| {
+        lane.iter().enumerate().fold(0, |bits, (bit, &count)| {
+            bits | (u64::from(count > 0) << bit)
+        })
+    })
+}
+
+fn sentence_distance(a: &[u64; 4], b: &[u64; 4]) -> u32 {
+    #[cfg(feature = "native-kernels")]
+    {
+        crate::native_kernels::simhash_hamming_256(a, b)
+    }
+    #[cfg(not(feature = "native-kernels"))]
+    {
+        a.iter().zip(b).map(|(x, y)| (x ^ y).count_ones()).sum()
+    }
+}
+
+/// Combines complementary sentences without repeating syndicated text.
+fn choose_snippet(result: &mut SearchResult, others: Vec<String>, terms: &[String]) -> String {
+    if others.is_empty() {
+        return rank::lower_snippet(&result.content);
+    }
+    const LIMIT: usize = 500;
+    const PER_SOURCE_SENTENCES: usize = 8;
+    const MAX_SOURCES: usize = 4;
+
+    // Remember the best single source snippet so synthesis never loses term coverage.
+    let mut best_single_body = rank::lower_snippet(&result.content);
+    let mut best_single_cov = terms
+        .iter()
+        .filter(|term| rank::matches_term(&best_single_body, term))
+        .count();
+    let mut best_single_text = result.content.clone();
+    for snippet in &others {
+        let body = rank::lower_snippet(snippet);
+        let cov = terms
+            .iter()
+            .filter(|term| rank::matches_term(&body, term))
+            .count();
+        if cov > best_single_cov
+            || (cov == best_single_cov
+                && snippet.chars().count() > best_single_text.chars().count())
+        {
+            best_single_cov = cov;
+            best_single_body = body;
+            best_single_text = snippet.clone();
+        }
+    }
+
+    let sentences = std::iter::once(&result.content)
+        .chain(&others)
+        .take(MAX_SOURCES)
+        .enumerate()
+        .flat_map(|(source, text)| {
+            snippet_sentences(text)
+                .take(PER_SOURCE_SENTENCES)
+                .enumerate()
+                .map(move |(index, sentence)| (source, index, sentence))
+        });
+    let mut seen: Vec<(String, [u64; 4])> = Vec::new();
+    let mut pool: Vec<(Vec<usize>, usize, usize, usize, &str)> = Vec::new();
+    for (source, index, sentence) in sentences {
+        let lower = rank::lower_snippet(sentence);
+        let hash = sentence_simhash(&lower);
+        if seen.iter().any(|(other, fingerprint)| {
+            *other == lower || sentence_distance(fingerprint, &hash) <= 28
+        }) {
+            continue;
+        }
+        let matched: Vec<usize> = terms
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, term)| rank::matches_term(&lower, term).then_some(idx))
+            .collect();
+        pool.push((matched, sentence.chars().count(), source, index, sentence));
+        seen.push((lower, hash));
+    }
+
+    let mut covered = vec![false; terms.len()];
+    let mut output = String::new();
+    let mut remaining = LIMIT;
+    let mut next = None;
+    while !pool.is_empty() {
+        let best_idx = pool
+            .iter()
+            .enumerate()
+            .max_by_key(|&(_, (matched, len, source, index, _))| {
+                let gain = matched.iter().filter(|&&t| !covered[t]).count();
+                (
+                    gain,
+                    matched.len(),
+                    *len,
+                    std::cmp::Reverse((*source, *index)),
+                )
+            })
+            .map(|(i, _)| i)
+            .unwrap();
+        let (matched, len, source, index, sentence) = pool.swap_remove(best_idx);
+        // Without a matching sentence, keep only the longest excerpt.
+        if matched.is_empty() && !output.is_empty() {
+            break;
+        }
+        let separator = match next {
+            None => "",
+            Some(pair) if pair == (source, index) && output.ends_with(['.', '!', '?', '。']) => {
+                " "
+            }
+            Some(_) => " ... ",
+        };
+        let sep_chars = separator.chars().count();
+        if !output.is_empty() && sep_chars + len > remaining {
+            continue;
+        }
+        for &t in &matched {
+            covered[t] = true;
+        }
+        output.push_str(separator);
+        remaining -= sep_chars;
+        if len > remaining {
+            output.extend(sentence.chars().take(remaining.saturating_sub(1)));
+            output.push('…');
+            break;
+        }
+        output.push_str(sentence);
+        remaining -= len;
+        next = Some((source, index + 1));
+    }
+
+    if !output.is_empty() {
+        let synth_body = rank::lower_snippet(&output);
+        let synth_cov = terms
+            .iter()
+            .filter(|term| rank::matches_term(&synth_body, term))
+            .count();
+        if synth_cov >= best_single_cov {
+            result.content = output;
+            return synth_body;
+        }
+    }
+    result.content = best_single_text;
+    best_single_body
 }
 
 /// A result being consolidated, with the votes behind its engines.
@@ -1458,6 +1760,15 @@ fn body_grams(content: &str) -> Option<Vec<u128>> {
     sorted(keys)
 }
 
+fn is_brave_relay(url: &url::Url) -> bool {
+    url.host_str()
+        .is_some_and(|host| host.trim_end_matches('.') == "search.brave.com")
+        && url
+            .path()
+            .get(..4)
+            .is_some_and(|path| path.eq_ignore_ascii_case("/go/"))
+}
+
 /// Search engines wrap outbound links in their own redirector
 /// (\`google.com/goto?url=\`, \`duckduckgo.com/l/?uddg=\`, ...). Left alone, those
 /// wrappers pollute the result set with links that are not the page at all.
@@ -1478,13 +1789,16 @@ pub fn unwrap_redirect(url: &str) -> Option<String> {
     let path = parsed.path().to_lowercase();
 
     // Which query parameter carries the destination, per wrapper.
+    let bing = domain_matches(&host, "bing.com") && path.starts_with("/ck/a");
     let wrapper = if (host.ends_with("google.") || host.contains(".google."))
         && (path.starts_with("/goto") || path.starts_with("/url"))
     {
         Some(&["url", "q", "continue"][..])
     } else if host.ends_with("duckduckgo.com") && path.starts_with("/l/") {
         Some(&["uddg"][..])
-    } else if host.ends_with("bing.com") && path.starts_with("/ck/a") {
+    } else if is_brave_relay(&parsed) {
+        Some(&["url", "target"][..])
+    } else if bing {
         Some(&["u", "url"][..])
     } else if host.ends_with("l.facebook.com") && path.starts_with("/l.php") {
         Some(&["u"][..])
@@ -1499,10 +1813,30 @@ pub fn unwrap_redirect(url: &str) -> Option<String> {
         return Some(trimmed.to_string());
     };
     for (key, value) in parsed.query_pairs() {
-        if keys.contains(&key.as_ref())
-            && (value.starts_with("http://") || value.starts_with("https://"))
+        if !keys.contains(&key.as_ref()) {
+            continue;
+        }
+        let target = if bing
+            && key == "u"
+            && let Some(encoded) = value.strip_prefix("a1")
         {
-            return Some(value.into_owned());
+            use base64::Engine as _;
+            use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+
+            let Ok(bytes) = URL_SAFE_NO_PAD.decode(encoded) else {
+                continue;
+            };
+            let Ok(decoded) = String::from_utf8(bytes) else {
+                continue;
+            };
+            decoded
+        } else {
+            value.into_owned()
+        };
+        if (target.starts_with("http://") || target.starts_with("https://"))
+            && url::Url::parse(&target).is_ok_and(|url| !is_brave_relay(&url))
+        {
+            return Some(target);
         }
     }
     // A wrapper without a target is a dead end: drop the result rather than
@@ -1515,6 +1849,7 @@ pub fn unwrap_redirect(url: &str) -> Option<String> {
 const WRAPPER_MARKERS: &[&str] = &[
     "google",
     "duckduckgo.com",
+    "search.brave.com",
     "bing.com",
     "l.facebook.com",
     "link.zhihu.com",
@@ -2017,6 +2352,26 @@ mod tests {
     }
 
     #[test]
+    fn highlights_are_optional_in_both_directions() {
+        let mut hit: SearchResult = serde_json::from_str(
+            r#"{"url":"https://example.org/","title":"Example","engine":"web"}"#,
+        )
+        .unwrap();
+        assert!(hit.highlights.is_empty());
+        assert!(
+            serde_json::to_value(&hit)
+                .unwrap()
+                .get("highlights")
+                .is_none()
+        );
+        hit.highlights.push("A passage".into());
+        assert_eq!(
+            serde_json::to_value(&hit).unwrap()["highlights"][0],
+            "A passage"
+        );
+    }
+
+    #[test]
     fn wikipedia_merges_prefer_https_in_either_order() {
         let http = "http://en.wikipedia.org/wiki/TCP/IP";
         let https = "https://en.wikipedia.org/wiki/TCP/IP";
@@ -2233,8 +2588,52 @@ mod tests {
                 panic!("unmerged: {first}, {second}")
             };
             assert_eq!(hit.engines, ["a", "b"]);
-            // Case is not a display preference: the first spelling is kept.
+            // Without an API result, keep the first spelling.
             assert_eq!(hit.url, first);
+        }
+    }
+
+    #[test]
+    fn official_site_supplies_www_in_either_order() {
+        let official = ("official site", "https://www.nintendo.com/jp");
+        let web = ("keenable", "https://nintendo.com/jp");
+        for sources in [[web, official], [official, web]] {
+            let mut container = ResultContainer::new();
+            for (engine, url) in sources {
+                container.extend(engine, 1.0, vec![result(url, "Nintendo")]);
+            }
+            let [hit] = container.main_results() else {
+                panic!("expected one Nintendo result")
+            };
+            assert_eq!(hit.url, official.1);
+        }
+    }
+
+    #[test]
+    fn github_api_supplies_repository_casing_in_either_order() {
+        for (canonical, variant) in [
+            (
+                "https://github.com/neovim/neovim",
+                "https://github.com/neovim/Neovim",
+            ),
+            (
+                "https://github.com/BurntSushi/ripgrep",
+                "https://github.com/burntsushi/ripgrep",
+            ),
+        ] {
+            let api = ("github", canonical);
+            let web = ("keenable", variant);
+            for [first, second] in [[web, api], [api, web]] {
+                let mut container = ResultContainer::new();
+                for (engine, url) in [first, second] {
+                    container.extend(engine, 1.0, vec![result(url, "Repository")]);
+                }
+                let [hit] = container.main_results() else {
+                    panic!("unmerged: {canonical}, {variant}")
+                };
+                assert_eq!(hit.url, canonical);
+                assert_eq!(hit.engines, [first.0, second.0]);
+            }
         }
     }
 
@@ -2925,6 +3324,51 @@ mod tests {
     }
 
     #[test]
+    fn brave_relays_require_a_web_destination() {
+        for key in ["url", "target"] {
+            let url =
+                format!("https://SEARCH.brave.com/go/abc?{key}=https%3A%2F%2Fexample.org%2Fa");
+            assert_eq!(
+                unwrap_redirect(&url).as_deref(),
+                Some("https://example.org/a")
+            );
+        }
+        for tail in [
+            "",
+            "?url=javascript:alert(1)",
+            "?target=https://",
+            "?url=https://search.brave.com/go/other",
+        ] {
+            assert_eq!(
+                unwrap_redirect(&format!("https://search.brave.com/go/id{tail}")),
+                None
+            );
+        }
+        for url in [
+            "https://search.brave.com/search?q=test",
+            "https://search.brave.com.example/go/id",
+        ] {
+            assert_eq!(unwrap_redirect(url).as_deref(), Some(url));
+        }
+    }
+
+    #[test]
+    fn bing_accepts_plain_and_unpadded_base64url_targets() {
+        let unwrap = |u: &str| unwrap_redirect(&format!("https://www.bing.com/ck/a?u={u}"));
+        assert_eq!(
+            unwrap("http%3A%2F%2Fexample.org").as_deref(),
+            Some("http://example.org")
+        );
+        assert_eq!(
+            unwrap("a1aHR0cHM6Ly9leGFtcGxlLmNvbS9-fn4_YT3inJM").as_deref(),
+            Some("https://example.com/~~~?a=✓")
+        );
+        for bad in ["a1!", "a1_w", "a1amF2YXNjcmlwdDphbGVydCgxKQ"] {
+            assert_eq!(unwrap(bad), None);
+        }
+    }
+
+    #[test]
     fn pretty_url_strips_the_scheme() {
         assert_eq!(pretty_url("https://example.com/a/b/"), "example.com/a/b");
         assert_eq!(pretty_url("https://example.com/"), "example.com");
@@ -3481,6 +3925,55 @@ mod tests {
     }
 
     #[test]
+    fn analyzed_queries_lift_only_nearby_localized_twins() {
+        let text = "python 正規表現 re モジュール";
+        let analysis = crate::query::QueryUnderstanding::analyze(text);
+        let en = "https://docs.python.org/3/library/re.html";
+        let ja = "https://docs.python.org/ja/3/library/re.html";
+        for (analyzed, weight, first) in [(true, 0.4, ja), (false, 0.4, en), (true, 1.0, en)] {
+            let mut container = ResultContainer::new();
+            container.set_explain(true);
+            for engine in ["a", "b", "c"] {
+                container.extend(engine, weight, vec![result(en, "Python re")]);
+            }
+            container.extend("d", weight, vec![result(ja, "Python 正規表現")]);
+            container.close_with_understanding(
+                |_| weight,
+                &query_terms(text),
+                text,
+                &RankingOptions::default(),
+                analyzed.then_some(&analysis),
+                |_, _| {},
+            );
+            let hits = container.ordered();
+            assert_eq!(hits.len(), 2);
+            assert_eq!(hits[0].url, first);
+            if first == ja {
+                assert!((hits[0].score - hits[1].score - 0.15).abs() < 1e-9);
+            }
+            for hit in hits {
+                assert!((hit.score_breakdown.unwrap().total() - hit.score).abs() < 1e-9);
+            }
+        }
+    }
+
+    #[test]
+    fn document_twins_preserve_the_document_path() {
+        assert_eq!(
+            doc_twin_key("https://ja.react.dev/reference/react/useEffect/"),
+            doc_twin_key("https://www.react.dev/en-US/reference/react/useEffect")
+        );
+        assert_eq!(
+            doc_twin_key("https://docs.example.org/translations/zh_CN/book/"),
+            doc_twin_key("https://docs.example.org/book")
+        );
+        assert_ne!(
+            doc_twin_key("https://docs.example.org/translations/other/book"),
+            doc_twin_key("https://docs.example.org/book")
+        );
+    }
+
+    #[test]
     fn merged_scoring_rewards_aliases_and_balanced_answers_only_when_enabled() {
         let shipped = crate::settings::Settings::defaults().search;
         let options = RankingOptions {
@@ -3851,6 +4344,45 @@ mod tests {
         // Escaped delimiters stay distinct from the delimiters themselves.
         assert_ne!(key("https://a.test/a%2Fb"), key("https://a.test/a/b"));
         assert_eq!(key("https://a.test/100%"), key("https://a.test/100%"));
+    }
+
+    #[test]
+    fn snippets_combine_ranked_sentences_and_remove_near_duplicates() {
+        let mut result = SearchResult::new("https://a.test/", "Rust")
+            .with_content("Cookie policy. Ownership prevents data races! Borrowing helps.");
+        let body = choose_snippet(
+            &mut result,
+            vec![
+                "OWNERSHIP prevents data races! Data races ownership prevents. 借用を学ぶ。".into(),
+            ],
+            &query_terms("ownership races borrowing 借用"),
+        );
+        assert_eq!(
+            result.content,
+            "Ownership prevents data races! Borrowing helps. ... 借用を学ぶ。"
+        );
+        assert_eq!(body, result.content.to_lowercase());
+        assert_eq!(sentence_distance(&[0; 4], &[u64::MAX; 4]), 256);
+        assert_ne!(sentence_simhash("所有権"), sentence_simhash("権所有"));
+        assert_eq!(
+            snippet_sentences("One ... Two? 三。四。").collect::<Vec<_>>(),
+            ["One", "Two?", "三。", "四。"]
+        );
+    }
+
+    #[test]
+    fn synthesis_bounds_work_and_preserves_single_sources() {
+        let mut result =
+            SearchResult::new("https://a.test/", "Page").with_content("配列".repeat(300));
+        let terms = query_terms("配列");
+        choose_snippet(&mut result, vec![], &terms);
+        assert_eq!(result.content, "配列".repeat(300));
+        choose_snippet(&mut result, vec!["別の説明。".into()], &terms);
+        assert_eq!(result.content.chars().count(), 500);
+        assert!(result.content.ends_with('…'));
+        result.content = "First. ".repeat(10);
+        choose_snippet(&mut result, vec!["配列。".into()], &terms);
+        assert_eq!(result.content, "配列。");
     }
 
     #[test]

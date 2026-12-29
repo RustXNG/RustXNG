@@ -93,9 +93,12 @@ fn parses_highlights_partial_empty_and_failure_responses() {
     assert!(!err.contains("secret"));
 }
 #[test]
-fn shipped_engine_stays_disabled() {
+fn shipped_engine_is_key_gated_in_unified_defaults() {
     let settings = Settings::defaults();
-    assert_eq!(settings.engine("context_dev").unwrap().disabled, Some(true));
+    assert_eq!(
+        settings.engine("context_dev").unwrap().disabled,
+        Some(false)
+    );
 }
 #[test]
 fn keeps_publish_dates_only_when_provided_as_strings() {

@@ -22,7 +22,7 @@
 
 ```bash
 cargo install rustxng --locked
-rustxng setup        # asks for standard vs full (or pass --profile standard|full --json)
+rustxng setup        # generates config & MCP snippet (optional: --json)
 rustxng
 ```
 
@@ -35,9 +35,8 @@ Paste this prompt into an AI coding assistant to install and configure RustXNG a
 ```text
 Set up RustXNG (https://github.com/RustXNG/RustXNG) for search on this machine following docs/AGENT-SETUP.md:
 1. Check if a RustXNG server is already running (http://127.0.0.1:29483/healthz and /config) or installed (`rustxng --version`). If not, install via `cargo install rustxng --locked` or a checksum-verified release binary.
-2. Ask me whether to use the `standard` profile (default: 45 keyless sources, no API keys required) or the `full` profile (`standard` + shipped web/HTML scrapers and optional BYOK API providers such as Exa, Perplexity, Tavily, Serper, and Firecrawl; key-gated APIs are skipped until keys are set; provider terms apply).
-3. Run `rustxng setup --profile <standard|full> --json` to validate readiness and generate the exact serve command and MCP config.
-4. Configure MCP (`rustxng mcp --profile <choice>`) or start the loopback HTTP server (`127.0.0.1:29483`), verify `/readyz` and a sample JSON `/search` request, and report the active profile and endpoint.
+2. Run `rustxng setup --json` to validate readiness and generate the exact serve command, optional BYOK API key status (Exa, Perplexity, Tavily, Serper, Firecrawl, DeepSeek, Linkup, etc. are skipped automatically when unset), and MCP config.
+3. Configure MCP (`rustxng mcp`) or start the loopback HTTP server (`127.0.0.1:29483`), verify `/readyz` and a sample JSON `/search` request, and report the active endpoint.
 ```
 
 ## Examples
@@ -234,17 +233,12 @@ curl --fail --get 'http://127.0.0.1:29483/search' \
 
 `/healthz` checks process liveness only; run `/search` to verify that results are returned.
 
-## Profiles
+## Search Sources
 
-Select the source set with `--profile` (default: `standard`):
+`rustxng` runs the unified provider set out of the box—no `--profile` flag is required:
 
-| Profile | Command | Sources | External search |
-| --- | --- | --- | --- |
-| `standard` | `rustxng` | 45 keyless entries (43 external documented API/RSS/JSON endpoints plus 2 local sources: the built-in documentation catalog and identifier resolver), plus local indexes. | Yes |
-| `clean` | `rustxng --profile clean` | Local crawl (`rustxng-index`) and Wikipedia dump (`rustxng-wikidump`) indexes only. | No |
-| `full` | `rustxng --profile full` | All `standard` sources plus shipped web/HTML scrapers and optional BYOK API engines disabled in `standard` (key-gated APIs are skipped until keys are set; local DB backends, instance-URL-required engines, and `braveapi` remain disabled). | Yes |
-
-`full` does not override provider terms; enable only sources you are permitted to use. `clean` makes no external search requests, though explicit page fetches still go outbound. See [docs/PROVIDERS.md](docs/PROVIDERS.md) and [docs/CLEAN-PROFILE.md](docs/CLEAN-PROFILE.md).
+- **Default (`rustxng`)**: Shipped web engines, specialist developer/academic/reference APIs, built-in documentation catalog & identifier resolver, optional BYOK search APIs (Exa, Perplexity, Tavily, Serper, Firecrawl, DeepSeek, Linkup, Kagi, Context.dev, TinySearch — skipped automatically until keys are set), and local Tantivy indexes when present.
+- **Compatibility**: Legacy `--profile full` and `--profile standard` flags remain accepted as aliases to the unified default. `--profile clean` remains supported for local-index-only operation (no external search requests; see [docs/CLEAN-PROFILE.md](docs/CLEAN-PROFILE.md)). See [docs/PROVIDERS.md](docs/PROVIDERS.md) for provider details.
 
 ### Search profile in the web UI
 

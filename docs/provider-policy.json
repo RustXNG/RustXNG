@@ -1703,7 +1703,7 @@
       ],
       "access_scope": "local_data",
       "review_scope": "Links and titles that projects publish for discovery. No licence to the linked pages is implied.",
-      "source_sha256": "9c7f19f246d81f6b774024c23d1304477bc24ba7e80368622eabcbe61feb70f1"
+      "source_sha256": "78b3617b35e70cb121fc5b2a3b2aac53d7cdb1d14caa0e2c8390421eb87ce5da"
     },
     "resolver": {
       "request_url": "local://resolver",
@@ -2205,6 +2205,45 @@
       "access_scope": "documented_api_with_conditions",
       "review_scope": "Documented search/metadata retrieval and bounded operational caching; operator quotas, content licences and deployment-specific restrictions remain conditions. No blanket storage, commercial-reuse or training licence.",
       "source_sha256": "3d66181a2e7ab6b2b5af39e184bafd7ac7ba9db345529bf015fe8c3033f5da44"
+    },
+    "zenn": {
+      "request_url": "https://zenn.dev/api/search",
+      "access_method": "GET public JSON search endpoint over TLS",
+      "terms_url": "https://zenn.dev/terms",
+      "review_date": "2026-12-29",
+      "status": "scope_review_required",
+      "standard_allowed": false,
+      "decision": "enabled_in_unified_default",
+      "conditions": [
+        "Use an identifying User-Agent, obey upstream rate limits and link back to zenn.dev article URLs"
+      ],
+      "source_sha256": "00239d4c20a26bf05c32c09c67fa2210728fe0bb9f88a8f2abffffa0e85617de"
+    },
+    "google news": {
+      "request_url": "https://news.google.com/rss/search",
+      "access_method": "GET public RSS XML feed over TLS",
+      "terms_url": "https://policies.google.com/terms",
+      "review_date": "2026-12-29",
+      "status": "scope_review_required",
+      "standard_allowed": false,
+      "decision": "enabled_in_unified_default",
+      "conditions": [
+        "Obey upstream rate limits and link back to source articles"
+      ],
+      "source_sha256": "99ae7d1afcb6af5d8ebf3e917f2b4c7afe1a73cb5bc6835de017fc5d7993c45f"
+    },
+    "hatena bookmark": {
+      "request_url": "https://b.hatena.ne.jp/search/text",
+      "access_method": "GET public RSS/RDF 1.0 feed over TLS",
+      "terms_url": "https://policies.hatena.ne.jp/privacypolicy-ja",
+      "review_date": "2026-12-29",
+      "status": "scope_review_required",
+      "standard_allowed": false,
+      "decision": "enabled_in_unified_default",
+      "conditions": [
+        "Obey upstream rate limits and link back to source URLs"
+      ],
+      "source_sha256": "c20084c39dd8e093d8221042829228cf3f550737ebba79545d69ecdffbd7bf69"
     }
   }
 }

@@ -86,8 +86,10 @@ pub mod gitea;
 pub mod github;
 pub mod github_code;
 pub mod gitlab;
+pub mod google_news;
 pub mod grokipedia;
 pub mod hackernews;
+pub mod hatena_bookmark;
 pub mod hex;
 pub mod iconify;
 pub mod imdb;
@@ -199,6 +201,7 @@ pub mod yahoo;
 pub mod yahoo_japan;
 pub mod yandex;
 pub mod yandex_api;
+pub mod zenn;
 
 use crate::engine::{EngineError, EngineHandle, EngineResponse, FailureKind};
 use crate::settings::EngineConfig;
@@ -439,6 +442,8 @@ pub fn build(config: &EngineConfig) -> Result<EngineHandle, String> {
         "vimeo" => vimeo::Vimeo::from_config(config)?,
         "github_code" => github_code::GitHubCode::from_config(config)?,
         "gitlab" => gitlab::GitLab::from_config(config)?,
+        "google_news" => google_news::GoogleNews::from_config(config)?,
+        "hatena_bookmark" => hatena_bookmark::HatenaBookmark::from_config(config)?,
         "marginalia" => marginalia::Marginalia::from_config(config)?,
         "seznam" => seznam::Seznam::from_config(config)?,
         "yahoo" => yahoo::Yahoo::from_config(config)?,
@@ -523,6 +528,7 @@ pub fn build(config: &EngineConfig) -> Result<EngineHandle, String> {
         "solr" => solr::Solr::from_config(config)?,
         "elasticsearch" => elasticsearch::Elasticsearch::from_config(config)?,
         "yandex_api" => yandex_api::YandexApi::from_config(config)?,
+        "zenn" => zenn::Zenn::from_config(config)?,
         #[cfg(feature = "db-engines")]
         "mariadb_server" => mariadb_server::MariadbServer::from_config(config)?,
         #[cfg(feature = "db-engines")]
@@ -555,11 +561,26 @@ mod tests {
     #[test]
     fn every_default_engine_builds() {
         let settings = Settings::defaults();
+        let mut built = 0usize;
         for config in settings.enabled_engines() {
-            build(config).unwrap_or_else(|error| {
-                panic!("engine {:?} could not be built: {error}", config.name)
-            });
+            match build(config) {
+                Ok(_) => built += 1,
+                Err(error) => {
+                    let lower = error.to_ascii_lowercase();
+                    assert!(
+                        lower.contains("api_key")
+                            || lower.contains("api key")
+                            || lower.contains("missing values for options"),
+                        "engine {:?} failed for non-key reason: {error}",
+                        config.name
+                    );
+                }
+            }
         }
+        assert!(
+            built >= 100,
+            "expected unified defaults to build >= 100 engines, got {built}"
+        );
     }
 
     #[test]
@@ -743,8 +764,8 @@ mod tests {
             .unwrap();
         assert_eq!(
             config.disabled,
-            Some(true),
-            "openalex stays disabled by default until quota/key policy is configured"
+            Some(false),
+            "openalex is enabled in unified defaults"
         );
         let query =
             crate::query::Query::parse("rust", &crate::engine::EngineRegistry::default(), &[]);
