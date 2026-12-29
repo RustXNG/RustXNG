@@ -3,6 +3,13 @@
 
 このファイルの形式は [Keep a Changelog](https://keepachangelog.com/ja/1.1.0/) に従います。バージョニング方針は本文末尾の「セマンティックバージョニング」を参照してください。
 
+## [1.8.0](https://github.com/RustXNG/RustXNG/compare/v1.7.0...v1.8.0) (2026-12-29)
+
+
+### Features
+
+* **profiles:** enable shipped web/HTML and optional BYOK engines in full profile ([#266](https://github.com/RustXNG/RustXNG/issues/266)) ([8d56dc6](https://github.com/RustXNG/RustXNG/commit/8d56dc61047108151544c3a2204dba6b198e7985))
+
 ## [1.7.0](https://github.com/RustXNG/RustXNG/compare/v1.6.1...v1.7.0) (2026-12-28)
 
 
