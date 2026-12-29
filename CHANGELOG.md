@@ -3,6 +3,13 @@
 
 このファイルの形式は [Keep a Changelog](https://keepachangelog.com/ja/1.1.0/) に従います。バージョニング方針は本文末尾の「セマンティックバージョニング」を参照してください。
 
+## [1.9.0](https://github.com/RustXNG/RustXNG/compare/v1.8.0...v1.9.0) (2026-12-29)
+
+
+### Features
+
+* unify default profile and upgrade multilingual search quality, highlights, and semantic reranking ([#269](https://github.com/RustXNG/RustXNG/issues/269)) ([a5ed3ec](https://github.com/RustXNG/RustXNG/commit/a5ed3ecc27252f90943219b4229b6841d3b0b9ce))
+
 ## [1.8.0](https://github.com/RustXNG/RustXNG/compare/v1.7.0...v1.8.0) (2026-12-29)
 
 
