@@ -3,6 +3,13 @@
 
 このファイルの形式は [Keep a Changelog](https://keepachangelog.com/ja/1.1.0/) に従います。バージョニング方針は本文末尾の「セマンティックバージョニング」を参照してください。
 
+## [1.9.1](https://github.com/RustXNG/RustXNG/compare/v1.9.0...v1.9.1) (2026-12-30)
+
+
+### Bug Fixes
+
+* **sdk/python:** ignore a leading UTF-8 BOM in SSE streams ([#275](https://github.com/RustXNG/RustXNG/issues/275)) ([69aaf13](https://github.com/RustXNG/RustXNG/commit/69aaf13d75ebfaa302b0d29d2d2b6d8a1c722d6e))
+
 ## [1.9.0](https://github.com/RustXNG/RustXNG/compare/v1.8.0...v1.9.0) (2026-12-29)
 
 
