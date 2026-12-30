@@ -429,9 +429,7 @@ pub fn parse_number(number: &str) -> Option<f64> {
         // "1.000,5": the comma is the decimal separator.
         (Some(_), Some(_)) => mantissa.replace('.', "").replace(',', "."),
         (Some(_), None) => mantissa.to_string(),
-        (None, Some(comma)) if comma_groups_thousands(mantissa, comma) => {
-            mantissa.replace(',', "")
-        }
+        (None, Some(comma)) if comma_groups_thousands(mantissa, comma) => mantissa.replace(',', ""),
         (None, Some(_)) => mantissa.replace(',', "."),
         (None, None) => mantissa.to_string(),
     };
