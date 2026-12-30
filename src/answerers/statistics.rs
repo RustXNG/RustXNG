@@ -399,14 +399,21 @@ struct ExactSum {
     negative: bool,
     magnitude: BigUint,
     seen_nonzero: bool,
+    seen_positive_zero: bool,
+    seen_negative_zero: bool,
 }
 
 impl ExactSum {
     fn add(&mut self, value: f64) {
         let (negative, mantissa, shift) = decompose(value);
         if mantissa == 0 {
+            if negative {
+                self.seen_negative_zero = true;
+            } else {
+                self.seen_positive_zero = true;
+            }
             if !self.seen_nonzero && self.magnitude.is_zero() {
-                self.negative = negative;
+                self.negative = self.seen_negative_zero && !self.seen_positive_zero;
             }
             return;
         }
@@ -437,7 +444,11 @@ impl ExactSum {
     /// The correctly rounded sum divided by `divisor`.
     fn to_f64(&self, divisor: u64) -> f64 {
         let magnitude = self.magnitude.to_f64(divisor, -1074);
-        if self.negative { -magnitude } else { magnitude }
+        if self.negative {
+            -magnitude
+        } else {
+            magnitude
+        }
     }
 }
 
@@ -675,6 +686,31 @@ mod tests {
     }
 
     #[test]
+    fn signed_zero_results_are_order_independent() {
+        let positive_zero = 0.0_f64;
+        let negative_zero = -0.0_f64;
+        for values in [
+            [positive_zero, negative_zero],
+            [negative_zero, positive_zero],
+        ] {
+            assert_eq!(sum(&values).unwrap().to_bits(), positive_zero.to_bits());
+            assert_eq!(mean(&values).unwrap().to_bits(), positive_zero.to_bits());
+        }
+        assert_eq!(
+            sum(&[negative_zero, negative_zero]).unwrap().to_bits(),
+            negative_zero.to_bits()
+        );
+        assert_eq!(
+            mean(&[negative_zero, negative_zero]).unwrap().to_bits(),
+            negative_zero.to_bits()
+        );
+        for values in [[1.0, -1.0, negative_zero], [negative_zero, 1.0, -1.0]] {
+            assert_eq!(sum(&values).unwrap().to_bits(), positive_zero.to_bits());
+            assert_eq!(mean(&values).unwrap().to_bits(), positive_zero.to_bits());
+        }
+    }
+
+    #[test]
     fn large_finite_inputs_do_not_overflow_or_lose_small_terms() {
         let x = 1e308;
         // The exact mean is 1 in both orders; a plain sum overflows and
@@ -706,11 +742,9 @@ mod tests {
         // instead of printing an empty value after the "=".
         let answerer = Statistics;
         assert_eq!(answerer.answer("mean 1e308 1e308", &context("en")).len(), 1);
-        assert!(
-            answerer
-                .answer("sum 1e308 1e308", &context("en"))
-                .is_empty()
-        );
+        assert!(answerer
+            .answer("sum 1e308 1e308", &context("en"))
+            .is_empty());
     }
 
     #[test]
