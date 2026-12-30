@@ -58,7 +58,7 @@ class DocumentationConsistencyTests(unittest.TestCase):
         docs = (ROOT / "docs/CLEAN-PROFILE.md").read_text(encoding="utf-8")
         self.assertIn("外部エンジン 0", docs)
     def test_readmes_track_current_profiles_and_mcp_budgets(self) -> None:
-        for filename in ("README.md", "README.ja.md", "README.ko.md"):
+        for filename in ("README.md", "README.ja.md", "README.ko.md", "README.id.md"):
             with self.subTest(filename=filename):
                 readme = (ROOT / filename).read_text(encoding="utf-8")
                 self.assertIn("strict_engines=1", readme)
@@ -102,7 +102,7 @@ class DocumentationConsistencyTests(unittest.TestCase):
             "static/favicon.ico",
         ):
             self.assertTrue((ROOT / name).is_file(), name)
-        for filename in ("README.md", "README.ja.md", "README.ko.md"):
+        for filename in ("README.md", "README.ja.md", "README.ko.md", "README.id.md"):
             readme = (ROOT / filename).read_text(encoding="utf-8")
             self.assertIn("static/logo-wordmark.png", readme, filename)
             self.assertIn("static/logo-wordmark-light.png", readme, filename)
@@ -117,7 +117,7 @@ class DocumentationConsistencyTests(unittest.TestCase):
         )
         ipv4_re = re.compile(r"\b\d+\.\d+\.\d+\.\d+\b")
         expected = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
-        for filename in ("README.md", "README.ja.md", "README.ko.md"):
+        for filename in ("README.md", "README.ja.md", "README.ko.md", "README.id.md"):
             text = (ROOT / filename).read_text(encoding="utf-8")
             blocks = block_re.findall(text)
             self.assertTrue(blocks, f"missing release-please version block in {filename}")

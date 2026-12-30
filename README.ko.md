@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="README.md">English</a> · <a href="README.ja.md">日本語</a> · <a href="https://xng.sahen.site/">웹사이트</a> · <a href="docs/README.md">문서</a> · <a href="https://github.com/RustXNG/RustXNG/releases">Releases</a>
+  <a href="README.md">English</a> · <a href="README.ja.md">日本語</a> · <a href="README.id.md">Bahasa Indonesia</a> · <a href="https://xng.sahen.site/">웹사이트</a> · <a href="docs/README.md">문서</a> · <a href="https://github.com/RustXNG/RustXNG/releases">Releases</a>
 </p>
 
 <p align="center">
