@@ -431,8 +431,10 @@ pub fn parse_number(number: &str) -> Option<f64> {
         (Some(_), None) => mantissa.to_string(),
         (None, Some(comma)) => {
             let fraction = &mantissa[comma + 1..];
-            if fraction.len() == 3 && mantissa.trim_start_matches(['+', '-']).len() > 4 {
-                // "1,000" is a thousands separator.
+            let integer = mantissa.trim_start_matches(['+', '-']);
+            if fraction.len() == 3 && integer.len() > 4 && !integer.starts_with('0') {
+                // "1,000" is a thousands separator, but a leading zero
+                // ("0,001") can only be a decimal comma.
                 mantissa.replace(',', "")
             } else {
                 mantissa.replace(',', ".")
@@ -518,6 +520,10 @@ pub fn format_number(value: f64, locale: &str) -> String {
 pub fn answer(query: &str, locale: &str) -> Option<String> {
     let (value, from, to) = parse_query(query)?;
     let conversion = convert(value, &from, &to)?;
+    if !conversion.value.is_finite() {
+        // Overflowed conversions would format as an empty value.
+        return None;
+    }
     Some(format!(
         "{} {}",
         format_number(conversion.value, locale),
@@ -608,6 +614,9 @@ mod tests {
         assert_eq!(parse_number("1.000,5"), Some(1000.5));
         assert_eq!(parse_number("1,000.5"), Some(1000.5));
         assert_eq!(parse_number("1,000"), Some(1000.0));
+        // A leading zero rules out the thousands reading.
+        assert_eq!(parse_number("0,001"), Some(0.001));
+        assert_eq!(parse_number("-0,500"), Some(-0.5));
         assert_eq!(parse_number("-2"), Some(-2.0));
         assert_eq!(parse_number("1e3"), Some(1000.0));
         assert!(parse_number("km").is_none());
@@ -709,6 +718,9 @@ mod tests {
         assert_eq!(format_number(1.5, "de"), "1,5");
         assert_eq!(format_number(1.5, "en"), "1.5");
         assert_eq!(format_number(1000.0, "en"), "1000");
+        assert_eq!(answer("0,001 km in m", "en"), Some("1 m".to_string()));
+        // An overflowed conversion is not answered with an empty value.
+        assert!(answer("1e308 km in m", "en").is_none());
     }
 
     #[test]
