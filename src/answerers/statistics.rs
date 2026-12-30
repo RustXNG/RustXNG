@@ -34,7 +34,8 @@ impl Answerer for Statistics {
         let Some((function, numbers)) = parse_query(query) else {
             return Vec::new();
         };
-        let Some(result) = evaluate(&function, &numbers) else {
+        let result = evaluate(&function, &numbers).filter(|value| value.is_finite());
+        let Some(result) = result else {
             return Vec::new();
         };
         vec![format_answer(&context.locale, &function, &numbers, result)]
@@ -88,12 +89,100 @@ pub fn evaluate(function: &str, numbers: &[f64]) -> Option<f64> {
     }
 }
 
+/// Values above this magnitude are summed in a scaled tier; see
+/// [`tiered_sum`]. 2^512, exactly representable.
+const BIG_TIER: f64 = f64::from_bits(1535 << 52);
+
+/// 2^-1024, exactly representable as a subnormal. Scaling a value above
+/// [`BIG_TIER`] by it only shifts the exponent, so it is exact.
+const BIG_SCALE: f64 = f64::from_bits(1 << 50);
+
+/// The exact sum of finite values, as a pair `(big, small)` where the true
+/// sum is `big * 2^1024 + small`.
+///
+/// A plain sum overflows on `[1e308, 1e308, -1e308, -1e308, 5.0]`, and
+/// normalizing every value by the largest magnitude loses the `5.0` before
+/// the large terms cancel, answering 0 instead of a mean of 1. So values
+/// above 2^512 are scaled down by 2^-1024 (exact: only the exponent moves)
+/// and summed apart from the rest; each tier is summed exactly with
+/// [`exact_sum`], and the tiers only meet in the final result, where a
+/// small tier that cannot move the total is below its last bit anyway.
+fn tiered_sum(values: &[f64]) -> (f64, f64) {
+    let big = exact_sum(
+        values
+            .iter()
+            .filter(|value| value.abs() > BIG_TIER)
+            .map(|value| value * BIG_SCALE),
+    );
+    let small = exact_sum(
+        values
+            .iter()
+            .filter(|value| value.abs() <= BIG_TIER)
+            .copied(),
+    );
+    (big, small)
+}
+
+/// The correctly rounded sum of finite values whose total does not
+/// overflow: Shewchuk partials, the algorithm behind CPython's
+/// `math.fsum`. The result does not depend on the input order.
+fn exact_sum(values: impl Iterator<Item = f64>) -> f64 {
+    let mut partials: Vec<f64> = Vec::new();
+    for mut x in values {
+        let mut i = 0;
+        for j in 0..partials.len() {
+            let mut y = partials[j];
+            if x.abs() < y.abs() {
+                std::mem::swap(&mut x, &mut y);
+            }
+            let hi = x + y;
+            let lo = y - (hi - x);
+            if lo != 0.0 {
+                partials[i] = lo;
+                i += 1;
+            }
+            x = hi;
+        }
+        partials.truncate(i);
+        partials.push(x);
+    }
+    let Some((&last, rest)) = partials.split_last() else {
+        return 0.0;
+    };
+    let mut hi = last;
+    let mut lo = 0.0;
+    let mut i = rest.len();
+    while i > 0 {
+        i -= 1;
+        let x = hi;
+        let y = rest[i];
+        hi = x + y;
+        lo = y - (hi - x);
+        if lo != 0.0 {
+            break;
+        }
+    }
+    // Round half to even when the leftover partial agrees in sign.
+    if i > 0 && ((lo < 0.0 && rest[i - 1] < 0.0) || (lo > 0.0 && rest[i - 1] > 0.0)) {
+        let y = lo * 2.0;
+        let x = hi + y;
+        if x - hi == y {
+            hi = x;
+        }
+    }
+    hi
+}
+
 /// The arithmetic mean.
 pub fn mean(values: &[f64]) -> Option<f64> {
-    if values.is_empty() {
+    if values.is_empty() || values.iter().any(|value| !value.is_finite()) {
         return None;
     }
-    Some(values.iter().sum::<f64>() / values.len() as f64)
+    let (big, small) = tiered_sum(values);
+    let count = values.len() as f64;
+    // Rescale by 2^1024 in two exact steps of 2^512; `big / count` is at
+    // most about 1, so neither step overflows for a representable mean.
+    Some(big / count * BIG_TIER * BIG_TIER + small / count)
 }
 
 /// The median (the mean of the two middle values for an even count).
@@ -105,7 +194,14 @@ pub fn median(values: &[f64]) -> Option<f64> {
     sorted.sort_by(|left, right| left.partial_cmp(right).unwrap_or(std::cmp::Ordering::Equal));
     let middle = sorted.len() / 2;
     if sorted.len() % 2 == 0 {
-        Some((sorted[middle - 1] + sorted[middle]) / 2.0)
+        let pair_sum = sorted[middle - 1] + sorted[middle];
+        if pair_sum.is_finite() {
+            Some(pair_sum / 2.0)
+        } else {
+            // Halve before adding so two large finite values do not
+            // overflow into an infinite median.
+            Some(sorted[middle - 1] / 2.0 + sorted[middle] / 2.0)
+        }
     } else {
         Some(sorted[middle])
     }
@@ -144,7 +240,29 @@ pub fn stddev(values: &[f64]) -> Option<f64> {
         .map(|value| (value - average).powi(2))
         .sum::<f64>()
         / values.len() as f64;
-    Some(variance.sqrt())
+    if variance.is_finite() {
+        return Some(variance.sqrt());
+    }
+    // A deviation can overflow when squared even though the standard
+    // deviation itself is representable. Normalize by the largest
+    // magnitude, center on the normalized mean in the same units, and
+    // rescale; the sums are exact, so a constant sample at f64::MAX
+    // deviates by exactly zero.
+    let scale = values
+        .iter()
+        .map(|value| value.abs())
+        .fold(0.0_f64, f64::max);
+    if scale == 0.0 {
+        return Some(0.0);
+    }
+    let normalized: Vec<f64> = values.iter().map(|value| value / scale).collect();
+    let normalized_mean = exact_sum(normalized.iter().copied()) / values.len() as f64;
+    let scaled_variance = exact_sum(
+        normalized
+            .iter()
+            .map(|value| (value - normalized_mean).powi(2)),
+    ) / values.len() as f64;
+    Some(scaled_variance.sqrt() * scale)
 }
 
 /// The sum of the values.
@@ -152,7 +270,13 @@ pub fn sum(values: &[f64]) -> Option<f64> {
     if values.is_empty() {
         return None;
     }
-    Some(values.iter().sum())
+    if values.iter().any(|value| !value.is_finite()) {
+        return Some(values.iter().sum());
+    }
+    let (big, small) = tiered_sum(values);
+    // Rescale by 2^1024 in two exact steps of 2^512; a total past
+    // f64::MAX overflows to infinity, as a plain sum would.
+    Some(big * BIG_TIER * BIG_TIER + small)
 }
 
 /// Format the answer like upstream: "[locale] function(args) = result".
@@ -287,5 +411,40 @@ mod tests {
         );
         assert!(answerer.answer("mean one two", &context("en")).is_empty());
         assert!(answerer.answer("hello 1 2", &context("en")).is_empty());
+    }
+
+    #[test]
+    fn large_finite_inputs_do_not_overflow_or_lose_small_terms() {
+        let x = 1e308;
+        // The exact mean is 1 in both orders; a plain sum overflows and
+        // normalizing by the largest magnitude drops the 5.0.
+        assert_eq!(mean(&[x, x, 5.0, -x, -x]), Some(1.0));
+        assert_eq!(mean(&[x, x, -x, -x, 5.0]), Some(1.0));
+        assert_eq!(mean(&[x, 5.0, -x]), Some(5.0 / 3.0));
+        assert_eq!(sum(&[x, x, -x]), Some(x));
+        assert_eq!(sum(&[f64::MAX, f64::MAX]), Some(f64::INFINITY));
+
+        for count in [2, 3, 7] {
+            assert_eq!(mean(&vec![f64::MAX; count]), Some(f64::MAX));
+            assert_eq!(stddev(&vec![f64::MAX; count]), Some(0.0));
+            assert_eq!(mean(&vec![-f64::MAX; count]), Some(-f64::MAX));
+            assert_eq!(stddev(&vec![-f64::MAX; count]), Some(0.0));
+        }
+        assert_eq!(median(&[x, x]), Some(x));
+        assert_eq!(median(&[-x, x]), Some(0.0));
+        assert_eq!(stddev(&[x, -x]), Some(x));
+        let uneven = [x, x, x, x, x, x, x, x, x, -x];
+        let deviation = stddev(&uneven).unwrap();
+        assert!((deviation / 6e307 - 1.0).abs() < 1e-12);
+
+        // Non-finite direct inputs have no mean or deviation.
+        assert_eq!(mean(&[f64::NAN, f64::NAN]), None);
+        assert_eq!(stddev(&[f64::NAN, f64::NAN]), None);
+
+        // A genuinely unrepresentable result is not answered at all
+        // instead of printing an empty value after the "=".
+        let answerer = Statistics;
+        assert_eq!(answerer.answer("mean 1e308 1e308", &context("en")).len(), 1);
+        assert!(answerer.answer("sum 1e308 1e308", &context("en")).is_empty());
     }
 }
