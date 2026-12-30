@@ -424,17 +424,21 @@ pub fn parse_number(number: &str) -> Option<f64> {
         None => (number, None),
     };
     let digits = match (mantissa.rfind('.'), mantissa.rfind(',')) {
-        // "1.000,5": the comma is the decimal separator.
-        (Some(dot), Some(comma)) if dot > comma => mantissa.replace(',', ""),
         // "1,000.5": the dot is the decimal separator.
+        (Some(dot), Some(comma)) if dot > comma => mantissa.replace(',', ""),
+        // "1.000,5": the comma is the decimal separator.
         (Some(_), Some(_)) => mantissa.replace('.', "").replace(',', "."),
         (Some(_), None) => mantissa.to_string(),
         (None, Some(comma)) => {
             let fraction = &mantissa[comma + 1..];
             let integer = mantissa.trim_start_matches(['+', '-']);
-            if fraction.len() == 3 && integer.len() > 4 && !integer.starts_with('0') {
-                // "1,000" is a thousands separator, but a leading zero
-                // ("0,001") can only be a decimal comma.
+            // "1,000" is a thousands separator. The one exception is a
+            // single comma after a lone zero ("0,001"), which can only be
+            // a decimal comma; zero-padded grouping ("01,000",
+            // "0,001,250") keeps the thousands reading.
+            let decimal_zero = integer.matches(',').count() == 1
+                && integer.split(',').next() == Some("0");
+            if fraction.len() == 3 && integer.len() > 4 && !decimal_zero {
                 mantissa.replace(',', "")
             } else {
                 mantissa.replace(',', ".")
@@ -620,6 +624,19 @@ mod tests {
         assert_eq!(parse_number("-2"), Some(-2.0));
         assert_eq!(parse_number("1e3"), Some(1000.0));
         assert!(parse_number("km").is_none());
+        // Only a lone zero before a single comma is a decimal comma;
+        // zero-padded thousands grouping keeps its existing reading.
+        for (number, expected) in [
+            ("0,001", 0.001),
+            ("-0,500", -0.5),
+            ("0,001e3", 1.0),
+            ("1,000", 1000.0),
+            ("01,000", 1000.0),
+            ("012,345", 12345.0),
+            ("0,001,250", 1250.0),
+        ] {
+            assert_eq!(parse_number(number), Some(expected), "{number:?}");
+        }
     }
 
     #[test]
