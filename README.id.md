@@ -214,7 +214,7 @@ Setiap fetch memvalidasi tujuan dan semua redirect terhadap rentang IP non-publi
 - **Docker** (Linux AMD64 / ARM64, [GHCR](https://github.com/orgs/RustXNG/packages/container/package/rustxng)):
 
   <!-- x-release-please-start-version -->
-  Gunakan `latest` untuk rilis stabil, atau sematkan tag versi seperti `ghcr.io/rustxng/rustxng:1.9.0`:
+  Gunakan `latest` untuk rilis stabil, atau sematkan tag versi seperti `ghcr.io/rustxng/rustxng:1.9.1`:
   <!-- x-release-please-end -->
 
   ```bash
