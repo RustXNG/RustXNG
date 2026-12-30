@@ -80,7 +80,7 @@ pub fn lookup(bang: &str) -> Option<&'static ExternalBang> {
 pub fn autocomplete(prefix: &str) -> Vec<&'static str> {
     let needle = prefix.trim().to_lowercase();
     if needle.is_empty() {
-        return vec!["g", "ddg", "bing"];
+        return vec!["ddg", "bing"];
     }
     let mut matches: Vec<&ExternalBang> = table()
         .bangs
@@ -145,7 +145,13 @@ mod tests {
     fn autocomplete_prefers_ranked_matches() {
         let suggestions = autocomplete("duck");
         assert!(suggestions.contains(&"duckduckgo"), "{suggestions:?}");
-        assert!(!autocomplete("").is_empty());
+        // The empty-prefix suggestions must all resolve: "g" was removed
+        // with the other Google bangs and must not be suggested.
+        assert_eq!(autocomplete(""), vec!["ddg", "bing"]);
+        assert_eq!(autocomplete("  "), vec!["ddg", "bing"]);
+        for bang in autocomplete("") {
+            assert!(lookup(bang).is_some(), "{bang}");
+        }
     }
 
     #[test]
