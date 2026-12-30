@@ -34,7 +34,8 @@ impl Answerer for Statistics {
         let Some((function, numbers)) = parse_query(query) else {
             return Vec::new();
         };
-        let Some(result) = evaluate(&function, &numbers) else {
+        let result = evaluate(&function, &numbers).filter(|value| value.is_finite());
+        let Some(result) = result else {
             return Vec::new();
         };
         vec![format_answer(&context.locale, &function, &numbers, result)]
@@ -93,7 +94,14 @@ pub fn mean(values: &[f64]) -> Option<f64> {
     if values.is_empty() {
         return None;
     }
-    Some(values.iter().sum::<f64>() / values.len() as f64)
+    let total: f64 = values.iter().sum();
+    if total.is_finite() {
+        Some(total / values.len() as f64)
+    } else {
+        // The plain sum overflowed (e.g. two values near f64::MAX) even
+        // though the mean itself is representable; divide first instead.
+        Some(values.iter().map(|value| value / values.len() as f64).sum())
+    }
 }
 
 /// The median (the mean of the two middle values for an even count).
@@ -105,7 +113,13 @@ pub fn median(values: &[f64]) -> Option<f64> {
     sorted.sort_by(|left, right| left.partial_cmp(right).unwrap_or(std::cmp::Ordering::Equal));
     let middle = sorted.len() / 2;
     if sorted.len() % 2 == 0 {
-        Some((sorted[middle - 1] + sorted[middle]) / 2.0)
+        let pair_sum = sorted[middle - 1] + sorted[middle];
+        if pair_sum.is_finite() {
+            Some(pair_sum / 2.0)
+        } else {
+            // Same overflow as in `mean`: halve before adding.
+            Some(sorted[middle - 1] / 2.0 + sorted[middle] / 2.0)
+        }
     } else {
         Some(sorted[middle])
     }
@@ -144,7 +158,24 @@ pub fn stddev(values: &[f64]) -> Option<f64> {
         .map(|value| (value - average).powi(2))
         .sum::<f64>()
         / values.len() as f64;
-    Some(variance.sqrt())
+    if variance.is_finite() {
+        return Some(variance.sqrt());
+    }
+    // Squaring overflowed although the deviation itself is representable
+    // (e.g. values near +/-f64::MAX): scale by the largest deviation.
+    let scale = values
+        .iter()
+        .map(|value| (value - average).abs())
+        .fold(0.0_f64, f64::max);
+    if scale == 0.0 || !scale.is_finite() {
+        return Some(scale);
+    }
+    let scaled_variance = values
+        .iter()
+        .map(|value| ((value - average) / scale).powi(2))
+        .sum::<f64>()
+        / values.len() as f64;
+    Some(scaled_variance.sqrt() * scale)
 }
 
 /// The sum of the values.
@@ -286,6 +317,15 @@ mod tests {
             vec!["[de] sum(1,5, 1,5) = 3".to_string()]
         );
         assert!(answerer.answer("mean one two", &context("en")).is_empty());
+        // Large finite inputs must not overflow into an empty answer.
+        assert_eq!(mean(&[1e308, 1e308]), Some(1e308));
+        assert_eq!(median(&[1e308, 1e308]), Some(1e308));
+        assert_eq!(median(&[-1e308, 1e308]), Some(0.0));
+        assert_eq!(stddev(&[1e308, -1e308]), Some(1e308));
+        assert_eq!(answerer.answer("mean 1e308 1e308", &context("en")).len(), 1);
+        // A genuinely unrepresentable result is not answered at all
+        // instead of printing an empty value after the "=".
+        assert!(answerer.answer("sum 1e308 1e308", &context("en")).is_empty());
         assert!(answerer.answer("hello 1 2", &context("en")).is_empty());
     }
 }
