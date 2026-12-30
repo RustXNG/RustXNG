@@ -444,11 +444,7 @@ impl ExactSum {
     /// The correctly rounded sum divided by `divisor`.
     fn to_f64(&self, divisor: u64) -> f64 {
         let magnitude = self.magnitude.to_f64(divisor, -1074);
-        if self.negative {
-            -magnitude
-        } else {
-            magnitude
-        }
+        if self.negative { -magnitude } else { magnitude }
     }
 }
 
@@ -742,9 +738,11 @@ mod tests {
         // instead of printing an empty value after the "=".
         let answerer = Statistics;
         assert_eq!(answerer.answer("mean 1e308 1e308", &context("en")).len(), 1);
-        assert!(answerer
-            .answer("sum 1e308 1e308", &context("en"))
-            .is_empty());
+        assert!(
+            answerer
+                .answer("sum 1e308 1e308", &context("en"))
+                .is_empty()
+        );
     }
 
     #[test]
