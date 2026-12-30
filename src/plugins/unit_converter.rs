@@ -436,7 +436,8 @@ pub fn parse_number(number: &str) -> Option<f64> {
             // single comma after a lone zero ("0,001"), which can only be
             // a decimal comma; zero-padded grouping ("01,000",
             // "0,001,250") keeps the thousands reading.
-            let decimal_zero = integer.matches(',').count() == 1 && integer.split(',').next() == Some("0");
+            let decimal_zero =
+                integer.matches(',').count() == 1 && integer.split(',').next() == Some("0");
             if fraction.len() == 3 && integer.len() > 4 && !decimal_zero {
                 mantissa.replace(',', "")
             } else {
