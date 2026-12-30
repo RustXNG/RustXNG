@@ -103,7 +103,7 @@ fn conversion(text: &str) -> Option<Conversion> {
     // A space can split a malformed amount such as "1, 000".
     if text[..amount.start()]
         .trim_end()
-        .ends_with(|c: char| c.is_ascii_digit() || matches!(c, ',' | '.'))
+        .ends_with(|c: char| c.is_ascii_digit() || matches!(c, ',' | '.' | '+' | '-' | '−'))
     {
         return None;
     }
@@ -276,7 +276,7 @@ mod tests {
     fn rejects_partial_or_malformed_amounts() {
         for amount in [
             "1,,000", "1,00,000", "1,23.45", "1.2.3", ",500", ".50", "10,", "foo10", "foo1,000",
-            "1, 000", "1 000", "-10", "1e3",
+            "1, 000", "1 000", "-10", "- 10", "+ 10", "− 10", "1e3",
         ] {
             assert!(
                 conversion(&format!("{amount} usd to eur")).is_none(),
