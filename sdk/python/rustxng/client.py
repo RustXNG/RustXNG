@@ -135,9 +135,16 @@ def _iter_sse_lines(response: HTTPResponse) -> Iterator[str]:
     decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
     buffer = ""
     skip_lf = False
+    seen_text = False
     while True:
         chunk = read_chunk(_SSE_READ_CHUNK)
         decoded = decoder.decode(chunk, final=not chunk)
+        if decoded and not seen_text:
+            # The SSE spec ignores one leading UTF-8 BOM; without this it
+            # glues itself to the first field name ("\ufeffevent:") and the
+            # first frame loses its event (or its data) entirely.
+            decoded = decoded.removeprefix("\ufeff")
+            seen_text = True
         if decoded and skip_lf:
             decoded = decoded.removeprefix("\n")
             skip_lf = False
