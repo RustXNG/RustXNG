@@ -85,16 +85,36 @@ fn iso4217(raw: &str) -> Option<String> {
     }
     None
 }
+
 fn conversion(text: &str) -> Option<Conversion> {
     static CONVERSION: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)(\d+(?:\.\d+)?) ([^.0-9]+) (?:in|to) ([^.0-9]+)")
-            .expect("valid currency conversion pattern")
+        // Prefer complete thousands groups, but treat a leading zero as decimal (0,500).
+        Regex::new(concat!(
+            r"(?i)(?:^|\s)(?<amount>",
+            r"(?<grouped>[1-9][0-9]{0,2}(?:,[0-9]{3})+(?:\.[0-9]+)?)",
+            r"|[0-9]+(?:[.,][0-9]+)?) ",
+            r"(?<from>[^.0-9]+) (?:in|to) (?<to>[^.0-9]+)",
+        ))
+        .expect("valid currency conversion pattern")
     });
 
     let captures = CONVERSION.captures(text)?;
-    let amount = captures.get(1)?.as_str().parse::<f64>().ok()?;
-    let from = iso4217(captures.get(2)?.as_str())?;
-    let to = iso4217(captures.get(3)?.as_str())?;
+    let amount = captures.name("amount")?;
+    // A space can split a malformed amount such as "1, 000".
+    if text[..amount.start()]
+        .trim_end()
+        .ends_with(|c: char| c.is_ascii_digit() || matches!(c, ',' | '.'))
+    {
+        return None;
+    }
+    let normalized = if captures.name("grouped").is_some() {
+        amount.as_str().replace(',', "")
+    } else {
+        amount.as_str().replace(',', ".")
+    };
+    let amount = normalized.parse::<f64>().ok().filter(|n| n.is_finite())?;
+    let from = iso4217(captures.name("from")?.as_str())?;
+    let to = iso4217(captures.name("to")?.as_str())?;
     Some(Conversion { amount, from, to })
 }
 fn request_url(meta: &EngineMeta, conversion: &Conversion) -> String {
@@ -228,6 +248,42 @@ mod tests {
         assert!(engine().is_applicable(&query("5 dollars in euros")));
         assert!(!engine().is_applicable(&query("bitcoin")));
         assert!(!engine().is_applicable(&query("tokyo")));
+    }
+
+    #[test]
+    fn converts_the_entire_amount() {
+        let engine = engine();
+        let rate = response(r#"{"to":[{"mid":0.5}]}"#);
+        for (text, expected) in [
+            ("1,000 usd to eur", "1000.0 USD = 500.0 EUR"),
+            ("10,5 usd to eur", "10.5 USD = 5.25 EUR"),
+            ("1,000,000 usd to eur", "1000000.0 USD = 500000.0 EUR"),
+            ("0,500 usd to eur", "0.5 USD = 0.25 EUR"),
+            ("1,000.25 usd to eur", "1000.25 USD = 500.125 EUR"),
+            ("convert 10.5 dollars in euros", "10.5 USD = 5.25 EUR"),
+        ] {
+            let query = query(text);
+            assert!(engine.is_applicable(&query), "{text}");
+            let items = engine.parse(&rate, &query).unwrap();
+            let [EngineItem::Answer(answer)] = items.as_slice() else {
+                panic!("expected a single answer for {text}");
+            };
+            assert_eq!(answer, &format!("{expected} (1 USD : 0.5 EUR)"), "{text}");
+        }
+    }
+
+    #[test]
+    fn rejects_partial_or_malformed_amounts() {
+        for amount in [
+            "1,,000", "1,00,000", "1,23.45", "1.2.3", ",500", ".50", "10,", "foo10", "foo1,000",
+            "1, 000", "1 000", "-10", "1e3",
+        ] {
+            assert!(
+                conversion(&format!("{amount} usd to eur")).is_none(),
+                "{amount}"
+            );
+        }
+        assert!(conversion(&format!("{} usd to eur", "9".repeat(400))).is_none());
     }
 
     #[test]
