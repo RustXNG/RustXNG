@@ -2731,6 +2731,7 @@ dependencies = [
  "hyper-util",
  "mongodb",
  "mysql",
+ "num-bigint",
  "percent-encoding",
  "quick-xml",
  "regex",
