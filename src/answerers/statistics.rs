@@ -445,6 +445,10 @@ mod tests {
         // instead of printing an empty value after the "=".
         let answerer = Statistics;
         assert_eq!(answerer.answer("mean 1e308 1e308", &context("en")).len(), 1);
-        assert!(answerer.answer("sum 1e308 1e308", &context("en")).is_empty());
+        assert!(
+            answerer
+                .answer("sum 1e308 1e308", &context("en"))
+                .is_empty()
+        );
     }
 }
