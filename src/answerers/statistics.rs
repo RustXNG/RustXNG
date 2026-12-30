@@ -161,18 +161,18 @@ pub fn stddev(values: &[f64]) -> Option<f64> {
     if variance.is_finite() {
         return Some(variance.sqrt());
     }
-    // Squaring overflowed although the deviation itself is representable
-    // (e.g. values near +/-f64::MAX): scale by the largest deviation.
+    // Scale inputs before subtraction as well as squaring: a deviation
+    // can overflow even when the final standard deviation is representable.
     let scale = values
         .iter()
-        .map(|value| (value - average).abs())
+        .map(|value| value.abs())
         .fold(0.0_f64, f64::max);
     if scale == 0.0 || !scale.is_finite() {
         return Some(scale);
     }
     let scaled_variance = values
         .iter()
-        .map(|value| ((value - average) / scale).powi(2))
+        .map(|value| (value / scale - average / scale).powi(2))
         .sum::<f64>()
         / values.len() as f64;
     Some(scaled_variance.sqrt() * scale)
@@ -322,10 +322,21 @@ mod tests {
         assert_eq!(median(&[1e308, 1e308]), Some(1e308));
         assert_eq!(median(&[-1e308, 1e308]), Some(0.0));
         assert_eq!(stddev(&[1e308, -1e308]), Some(1e308));
+        // An individual deviation can overflow even when stddev is finite.
+        let uneven = [
+            1e308, 1e308, 1e308, 1e308, 1e308, 1e308, 1e308, 1e308, 1e308, -1e308,
+        ];
+        let deviation = stddev(&uneven).unwrap();
+        assert!((deviation / 6e307 - 1.0).abs() < 1e-12);
+        assert_eq!(stddev(&[f64::MAX, -f64::MAX]), Some(f64::MAX));
         assert_eq!(answerer.answer("mean 1e308 1e308", &context("en")).len(), 1);
         // A genuinely unrepresentable result is not answered at all
         // instead of printing an empty value after the "=".
-        assert!(answerer.answer("sum 1e308 1e308", &context("en")).is_empty());
+        assert!(
+            answerer
+                .answer("sum 1e308 1e308", &context("en"))
+                .is_empty()
+        );
         assert!(answerer.answer("hello 1 2", &context("en")).is_empty());
     }
 }
