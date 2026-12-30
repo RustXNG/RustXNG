@@ -105,6 +105,10 @@ impl Robots {
                     }
                 }
                 "sitemap" => {
+                    // A sitemap record is not part of a group: it ends the
+                    // current agent list, so a following `User-agent` line
+                    // starts a new group instead of joining this one.
+                    reading_agents = false;
                     if value
                         .get(..4)
                         .is_some_and(|head| head.eq_ignore_ascii_case("http"))
@@ -372,6 +376,19 @@ mod tests {
         let robots = Robots::parse(body, PRODUCT);
         assert!(!robots.allowed("/内部/ページ"));
         assert!(robots.allowed("/公開"));
+    }
+
+    #[test]
+    fn a_sitemap_line_ends_the_agent_list() {
+        // The disallow belongs to otherbot's group only; merging the two
+        // groups would wrongly apply it to rustxng-index as well.
+        let body = "User-agent: rustxng-index\n\
+                    Sitemap: https://example.com/sitemap.xml\n\
+                    User-agent: otherbot\n\
+                    Disallow: /x\n";
+        let robots = Robots::parse(body, PRODUCT);
+        assert!(robots.allowed("/x"));
+        assert_eq!(robots.sitemaps(), ["https://example.com/sitemap.xml"]);
     }
 
     #[test]
