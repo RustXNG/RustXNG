@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en"{% if theme != "" %} data-theme="{{ theme }}"{% endif %}>
+<html lang="{{ t.lang }}"{% if theme != "" %} data-theme="{{ theme }}"{% endif %}>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -12,10 +12,10 @@
 </head>
 <body class="home">
 <header class="site-header">
-  <nav aria-label="Primary">
-    <a href="/preferences">Preferences</a>
-    <a href="/about">About</a>
-    <a href="/stats">Stats</a>
+  <nav aria-label="{{ t.primary_nav }}">
+    <a href="/preferences">{{ t.preferences }}</a>
+    <a href="/about">{{ t.about }}</a>
+    <a href="/stats">{{ t.stats }}</a>
   </nav>
 </header>
 <main class="home-main">
@@ -28,10 +28,10 @@
   {% if has_error %}<section class="answer error-banner"><p>{{ error }}</p></section>{% endif %}
   {% include "search_form.html" %}
   {% include "autocomplete.html" %}
-  <p class="home-hint">{{ engine_count }} engines &middot; <code>!</code> shortcut &middot; <code>!!</code> redirect &middot; <code>:</code> language</p>
+  <p class="home-hint">{{ engine_count }} {{ t.engines }} &middot; <code>!</code> {{ t.hint_shortcut }} &middot; <code>!!</code> {{ t.hint_redirect }} &middot; <code>:</code> {{ t.hint_language }}</p>
 </main>
 <footer>
-  <p>{{ instance_name }} {{ version }} &middot; AGPL-3.0-or-later &middot; based on <a href="https://github.com/searxng/searxng">SearXNG</a></p>
+  <p>{{ instance_name }} {{ version }} &middot; AGPL-3.0-or-later &middot; {{ t.based_on }} <a href="https://github.com/searxng/searxng">SearXNG</a></p>
 </footer>
 </body>
 </html>

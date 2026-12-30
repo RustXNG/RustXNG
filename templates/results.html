@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en"{% if theme != "" %} data-theme="{{ theme }}"{% endif %}>
+<html lang="{{ t.lang }}"{% if theme != "" %} data-theme="{{ theme }}"{% endif %}>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -20,10 +20,10 @@
     <div class="results-search">
       {% include "search_form.html" %}
     </div>
-    <nav aria-label="Primary">
-      <a href="/preferences">Preferences</a>
-      <a href="/about">About</a>
-      <a href="/stats">Stats</a>
+    <nav aria-label="{{ t.primary_nav }}">
+      <a href="/preferences">{{ t.preferences }}</a>
+      <a href="/about">{{ t.about }}</a>
+      <a href="/stats">{{ t.stats }}</a>
     </nav>
   </div>
 </header>
@@ -31,13 +31,13 @@
 <main class="results-layout{% if has_infoboxes %} has-infobox{% endif %}">
   <div class="results-main">
     {% if has_corrections %}
-    <section class="correction"><p>Did you mean
+    <section class="correction"><p>{{ t.did_you_mean }}
     {% for correction in corrections %}<a href="/search?q={{ correction|urlencode_strict }}{% if mode != "" %}&amp;mode={{ mode|urlencode_strict }}{% endif %}">{{ correction }}</a> {% endfor %}
     ?</p></section>
     {% endif %}
 
     {% if has_suggestions %}
-    <section class="correction"><p>Related:
+    <section class="correction"><p>{{ t.related }}
     {% for suggestion in suggestions %}<a href="/search?q={{ suggestion|urlencode_strict }}{% if mode != "" %}&amp;mode={{ mode|urlencode_strict }}{% endif %}">{{ suggestion }}</a> {% endfor %}
     </p></section>
     {% endif %}
@@ -49,7 +49,7 @@
     {% endif %}
 
     {% if has_results %}
-    <p class="results-count">{{ number_of_results }} results from {{ engine_count }} engines{% if personalized %} · <a href="/preferences#ranking">Search profile active</a>{% endif %}</p>
+    <p class="results-count">{{ number_of_results }} {{ t.results }} {{ t.from }} {{ engine_count }} {{ t.engines }}{% if personalized %} · <a href="/preferences#ranking">{{ t.search_profile_active }}</a>{% endif %}</p>
     <ul class="results">
     {% for result in results %}
       <li class="result">
@@ -76,28 +76,28 @@
     {% endfor %}
     </ul>
     {% else %}
-    <p class="empty-state">No results were returned for this query.</p>
+    <p class="empty-state">{{ t.no_results }}</p>
     {% endif %}
 
     {% if has_prev || has_next %}
-    <nav class="pagination" aria-label="Pagination">
-    {% if has_prev %}<a class="page-link" href="{{ prev_url }}" rel="prev">&larr; Previous</a>{% endif %}
-    <span class="page-current">Page {{ pageno }}</span>
-    {% if has_next %}<a class="page-link" href="{{ next_url }}" rel="next">Next &rarr;</a>{% endif %}
+    <nav class="pagination" aria-label="{{ t.pagination }}">
+    {% if has_prev %}<a class="page-link" href="{{ prev_url }}" rel="prev">&larr; {{ t.previous }}</a>{% endif %}
+    <span class="page-current">{{ t.page }} {{ pageno }}</span>
+    {% if has_next %}<a class="page-link" href="{{ next_url }}" rel="next">{{ t.next }} &rarr;</a>{% endif %}
     </nav>
     {% endif %}
 
     {% if has_unresponsive %}
     <section class="status-note">
-      <p>Engines that did not answer:</p>
+      <p>{{ t.unresponsive_engines }}</p>
       <ul>{% for engine in unresponsive_engines %}<li>{{ engine }}</li>{% endfor %}</ul>
     </section>
     {% endif %}
 
     {% if has_suspended %}
     <section class="status-note status-warn">
-      <p>Engines paused after a block or rate limit:</p>
-      <ul>{% for entry in suspended_engines %}<li>{{ entry.engine }}: {{ entry.reason }} &mdash; {{ entry.seconds_remaining }} s remaining</li>{% endfor %}</ul>
+      <p>{{ t.suspended_engines }}</p>
+      <ul>{% for entry in suspended_engines %}<li>{{ entry.engine }}: {{ entry.reason }} &mdash; {{ entry.seconds_remaining }} {{ t.seconds_remaining }}</li>{% endfor %}</ul>
     </section>
     {% endif %}
 
@@ -105,16 +105,16 @@
     <div class="diagnostics">
     {% if has_timings %}
       <details>
-        <summary>Timings</summary>
+        <summary>{{ t.timings }}</summary>
         <table>
-          <tr><th>Engine</th><th>Time</th></tr>
+          <tr><th>{{ t.engine }}</th><th>{{ t.time }}</th></tr>
     {% for timing in timings %}<tr><td>{{ timing.0 }}</td><td>{{ timing.1 }}</td></tr>{% endfor %}
         </table>
       </details>
     {% endif %}
     {% if has_engine_data %}
       <details>
-        <summary>Engine data</summary>
+        <summary>{{ t.engine_data }}</summary>
     {% for engine in engine_data %}
         <h3>{{ engine.0 }}</h3>
         <table>{% for entry in engine.1 %}<tr><th>{{ entry.0 }}</th><td>{{ entry.1 }}</td></tr>{% endfor %}</table>
@@ -142,7 +142,7 @@
 
 {% include "autocomplete.html" %}
 <footer>
-  <p>{{ number_of_results }} merged results from {{ engine_count }} engines &middot; {{ instance_name }} {{ version }} &middot; AGPL-3.0-or-later</p>
+  <p>{{ number_of_results }} {{ t.merged_results }} {{ t.from }} {{ engine_count }} {{ t.engines }} &middot; {{ instance_name }} {{ version }} &middot; AGPL-3.0-or-later</p>
 </footer>
 </body>
 </html>

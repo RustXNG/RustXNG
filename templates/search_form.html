@@ -1,19 +1,19 @@
 <form id="search-form" class="search" method="{{ method }}" action="/search" role="search">
   <div class="search-field">
-    <input type="search" name="q" aria-label="Search" value="{{ query }}" autocomplete="off" autofocus placeholder="Search the web...">
-    <select name="time_range" aria-label="Time range">
+    <input type="search" name="q" aria-label="{{ t.search }}" value="{{ query }}" autocomplete="off" autofocus placeholder="{{ t.search_placeholder }}">
+    <select name="time_range" aria-label="{{ t.time_range }}">
 {% for range in time_ranges %}<option value="{{ range.0 }}"{% if range.0 == time_range %} selected{% endif %}>{{ range.1 }}</option>{% endfor %}
     </select>
-    <button type="submit">Search</button>
+    <button type="submit">{{ t.search }}</button>
   </div>
 {% if mode != "" %}  <input type="hidden" name="mode" value="{{ mode }}">
 {% endif %}</form>
-<nav class="tabs" aria-label="Search categories">
+<nav class="tabs" aria-label="{{ t.search_categories }}">
 {% for category in categories %}
 {% if query.is_empty() %}
-  <label class="tab"><input type="radio" name="category" value="{{ category.name }}" form="search-form"{% if category.selected %} checked{% endif %}><span>{{ category.name }}</span></label>
+  <label class="tab"><input type="radio" name="category" value="{{ category.name }}" form="search-form"{% if category.selected %} checked{% endif %}><span>{{ category.label }}</span></label>
 {% else %}
-  <a class="tab{% if category.selected %} selected{% endif %}" href="/search?q={{ query|urlencode_strict }}&amp;category={{ category.name|urlencode_strict }}{% if mode != "" %}&amp;mode={{ mode|urlencode_strict }}{% endif %}"{% if category.selected %} aria-current="page"{% endif %}>{{ category.name }}</a>
+  <a class="tab{% if category.selected %} selected{% endif %}" href="/search?q={{ query|urlencode_strict }}&amp;category={{ category.name|urlencode_strict }}{% if mode != "" %}&amp;mode={{ mode|urlencode_strict }}{% endif %}"{% if category.selected %} aria-current="page"{% endif %}>{{ category.label }}</a>
 {% endif %}
 {% endfor %}
 </nav>

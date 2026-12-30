@@ -8,6 +8,7 @@ pub mod crawl_api;
 pub mod extract_api;
 pub mod feeds;
 pub mod handlers;
+pub mod i18n;
 pub mod image_proxy;
 pub mod limiter;
 pub mod mcp_http;
@@ -378,6 +379,8 @@ pub struct EngineView {
 #[derive(Debug, Clone, Serialize)]
 pub struct CategoryView {
     pub name: String,
+    /// Display label in the interface language; `name` stays the key.
+    pub label: String,
     pub selected: bool,
 }
 
@@ -445,6 +448,7 @@ impl ResultView {
 #[derive(Debug, Template)]
 #[template(path = "index.html")]
 pub struct IndexTemplate {
+    pub t: &'static i18n::UiStrings,
     pub instance_name: String,
     pub version: String,
     pub query: String,
@@ -505,6 +509,7 @@ impl InfoboxView {
 #[derive(Debug, Template)]
 #[template(path = "results.html")]
 pub struct ResultsTemplate {
+    pub t: &'static i18n::UiStrings,
     pub personalized: bool,
     pub instance_name: String,
     pub version: String,
@@ -581,6 +586,7 @@ pub fn select_options(values: Vec<(String, String)>, current: &str) -> Vec<Selec
 #[derive(Debug, Template)]
 #[template(path = "preferences.html")]
 pub struct PreferencesTemplate {
+    pub t: &'static i18n::UiStrings,
     pub topics: Vec<(&'static str, &'static str, i8)>,
     pub licenses: Vec<SelectOption>,
     pub instance_name: String,
@@ -605,6 +611,7 @@ pub struct PreferencesTemplate {
 #[derive(Debug, Template)]
 #[template(path = "about.html")]
 pub struct AboutTemplate {
+    pub t: &'static i18n::UiStrings,
     pub instance_name: String,
     pub version: String,
     pub base_url: String,
@@ -618,6 +625,7 @@ pub struct AboutTemplate {
 #[derive(Debug, Template)]
 #[template(path = "stats.html")]
 pub struct StatsTemplate {
+    pub t: &'static i18n::UiStrings,
     pub instance_name: String,
     pub version: String,
     pub metrics: crate::metrics::MetricsSnapshot,
@@ -630,6 +638,7 @@ pub struct StatsTemplate {
 #[derive(Debug, Template)]
 #[template(path = "error.html")]
 pub struct ErrorTemplate {
+    pub t: &'static i18n::UiStrings,
     pub instance_name: String,
     pub version: String,
     pub status: u16,
@@ -637,13 +646,13 @@ pub struct ErrorTemplate {
 }
 
 /// The `time_range` options of the search form.
-pub fn time_range_options() -> Vec<(String, String)> {
+pub fn time_range_options(t: &i18n::UiStrings) -> Vec<(String, String)> {
     vec![
-        (String::new(), "Any time".to_string()),
-        ("day".to_string(), "Past day".to_string()),
-        ("week".to_string(), "Past week".to_string()),
-        ("month".to_string(), "Past month".to_string()),
-        ("year".to_string(), "Past year".to_string()),
+        (String::new(), t.any_time.to_string()),
+        ("day".to_string(), t.past_day.to_string()),
+        ("week".to_string(), t.past_week.to_string()),
+        ("month".to_string(), t.past_month.to_string()),
+        ("year".to_string(), t.past_year.to_string()),
     ]
 }
 
@@ -698,6 +707,7 @@ pub fn plugin_views(
     plugins: &crate::plugins::PluginManager,
     enabled: &[String],
     disabled: &[String],
+    t: &i18n::UiStrings,
 ) -> Vec<PluginView> {
     plugins
         .infos()
@@ -706,9 +716,12 @@ pub fn plugin_views(
             let selected = enabled.iter().any(|value| value == &info.id)
                 || (info.default_enabled && !disabled.iter().any(|value| value == &info.id));
             PluginView {
+                description: t
+                    .plugin_description(&info.id)
+                    .map(str::to_string)
+                    .unwrap_or(info.description),
                 id: info.id,
                 name: info.name,
-                description: info.description,
                 enabled: selected,
             }
         })
@@ -727,7 +740,11 @@ pub fn engine_list(searcher: &Searcher, disabled: &[String]) -> String {
 }
 
 /// Build the category tabs, marking the selected ones.
-pub fn category_views(searcher: &Searcher, selected: &[String]) -> Vec<CategoryView> {
+pub fn category_views(
+    searcher: &Searcher,
+    selected: &[String],
+    t: &i18n::UiStrings,
+) -> Vec<CategoryView> {
     let mut names: Vec<String> = searcher.settings.categories_as_tabs.clone();
     if names.is_empty() {
         names = crate::categories::TABS
@@ -738,6 +755,10 @@ pub fn category_views(searcher: &Searcher, selected: &[String]) -> Vec<CategoryV
     names
         .into_iter()
         .map(|name| CategoryView {
+            label: t
+                .category_label(&name)
+                .map(str::to_string)
+                .unwrap_or_else(|| name.clone()),
             selected: selected.iter().any(|value| {
                 crate::categories::normalize(value) == crate::categories::normalize(&name)
             }),
