@@ -88,7 +88,15 @@ pub fn parse_suggestions(backend: &str, response: &EngineResponse) -> Vec<String
         }
         // duckduckgo: [{"phrase": "..."}], array responses: ["query", ["...", ...]]
         _ => {
-            if let Some(items) = json.as_array() {
+            if let Some(items) = json_path_array(&json, 1) {
+                // Array form: the first element echoes the query itself,
+                // only the nested array holds suggestions.
+                for item in items {
+                    if let Some(text) = item.as_str() {
+                        push(text.to_string());
+                    }
+                }
+            } else if let Some(items) = json.as_array() {
                 for item in items {
                     if let Some(text) = item.as_str() {
                         push(text.to_string());
@@ -97,13 +105,6 @@ pub fn parse_suggestions(backend: &str, response: &EngineResponse) -> Vec<String
                         if !phrase.is_empty() {
                             push(phrase);
                         }
-                    }
-                }
-            }
-            if let Some(items) = json_path_array(&json, 1) {
-                for item in items {
-                    if let Some(text) = item.as_str() {
-                        push(text.to_string());
                     }
                 }
             }
@@ -146,6 +147,19 @@ mod tests {
                 "Rust (programming language)".to_string()
             ]
         );
+    }
+
+    #[test]
+    fn duckduckgo_array_form_does_not_echo_the_query() {
+        // ["query", ["...", ...]]: the first element is the query itself,
+        // not a suggestion.
+        let body = r#"["rust",["rust book","rust lang"]]"#;
+        assert_eq!(
+            parse_suggestions("duckduckgo", &response(body)),
+            vec!["rust book".to_string(), "rust lang".to_string()]
+        );
+        let empty = r#"["rust",[]]"#;
+        assert!(parse_suggestions("duckduckgo", &response(empty)).is_empty());
     }
 
     #[test]
