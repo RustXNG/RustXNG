@@ -2896,6 +2896,47 @@ macro_rules! metadata_selector {
     }};
 }
 
+fn charset_parameter(content_type: &str) -> Option<&'static encoding_rs::Encoding> {
+    split_quoted(content_type, b';')
+        .into_iter()
+        .skip(1)
+        .find_map(|param| {
+            let (key, value) = param.split_once('=')?;
+            if !key.trim().eq_ignore_ascii_case("charset") {
+                return None;
+            }
+            encoding_rs::Encoding::for_label(value.trim().trim_matches(['"', '\'']).as_bytes())
+        })
+}
+
+pub(crate) fn declared_encoding(
+    body: &[u8],
+    content_type: &str,
+) -> Option<&'static encoding_rs::Encoding> {
+    if let Some(encoding) = charset_parameter(content_type) {
+        return Some(encoding);
+    }
+    let head = &body[..body.len().min(1024)];
+    if !head.windows(5).any(|w| w.eq_ignore_ascii_case(b"<meta")) {
+        return None;
+    }
+    let html = parse_html(&String::from_utf8_lossy(head)).ok()?;
+    html.select(metadata_selector!("meta")).find_map(|meta| {
+        let element = meta.value();
+        if let Some(label) = element.attr("charset") {
+            return encoding_rs::Encoding::for_label(label.as_bytes());
+        }
+        if element
+            .attr("http-equiv")?
+            .trim()
+            .eq_ignore_ascii_case("content-type")
+        {
+            return charset_parameter(element.attr("content")?);
+        }
+        None
+    })
+}
+
 /// The URL relative addresses resolve against: a declared `<base href>`
 /// wins over the served URL, exactly like a browser.
 pub(crate) fn document_base(html: &Html, served: &str) -> Option<url::Url> {

@@ -1108,6 +1108,15 @@ fn same_site(source: &url::Url, target: &url::Url) -> bool {
             || (source.scheme() == "http" && target.scheme() == "https"))
 }
 
+fn page_content_type(response: &reqwest::blocking::Response) -> String {
+    response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+}
+
 /// Read at most `limit` bytes of a response body.
 fn read_capped(response: reqwest::blocking::Response, limit: usize) -> Option<Vec<u8>> {
     let mut body = Vec::new();
@@ -1893,8 +1902,10 @@ fn auto_sitemap_entries(
     let mut html_links = Vec::new();
     match state.request(client, seed.clone(), delay, Resource::Page) {
         Ok(response) if response.status().is_success() => {
+            let content_type = page_content_type(&response);
             if let Some(bytes) = read_capped(response, MAX_BODY_BYTES) {
-                if let Ok(html) = rustxng::content::parse_html(&String::from_utf8_lossy(&bytes)) {
+                let body = rustxng::fetch::decode_text(&bytes, &content_type);
+                if let Ok(html) = rustxng::content::parse_html(&body) {
                     html_links = crawl::html_sitemap_links(&html, seed);
                 } else {
                     state.note_discovery_incomplete();
@@ -3396,12 +3407,7 @@ fn fetch(
             noindex: all.noindex || one.noindex,
             nofollow: all.nofollow || one.nofollow,
         });
-    let content_type = response
-        .headers()
-        .get(reqwest::header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or("")
-        .to_ascii_lowercase();
+    let content_type = page_content_type(&response);
     let media_type = content_type.split(';').next().unwrap_or("").trim();
     if !matches!(media_type, "text/html" | "application/xhtml+xml") {
         return if directives.noindex {
@@ -3438,7 +3444,7 @@ fn fetch(
             Fetch::Skipped
         };
     };
-    let body = String::from_utf8_lossy(&bytes).into_owned();
+    let body = rustxng::fetch::decode_text(&bytes, &content_type);
     let Ok(html) = rustxng::content::parse_html(&body) else {
         counters.failed.fetch_add(1, Ordering::Relaxed);
         crawl.note_discovery_incomplete();
@@ -3565,8 +3571,8 @@ mod tests {
             Self::with_headers(move |host, path, origin, _| handler(host, path, origin))
         }
 
-        fn with_headers(
-            handler: impl Fn(&str, &str, &str, &HashMap<String, String>) -> String + Send + 'static,
+        fn with_headers<R: AsRef<[u8]>>(
+            handler: impl Fn(&str, &str, &str, &HashMap<String, String>) -> R + Send + 'static,
         ) -> Self {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let address = listener.local_addr().unwrap();
@@ -3598,7 +3604,7 @@ mod tests {
                     }
                     let host = headers.get("host").map_or("", String::as_str);
                     log.lock().unwrap().push((host.to_string(), path.into()));
-                    let _ = stream.write_all(handler(host, path, &origin, &headers).as_bytes());
+                    let _ = stream.write_all(handler(host, path, &origin, &headers).as_ref());
                 }
             });
             Self {
@@ -3920,6 +3926,47 @@ mod tests {
             std::thread::spawn(move || waiting.wait_for_host("example.test", Duration::ZERO));
         state.stop();
         assert!(!worker.join().unwrap());
+    }
+
+    #[test]
+    fn crawl_indexes_japanese_pages_from_header_and_meta_charsets() {
+        let server = TestServer::with_headers(|_, path, _, _| {
+            let (encoding, header, page) = match path {
+                "/robots.txt" => return reply(200, "", "").into_bytes(),
+                "/sjis" => (
+                    encoding_rs::SHIFT_JIS,
+                    "text/html; charset=Shift_JIS",
+                    "<meta charset=utf-8><title>東京都の天気予報</title><p>明日は晴れ</p>",
+                ),
+                "/euc" => (
+                    encoding_rs::EUC_JP,
+                    "text/html",
+                    "<meta charset=EUC-JP><title>大阪の鉄道情報</title><p>電車の時刻表</p>",
+                ),
+                _ => panic!("unexpected request: {path}"),
+            };
+            let (body, _, errors) = encoding.encode(page);
+            assert!(!errors);
+            let mut response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: {header}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            ).into_bytes();
+            response.extend_from_slice(&body);
+            response
+        });
+        let directory = tempfile::tempdir().unwrap();
+        let seeds = format!("{}\n{}", server.url("/sjis"), server.url("/euc"));
+        let options = crawl_options(&directory, &seeds);
+        crawl_with_client(&options, server.client()).unwrap();
+        let index = LocalIndex::open(&options.index).unwrap();
+        assert_eq!(index.document_count(), 2);
+        for (path, title) in [("/sjis", "東京都の天気予報"), ("/euc", "大阪の鉄道情報")]
+        {
+            let hits = index.search(title, 10).unwrap();
+            assert_eq!(hits.len(), 1);
+            assert_eq!(hits[0].url, server.url(path).as_str());
+            assert_eq!(hits[0].title, title);
+        }
     }
 
     #[test]
