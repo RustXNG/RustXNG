@@ -91,7 +91,7 @@ pub fn evaluate(function: &str, numbers: &[f64]) -> Option<f64> {
 
 /// The arithmetic mean.
 pub fn mean(values: &[f64]) -> Option<f64> {
-    if values.is_empty() {
+    if values.is_empty() || values.iter().any(|value| !value.is_finite()) {
         return None;
     }
     let total: f64 = values.iter().sum();
@@ -99,8 +99,19 @@ pub fn mean(values: &[f64]) -> Option<f64> {
         Some(total / values.len() as f64)
     } else {
         // The plain sum overflowed (e.g. two values near f64::MAX) even
-        // though the mean itself is representable; divide first instead.
-        Some(values.iter().map(|value| value / values.len() as f64).sum())
+        // though the mean itself is representable. Average the values
+        // normalized by the largest magnitude, then rescale: dividing
+        // each value by the count first can still round past f64::MAX
+        // for a constant sample such as [f64::MAX; 3].
+        let scale = values
+            .iter()
+            .map(|value| value.abs())
+            .fold(0.0_f64, f64::max);
+        Some(
+            scale
+                * (values.iter().map(|value| value / scale).sum::<f64>()
+                    / values.len() as f64),
+        )
     }
 }
 
@@ -167,12 +178,16 @@ pub fn stddev(values: &[f64]) -> Option<f64> {
         .iter()
         .map(|value| value.abs())
         .fold(0.0_f64, f64::max);
-    if scale == 0.0 || !scale.is_finite() {
-        return Some(scale);
+    if scale == 0.0 {
+        return Some(0.0);
     }
+    // Center the variance on the mean of the normalized values, in the
+    // same units, rather than rescaling the plain mean.
+    let normalized_mean =
+        values.iter().map(|value| value / scale).sum::<f64>() / values.len() as f64;
     let scaled_variance = values
         .iter()
-        .map(|value| (value / scale - average / scale).powi(2))
+        .map(|value| (value / scale - normalized_mean).powi(2))
         .sum::<f64>()
         / values.len() as f64;
     Some(scaled_variance.sqrt() * scale)
@@ -338,5 +353,20 @@ mod tests {
                 .is_empty()
         );
         assert!(answerer.answer("hello 1 2", &context("en")).is_empty());
+    }
+
+    #[test]
+    fn constant_samples_at_the_f64_limit_are_exact() {
+        // Dividing by the count before summing rounded past f64::MAX for
+        // these counts, so both answers used to disappear.
+        for count in [2, 3, 7] {
+            assert_eq!(mean(&vec![f64::MAX; count]), Some(f64::MAX));
+            assert_eq!(stddev(&vec![f64::MAX; count]), Some(0.0));
+            assert_eq!(mean(&vec![-f64::MAX; count]), Some(-f64::MAX));
+            assert_eq!(stddev(&vec![-f64::MAX; count]), Some(0.0));
+        }
+        // Non-finite direct inputs have no mean or deviation.
+        assert_eq!(mean(&[f64::NAN, f64::NAN]), None);
+        assert_eq!(stddev(&[f64::NAN, f64::NAN]), None);
     }
 }
