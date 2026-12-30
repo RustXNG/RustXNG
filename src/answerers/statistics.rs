@@ -89,88 +89,364 @@ pub fn evaluate(function: &str, numbers: &[f64]) -> Option<f64> {
     }
 }
 
-/// Values above this magnitude are summed in a scaled tier; see
-/// [`tiered_sum`]. 2^512, exactly representable.
-const BIG_TIER: f64 = f64::from_bits(1535 << 52);
-
-/// 2^-1024, exactly representable as a subnormal. Scaling a value above
-/// [`BIG_TIER`] by it only shifts the exponent, so it is exact.
-const BIG_SCALE: f64 = f64::from_bits(1 << 50);
-
-/// The exact sum of finite values, as a pair `(big, small)` where the true
-/// sum is `big * 2^1024 + small`.
+/// Exact integer arithmetic for the statistics below.
 ///
-/// A plain sum overflows on `[1e308, 1e308, -1e308, -1e308, 5.0]`, and
-/// normalizing every value by the largest magnitude loses the `5.0` before
-/// the large terms cancel, answering 0 instead of a mean of 1. So values
-/// above 2^512 are scaled down by 2^-1024 (exact: only the exponent moves)
-/// and summed apart from the rest; each tier is summed exactly with
-/// [`exact_sum`], and the tiers only meet in the final result, where a
-/// small tier that cannot move the total is below its last bit anyway.
-fn tiered_sum(values: &[f64]) -> (f64, f64) {
-    let big = exact_sum(
-        values
-            .iter()
-            .filter(|value| value.abs() > BIG_TIER)
-            .map(|value| value * BIG_SCALE),
-    );
-    let small = exact_sum(
-        values
-            .iter()
-            .filter(|value| value.abs() <= BIG_TIER)
-            .copied(),
-    );
-    (big, small)
+/// Every finite `f64` is an integer multiple of 2^-1074, so a sum of them
+/// is an exact integer at that scale. Keeping that integer whole — instead
+/// of rounding tiers or partials to one `f64` each — means a small residual
+/// survives cancellation between large terms of either sign, wherever the
+/// terms sit: `[2e154, -1e154, -1e154, 5.0]` sums to exactly 5, and the
+/// mean of `[f64::MAX; 3]` is exactly `f64::MAX`. The only rounding is the
+/// final conversion to `f64`, which is correctly rounded (nearest, ties to
+/// even, subnormals included).
+#[derive(Clone, Default)]
+struct BigUint {
+    /// Little-endian limbs, no trailing zero limbs.
+    limbs: Vec<u64>,
 }
 
-/// The correctly rounded sum of finite values whose total does not
-/// overflow: Shewchuk partials, the algorithm behind CPython's
-/// `math.fsum`. The result does not depend on the input order.
-fn exact_sum(values: impl Iterator<Item = f64>) -> f64 {
-    let mut partials: Vec<f64> = Vec::new();
-    for mut x in values {
-        let mut i = 0;
-        for j in 0..partials.len() {
-            let mut y = partials[j];
-            if x.abs() < y.abs() {
-                std::mem::swap(&mut x, &mut y);
+impl BigUint {
+    fn trim(&mut self) {
+        while self.limbs.last() == Some(&0) {
+            self.limbs.pop();
+        }
+    }
+
+    fn is_zero(&self) -> bool {
+        self.limbs.is_empty()
+    }
+
+    fn bit_len(&self) -> usize {
+        match self.limbs.last() {
+            None => 0,
+            Some(top) => (self.limbs.len() - 1) * 64 + (64 - top.leading_zeros() as usize),
+        }
+    }
+
+    fn compare(&self, other: &Self) -> std::cmp::Ordering {
+        if self.limbs.len() != other.limbs.len() {
+            return self.limbs.len().cmp(&other.limbs.len());
+        }
+        for index in (0..self.limbs.len()).rev() {
+            if self.limbs[index] != other.limbs[index] {
+                return self.limbs[index].cmp(&other.limbs[index]);
             }
-            let hi = x + y;
-            let lo = y - (hi - x);
-            if lo != 0.0 {
-                partials[i] = lo;
-                i += 1;
+        }
+        std::cmp::Ordering::Equal
+    }
+
+    fn add_assign(&mut self, other: &Self) {
+        if self.limbs.len() < other.limbs.len() {
+            self.limbs.resize(other.limbs.len(), 0);
+        }
+        let mut carry = 0u128;
+        for (index, limb) in self.limbs.iter_mut().enumerate() {
+            let addend = other.limbs.get(index).copied().unwrap_or(0) as u128;
+            let total = *limb as u128 + addend + carry;
+            *limb = total as u64;
+            carry = total >> 64;
+        }
+        if carry != 0 {
+            self.limbs.push(carry as u64);
+        }
+    }
+
+    /// Subtract `other`, which must not be larger than `self`.
+    fn sub_assign(&mut self, other: &Self) {
+        let mut borrow = 0u128;
+        for (index, limb) in self.limbs.iter_mut().enumerate() {
+            let subtrahend = other.limbs.get(index).copied().unwrap_or(0) as u128 + borrow;
+            let value = *limb as u128;
+            if value >= subtrahend {
+                *limb = (value - subtrahend) as u64;
+                borrow = 0;
+            } else {
+                *limb = ((1u128 << 64) + value - subtrahend) as u64;
+                borrow = 1;
             }
-            x = hi;
         }
-        partials.truncate(i);
-        partials.push(x);
+        debug_assert_eq!(borrow, 0);
+        self.trim();
     }
-    let Some((&last, rest)) = partials.split_last() else {
-        return 0.0;
-    };
-    let mut hi = last;
-    let mut lo = 0.0;
-    let mut i = rest.len();
-    while i > 0 {
-        i -= 1;
-        let x = hi;
-        let y = rest[i];
-        hi = x + y;
-        lo = y - (hi - x);
-        if lo != 0.0 {
-            break;
+
+    /// Add `value << shift`.
+    fn add_shifted(&mut self, value: u128, shift: usize) {
+        if value == 0 {
+            return;
         }
-    }
-    // Round half to even when the leftover partial agrees in sign.
-    if i > 0 && ((lo < 0.0 && rest[i - 1] < 0.0) || (lo > 0.0 && rest[i - 1] > 0.0)) {
-        let y = lo * 2.0;
-        let x = hi + y;
-        if x - hi == y {
-            hi = x;
+        for (chunk_index, chunk) in [value as u64, (value >> 64) as u64].into_iter().enumerate() {
+            if chunk == 0 {
+                continue;
+            }
+            let mut position = shift / 64 + chunk_index;
+            let mut carry = (chunk as u128) << (shift % 64);
+            while carry != 0 {
+                if position >= self.limbs.len() {
+                    self.limbs.resize(position + 1, 0);
+                }
+                let total = self.limbs[position] as u128 + (carry as u64) as u128;
+                self.limbs[position] = total as u64;
+                carry = (carry >> 64) + (total >> 64);
+                position += 1;
+            }
         }
     }
-    hi
+
+    fn mul_small(&mut self, factor: u64) {
+        let mut carry = 0u128;
+        for limb in &mut self.limbs {
+            let total = *limb as u128 * factor as u128 + carry;
+            *limb = total as u64;
+            carry = total >> 64;
+        }
+        while carry != 0 {
+            self.limbs.push(carry as u64);
+            carry >>= 64;
+        }
+    }
+
+    fn square(&self) -> Self {
+        let mut result = BigUint {
+            limbs: vec![0; self.limbs.len() * 2],
+        };
+        for (i, left) in self.limbs.iter().enumerate() {
+            let mut carry = 0u128;
+            for (j, right) in self.limbs.iter().enumerate() {
+                let index = i + j;
+                let total = result.limbs[index] as u128 + *left as u128 * *right as u128 + carry;
+                result.limbs[index] = total as u64;
+                carry = total >> 64;
+            }
+            let mut index = i + self.limbs.len();
+            while carry != 0 {
+                let total = result.limbs[index] as u128 + carry;
+                result.limbs[index] = total as u64;
+                carry = total >> 64;
+                index += 1;
+            }
+        }
+        result.trim();
+        result
+    }
+
+    fn shl(&self, bits: usize) -> Self {
+        if self.is_zero() {
+            return BigUint::default();
+        }
+        let limb_shift = bits / 64;
+        let bit_shift = bits % 64;
+        let mut limbs = vec![0u64; self.limbs.len() + limb_shift + 1];
+        for (index, limb) in self.limbs.iter().enumerate() {
+            let shifted = (*limb as u128) << bit_shift;
+            limbs[index + limb_shift] |= shifted as u64;
+            limbs[index + limb_shift + 1] |= (shifted >> 64) as u64;
+        }
+        let mut result = BigUint { limbs };
+        result.trim();
+        result
+    }
+
+    /// Shift right, reporting whether any dropped bit was set.
+    fn shr(&self, bits: usize) -> (Self, bool) {
+        let limb_shift = bits / 64;
+        let bit_shift = bits % 64;
+        let mut sticky = self.limbs.iter().take(limb_shift).any(|limb| *limb != 0);
+        if bit_shift != 0 {
+            if let Some(limb) = self.limbs.get(limb_shift) {
+                sticky |= limb & ((1u64 << bit_shift) - 1) != 0;
+            }
+        }
+        let mut limbs = Vec::new();
+        for index in limb_shift..self.limbs.len() {
+            let low = self.limbs[index] >> bit_shift;
+            let high = if bit_shift == 0 {
+                0
+            } else {
+                self.limbs.get(index + 1).copied().unwrap_or(0) << (64 - bit_shift)
+            };
+            limbs.push(low | high);
+        }
+        let mut result = BigUint { limbs };
+        result.trim();
+        (result, sticky)
+    }
+
+    fn div_small(&self, divisor: u64) -> (Self, u64) {
+        let mut limbs = vec![0u64; self.limbs.len()];
+        let mut remainder = 0u128;
+        for index in (0..self.limbs.len()).rev() {
+            let current = (remainder << 64) | self.limbs[index] as u128;
+            limbs[index] = (current / divisor as u128) as u64;
+            remainder = current % divisor as u128;
+        }
+        let mut quotient = BigUint { limbs };
+        quotient.trim();
+        (quotient, remainder as u64)
+    }
+
+    /// The integer square root, rounded down.
+    fn isqrt(&self) -> Self {
+        if self.is_zero() {
+            return BigUint::default();
+        }
+        let mut root = BigUint::default();
+        let mut remainder = self.clone();
+        let mut bit = BigUint::default();
+        bit.add_shifted(1, (self.bit_len() - 1) & !1);
+        while !bit.is_zero() {
+            let mut trial = root.clone();
+            trial.add_assign(&bit);
+            if remainder.compare(&trial) != std::cmp::Ordering::Less {
+                remainder.sub_assign(&trial);
+                root = root.shr(1).0;
+                root.add_assign(&bit);
+            } else {
+                root = root.shr(1).0;
+            }
+            bit = bit.shr(2).0;
+        }
+        root
+    }
+
+    /// The correctly rounded value of `self / divisor * 2^exponent`, as a
+    /// magnitude; the caller applies any sign.
+    fn to_f64(&self, divisor: u64, exponent: i32) -> f64 {
+        if self.is_zero() || divisor == 0 {
+            return 0.0;
+        }
+        // Scale so the quotient carries about 61 bits, then round once.
+        let divisor_bits = 64 - divisor.leading_zeros() as i32;
+        let shift = 61 - self.bit_len() as i32 + divisor_bits;
+        let (scaled, dropped) = if shift >= 0 {
+            (self.shl(shift as usize), false)
+        } else {
+            self.shr((-shift) as usize)
+        };
+        let (quotient, remainder) = scaled.div_small(divisor);
+        let quotient = quotient.limbs.first().copied().unwrap_or(0) as u128
+            | (quotient.limbs.get(1).copied().unwrap_or(0) as u128) << 64;
+        debug_assert!(quotient < (1u128 << 62));
+        let sticky = dropped || remainder != 0;
+        // The true value is (quotient + f) * 2^scale_exp with 0 <= f < 1,
+        // and f > 0 exactly when sticky is set.
+        let scale_exp = exponent - shift;
+        let quotient_bits = 128 - quotient.leading_zeros() as i32;
+        let unbiased = quotient_bits - 1 + scale_exp;
+        if unbiased > 1023 {
+            return f64::INFINITY;
+        }
+        let bits = if unbiased >= -1022 {
+            let drop = (quotient_bits - 53) as u32;
+            let mut significand = round_shift(quotient, drop, sticky);
+            let mut unbiased = unbiased;
+            if significand >> 53 != 0 {
+                significand >>= 1;
+                unbiased += 1;
+                if unbiased > 1023 {
+                    return f64::INFINITY;
+                }
+            }
+            ((unbiased + 1023) as u64) << 52 | (significand as u64 & ((1u64 << 52) - 1))
+        } else {
+            // Subnormal: the significand counts units of 2^-1074.
+            let drop = -(scale_exp + 1074);
+            if drop >= 63 {
+                return 0.0;
+            }
+            debug_assert!(drop > 0);
+            round_shift(quotient, drop as u32, sticky) as u64
+        };
+        f64::from_bits(bits)
+    }
+}
+
+/// Round `value >> drop` to nearest, ties to even. `sticky` says a further
+/// fraction below the dropped bits is present.
+fn round_shift(value: u128, drop: u32, sticky: bool) -> u128 {
+    if drop == 0 {
+        return value;
+    }
+    let kept = value >> drop;
+    let dropped = value & ((1u128 << drop) - 1);
+    let half = 1u128 << (drop - 1);
+    if dropped > half || (dropped == half && (sticky || kept % 2 == 1)) {
+        kept + 1
+    } else {
+        kept
+    }
+}
+
+/// Split a finite value into sign, mantissa and shift, so the value is
+/// `mantissa << shift` units of 2^-1074.
+fn decompose(value: f64) -> (bool, u64, usize) {
+    let bits = value.to_bits();
+    let exponent = ((bits >> 52) & 0x7ff) as usize;
+    let fraction = bits & ((1u64 << 52) - 1);
+    if exponent == 0 {
+        (value.is_sign_negative(), fraction, 0)
+    } else {
+        (
+            value.is_sign_negative(),
+            fraction | (1u64 << 52),
+            exponent - 1,
+        )
+    }
+}
+
+/// An exact signed sum, in units of 2^-1074.
+#[derive(Default)]
+struct ExactSum {
+    negative: bool,
+    magnitude: BigUint,
+    seen_nonzero: bool,
+}
+
+impl ExactSum {
+    fn add(&mut self, value: f64) {
+        let (negative, mantissa, shift) = decompose(value);
+        if mantissa == 0 {
+            if !self.seen_nonzero && self.magnitude.is_zero() {
+                self.negative = negative;
+            }
+            return;
+        }
+        self.seen_nonzero = true;
+        let mut term = BigUint::default();
+        term.add_shifted(mantissa as u128, shift);
+        if self.magnitude.is_zero() {
+            self.negative = negative;
+            self.magnitude = term;
+        } else if self.negative == negative {
+            self.magnitude.add_assign(&term);
+        } else {
+            match self.magnitude.compare(&term) {
+                std::cmp::Ordering::Greater => self.magnitude.sub_assign(&term),
+                std::cmp::Ordering::Less => {
+                    term.sub_assign(&self.magnitude);
+                    self.magnitude = term;
+                    self.negative = negative;
+                }
+                std::cmp::Ordering::Equal => {
+                    self.magnitude = BigUint::default();
+                    self.negative = false;
+                }
+            }
+        }
+    }
+
+    /// The correctly rounded sum divided by `divisor`.
+    fn to_f64(&self, divisor: u64) -> f64 {
+        let magnitude = self.magnitude.to_f64(divisor, -1074);
+        if self.negative { -magnitude } else { magnitude }
+    }
+}
+
+fn exact_sum(values: &[f64]) -> ExactSum {
+    let mut total = ExactSum::default();
+    for value in values {
+        total.add(*value);
+    }
+    total
 }
 
 /// The arithmetic mean.
@@ -178,11 +454,7 @@ pub fn mean(values: &[f64]) -> Option<f64> {
     if values.is_empty() || values.iter().any(|value| !value.is_finite()) {
         return None;
     }
-    let (big, small) = tiered_sum(values);
-    let count = values.len() as f64;
-    // Rescale by 2^1024 in two exact steps of 2^512; `big / count` is at
-    // most about 1, so neither step overflows for a representable mean.
-    Some(big / count * BIG_TIER * BIG_TIER + small / count)
+    Some(exact_sum(values).to_f64(values.len() as u64))
 }
 
 /// The median (the mean of the two middle values for an even count).
@@ -234,35 +506,26 @@ pub fn mode(values: &[f64]) -> Option<f64> {
 
 /// The population standard deviation.
 pub fn stddev(values: &[f64]) -> Option<f64> {
-    let average = mean(values)?;
-    let variance = values
-        .iter()
-        .map(|value| (value - average).powi(2))
-        .sum::<f64>()
-        / values.len() as f64;
-    if variance.is_finite() {
-        return Some(variance.sqrt());
+    if values.is_empty() || values.iter().any(|value| !value.is_finite()) {
+        return None;
     }
-    // A deviation can overflow when squared even though the standard
-    // deviation itself is representable. Normalize by the largest
-    // magnitude, center on the normalized mean in the same units, and
-    // rescale; the sums are exact, so a constant sample at f64::MAX
-    // deviates by exactly zero.
-    let scale = values
-        .iter()
-        .map(|value| value.abs())
-        .fold(0.0_f64, f64::max);
-    if scale == 0.0 {
-        return Some(0.0);
+    // Exact variance from the identity n * sum(x^2) - sum(x)^2 over n^2,
+    // with every term an exact integer at the 2^-1074 scale. Centering on
+    // a rounded mean first would erase the spacing of nearby large values:
+    // [f64::MAX, f64::MAX.next_down()] deviates by half their difference,
+    // not by sqrt(2) times that. The integer square root carries 80 extra
+    // bits, far past the final rounding.
+    let count = values.len() as u64;
+    let total = exact_sum(values);
+    let mut variance = BigUint::default();
+    for value in values {
+        let (_, mantissa, shift) = decompose(*value);
+        variance.add_shifted((mantissa as u128) * (mantissa as u128), 2 * shift);
     }
-    let normalized: Vec<f64> = values.iter().map(|value| value / scale).collect();
-    let normalized_mean = exact_sum(normalized.iter().copied()) / values.len() as f64;
-    let scaled_variance = exact_sum(
-        normalized
-            .iter()
-            .map(|value| (value - normalized_mean).powi(2)),
-    ) / values.len() as f64;
-    Some(scaled_variance.sqrt() * scale)
+    variance.mul_small(count);
+    variance.sub_assign(&total.magnitude.square());
+    let root = variance.shl(160).isqrt();
+    Some(root.to_f64(count, -1074 - 80))
 }
 
 /// The sum of the values.
@@ -273,10 +536,8 @@ pub fn sum(values: &[f64]) -> Option<f64> {
     if values.iter().any(|value| !value.is_finite()) {
         return Some(values.iter().sum());
     }
-    let (big, small) = tiered_sum(values);
-    // Rescale by 2^1024 in two exact steps of 2^512; a total past
-    // f64::MAX overflows to infinity, as a plain sum would.
-    Some(big * BIG_TIER * BIG_TIER + small)
+    // Overflows to infinity only when the true total does.
+    Some(exact_sum(values).to_f64(1))
 }
 
 /// Format the answer like upstream: "[locale] function(args) = result".
@@ -450,5 +711,34 @@ mod tests {
                 .answer("sum 1e308 1e308", &context("en"))
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn cancellation_across_the_split_preserves_the_residual() {
+        let b = 2.0_f64.powi(512);
+        for a in [1e154, b.next_down(), b, b.next_up()] {
+            for i in 0..4 {
+                for j in 0..4 {
+                    if i == j {
+                        continue;
+                    }
+                    let mut xs = [-a; 4];
+                    xs[i] = 2.0 * a;
+                    xs[j] = 5.0;
+                    assert_eq!(sum(&xs), Some(5.0), "{xs:?}");
+                    assert_eq!(mean(&xs), Some(1.25), "{xs:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn nearby_large_values_have_the_right_population_deviation() {
+        for x in [1e308_f64, f64::MAX] {
+            let y = x.next_down();
+            let expected = (x - y) / 2.0;
+            let got = stddev(&[x, y]).unwrap();
+            assert!((got / expected - 1.0).abs() <= 1e-12, "{got} vs {expected}");
+        }
     }
 }
