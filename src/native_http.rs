@@ -100,6 +100,7 @@ pub enum NativeHttpErr {
     Unavailable,
     Timeout,
     Cancelled,
+    /// Response body or `Set-Cookie` headers exceeded their size limit.
     TooLarge,
     Network,
     SsrfBlocked,
@@ -127,7 +128,7 @@ impl fmt::Display for NativeHttpErr {
             Self::Unavailable => "native HTTP client is unavailable",
             Self::Timeout => "request timed out",
             Self::Cancelled => "request was cancelled",
-            Self::TooLarge => "response body is too large",
+            Self::TooLarge => "response is too large",
             Self::Network => "network error",
             Self::SsrfBlocked => "request blocked by the SSRF guard",
             Self::InvalidRequest => "invalid request",
@@ -195,6 +196,7 @@ pub struct NativeHttpResponse {
     pub body: Vec<u8>,
     pub effective_url: Option<String>,
     pub location: Option<String>,
+    /// Raw `Set-Cookie` header values from the final response origin.
     pub set_cookies: Vec<String>,
 }
 
@@ -501,6 +503,8 @@ mod tests {
 
     // Never dialled: with a proxy the client only validates the literal address.
     const ORIGIN: &str = "http://1.1.1.1";
+    // Mirrors MAX_SET_COOKIE_BYTES in native/c/http_multi.c (not exported in http_multi.h).
+    const MAX_SET_COOKIE_BYTES: usize = 64 * 1024;
 
     fn read_head(stream: &mut TcpStream) -> Option<String> {
         let mut head = Vec::new();
@@ -527,14 +531,53 @@ mod tests {
         let Some(request) = read_head(&mut stream) else {
             return;
         };
-        if request.starts_with("GET /slow ") {
-            let _ = stream.read(&mut [0]);
-            return;
-        }
-        let _ = stream.write_all(
-            b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nSet-Cookie: a=1\r\n\
-              Connection: close\r\n\r\nhello",
-        );
+        // Invariant: all proxied tests send GET requests with a complete request line
+        // (early EOF/timeout already returned from read_head above).
+        let path = request
+            .strip_prefix("GET ")
+            .and_then(|rest| rest.split_once(' ').map(|(p, _)| p))
+            .unwrap_or_else(|| panic!("expected GET request line, got: {request:?}"));
+        let response: &[u8] = match path {
+            "/slow" => {
+                let _ = stream.read(&mut [0]);
+                return;
+            }
+            "/cookies-at-limit" | "/cookies-over-limit" => {
+                let over = usize::from(path == "/cookies-over-limit");
+                // Subtract "k1="/"k2=" (3 bytes each) and the '\n' join separator (1 byte)
+                // so the combined Set-Cookie value equals MAX_SET_COOKIE_BYTES + over.
+                let first = "a".repeat(MAX_SET_COOKIE_BYTES / 2 - 3);
+                let second = "b".repeat(MAX_SET_COOKIE_BYTES / 2 - 4 + over);
+                // libcurl aborts /cookies-over-limit mid-header, producing BrokenPipe/ConnectionReset.
+                let _ = stream.write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\
+                         Set-Cookie: k1={first}\r\nSet-Cookie: k2={second}\r\n\
+                         Connection: close\r\n\r\n"
+                    )
+                    .as_bytes(),
+                );
+                return;
+            }
+            "/redirect-cross-origin" => {
+                b"HTTP/1.1 302 Found\r\nContent-Length: 0\r\nSet-Cookie: hop1=secret\r\n\
+                  Location: http://2.2.2.2/final\r\nConnection: close\r\n\r\n"
+            }
+            "/redirect-same-origin" => {
+                b"HTTP/1.1 302 Found\r\nContent-Length: 0\r\nSet-Cookie: hop1=keep\r\n\
+                  Location: http://1.1.1.1/final\r\nConnection: close\r\n\r\n"
+            }
+            "/final" => {
+                b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nSet-Cookie: hop2=ok\r\n\
+                  Connection: close\r\n\r\n"
+            }
+            "/fast" => {
+                b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nSet-Cookie: a=1\r\n\
+                  Connection: close\r\n\r\nhello"
+            }
+            other => panic!("unexpected proxied test path: {other}"),
+        };
+        let _ = stream.write_all(response);
     }
 
     fn proxy() -> String {
@@ -647,5 +690,39 @@ mod tests {
         assert_eq!(result.unwrap_err(), NativeHttpErr::CallbackPanicked);
         let responses = pool.exec_batch(&requests, Duration::from_secs(8)).unwrap();
         assert_eq!(responses[0].status, 200);
+    }
+
+    #[test]
+    fn set_cookie_limit_and_redirect_reset() {
+        let proxy = proxy();
+        let requests = [
+            proxied(1, "/cookies-at-limit", &proxy),
+            proxied(2, "/cookies-over-limit", &proxy),
+            proxied(3, "/redirect-cross-origin", &proxy),
+            proxied(4, "/redirect-same-origin", &proxy),
+        ];
+        let responses = pool()
+            .exec_batch(&requests, Duration::from_secs(8))
+            .unwrap();
+        let [at, over, cross, same] = &responses[..] else {
+            panic!("expected 4 responses, got {}", responses.len());
+        };
+        assert_eq!(at.error, None, "{:?}", at.error_detail);
+        assert_eq!(at.status, 200);
+        assert_eq!(at.set_cookies.len(), 2);
+        // The C layer joins Set-Cookie headers with '\n' and caps the combined byte length.
+        assert_eq!(at.set_cookies.join("\n").len(), MAX_SET_COOKIE_BYTES);
+        assert_eq!(over.error, Some(NativeHttpErr::TooLarge));
+        assert_eq!(
+            over.error_detail.as_deref(),
+            Some("Response Set-Cookie headers exceed their limit")
+        );
+        assert!(over.set_cookies.is_empty());
+        assert_eq!(cross.error, None, "{:?}", cross.error_detail);
+        assert_eq!(cross.effective_url.as_deref(), Some("http://2.2.2.2/final"));
+        assert_eq!(cross.set_cookies, ["hop2=ok"]);
+        assert_eq!(same.error, None, "{:?}", same.error_detail);
+        assert_eq!(same.effective_url.as_deref(), Some("http://1.1.1.1/final"));
+        assert_eq!(same.set_cookies, ["hop1=keep", "hop2=ok"]);
     }
 }

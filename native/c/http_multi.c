@@ -44,6 +44,7 @@ enum {
     INITIAL_BODY_CAPACITY = 32 * 1024,
     BODY_SLAB_CAPACITY = 4,
     BODY_SLAB_MAX_CAP = 64 * 1024,
+    MAX_SET_COOKIE_BYTES = 64 * 1024,
     MAX_REDIRECTS = 5,
     MAX_POLL_MS = 50,
     /* Fixed cap so a newer dlopen'd runtime libcurl cannot index past the
@@ -130,6 +131,7 @@ typedef struct {
     bool forward_headers;
     bool receiving_headers;
     bool too_large;
+    bool cookies_too_large;
     bool denied_address;
     bool tried_public_address;
     bool resolving_proxy_origin;
@@ -720,18 +722,31 @@ static uint32_t retry_after(const char *value, size_t len)
     return seconds;
 }
 
+static void reset_cookies(transfer_t *transfer)
+{
+    zero_free(transfer->resp->set_cookies, transfer->cookie_len);
+    transfer->resp->set_cookies = NULL;
+    transfer->cookie_len = 0;
+    transfer->cookie_cap = 0;
+}
+
 static bool append_cookie(transfer_t *transfer, const char *value, size_t len)
 {
     if (!len)
         return true;
     size_t separator = transfer->cookie_len != 0;
-    if (len > SIZE_MAX - transfer->cookie_len - separator - 1)
+    /* Guard separator first so cookie_len == MAX_SET_COOKIE_BYTES cannot underflow size_t. */
+    if (separator > MAX_SET_COOKIE_BYTES - transfer->cookie_len ||
+        len > MAX_SET_COOKIE_BYTES - transfer->cookie_len - separator) {
+        transfer->cookies_too_large = true;
+        curl_api.curl_easy_setopt(transfer->easy, CURLOPT_FORBID_REUSE, 1L);
         return false;
+    }
     size_t required = transfer->cookie_len + separator + len + 1;
     char *cookies = transfer->resp->set_cookies;
     if (required > transfer->cookie_cap) {
         size_t starting = transfer->cookie_cap ? transfer->cookie_cap : 256;
-        size_t capacity = grown_capacity(starting, required, SIZE_MAX);
+        size_t capacity = grown_capacity(starting, required, MAX_SET_COOKIE_BYTES + 1);
         char *grown = malloc(capacity);
         if (!grown)
             return false;
@@ -1082,8 +1097,11 @@ static rxng_http_err_t follow_redirect(CURLM *multi, CURLSH *share, transfer_t *
         curl_api.curl_url_cleanup(target);
         return RXNG_HTTP_NETWORK;
     }
-    if (transfer->forward_headers)
-        transfer->forward_headers = same_origin(transfer->url, target);
+    if (!same_origin(transfer->url, target)) {
+        /* Do not forward original headers or prior-origin cookies across origins. */
+        transfer->forward_headers = false;
+        reset_cookies(transfer);
+    }
     curl_api.curl_url_cleanup(transfer->url);
     transfer->url = target;
     if (transfer->method == METHOD_POST && (status == 301 || status == 302 || status == 303))
@@ -1103,6 +1121,10 @@ static rxng_http_err_t transfer_result(transfer_t *transfer, CURLcode code, cons
 {
     if (transfer->too_large) {
         *detail = "Response body exceeds its limit";
+        return RXNG_HTTP_TOO_LARGE;
+    }
+    if (transfer->cookies_too_large) {
+        *detail = "Response Set-Cookie headers exceed their limit";
         return RXNG_HTTP_TOO_LARGE;
     }
     if (code == CURLE_COULDNT_CONNECT && transfer->denied_address &&
@@ -1148,6 +1170,8 @@ static void finish_transfer(rxng_http_pool_t *pool, CURLM *multi, transfer_t *tr
             transfer->body = NULL;
         }
     }
+    if (err != RXNG_HTTP_OK)
+        reset_cookies(transfer);
     resp->err = err;
     if (detail)
         resp->error_detail = strdup(detail);

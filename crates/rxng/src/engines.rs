@@ -331,21 +331,23 @@ fn result_date(card: &str, span_specs: &[(&str, &str)], snippet: &mut String, ur
 }
 
 pub fn map_http_err(engine: EngineId, resp: &HttpResponse) -> EngineFailure {
+    let detail_or = |fallback: &str| {
+        if resp.error_detail.is_empty() { fallback } else { &resp.error_detail }.to_owned()
+    };
     let (kind, detail) = match resp.err {
         ffi::HttpErr::Timeout => (EngineErrorKind::Timeout, "request timed out".to_owned()),
         ffi::HttpErr::Cancelled => (
             EngineErrorKind::Timeout,
             "stopped early after sufficient results".to_owned(),
         ),
-        ffi::HttpErr::TooLarge => (EngineErrorKind::Network, "response exceeded body cap".to_owned()),
+        ffi::HttpErr::TooLarge => (
+            EngineErrorKind::Network,
+            detail_or("response exceeded size limit"),
+        ),
         ffi::HttpErr::SsrfBlocked => (EngineErrorKind::Blocked, "SSRF guard blocked destination".to_owned()),
         ffi::HttpErr::Network | ffi::HttpErr::InvalidReq => (
             EngineErrorKind::Network,
-            if resp.error_detail.is_empty() {
-                "transport error".to_owned()
-            } else {
-                resp.error_detail.clone()
-            },
+            detail_or("transport error"),
         ),
         ffi::HttpErr::Ok => (EngineErrorKind::Network, format!("HTTP {}", resp.status_code)),
     };

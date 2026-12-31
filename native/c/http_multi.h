@@ -55,7 +55,7 @@ typedef struct rxng_http_resp {
     size_t body_len;
     char *effective_url;           /* Final URL or Location header when !follow */
     char *location;                /* Raw Location header if any */
-    char *set_cookies;             /* '\n'-separated raw Set-Cookie values if any */
+    char *set_cookies;             /* NULL or '\n'-separated raw Set-Cookie values (<= 64 KiB excl. NUL); cleared on cross-origin redirect and any err != OK; zeroed on free */
     char *error_detail;            /* Short error description on err != OK */
 } rxng_http_resp_t;
 
