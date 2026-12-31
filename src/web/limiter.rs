@@ -139,14 +139,18 @@ enum CounterKind {
     SuspiciousBurst,
     /// Long window for clients without a valid link token.
     SuspiciousLong,
+    /// Burst window of search suggestions, one request per keystroke.
+    SuggestionBurst,
+    /// Long window of search suggestions.
+    SuggestionLong,
 }
 
 impl CounterKind {
     fn limit(self, rules: &Rules) -> u32 {
         match self {
             Self::Api => rules.api_max,
-            Self::Burst => rules.burst_max,
-            Self::Long => rules.long_max,
+            Self::Burst | Self::SuggestionBurst => rules.burst_max,
+            Self::Long | Self::SuggestionLong => rules.long_max,
             Self::Suspicious => rules.suspicious_max,
             Self::SuspiciousBurst => rules.burst_max_suspicious,
             Self::SuspiciousLong => rules.long_max_suspicious,
@@ -156,12 +160,15 @@ impl CounterKind {
     fn window(self, rules: &Rules) -> Duration {
         match self {
             Self::Api => rules.api_window,
-            Self::Burst | Self::SuspiciousBurst => rules.burst_window,
-            Self::Long | Self::SuspiciousLong => rules.long_window,
+            Self::Burst | Self::SuspiciousBurst | Self::SuggestionBurst => rules.burst_window,
+            Self::Long | Self::SuspiciousLong | Self::SuggestionLong => rules.long_window,
             Self::Suspicious => rules.suspicious_window,
         }
     }
 }
+
+/// The windows of ordinary page requests.
+const PAGE_WINDOWS: [CounterKind; 2] = [CounterKind::Burst, CounterKind::Long];
 
 /// Key of a sliding window: (client network, limiter method).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -418,6 +425,22 @@ impl Limiter {
     /// `format` is the requested search format; every format except `html` is
     /// counted in the API window, like upstream's `request.args['format']`.
     pub fn check(&self, peer: Option<IpAddr>, headers: &HeaderMap, format: &str) -> LimiterVerdict {
+        self.judge(peer, headers, Some(format))
+    }
+
+    /// Check a suggestion request. Typing sends one per keystroke, so these
+    /// have windows of their own and cannot use up the ones of searches.
+    pub fn check_suggestions(&self, peer: Option<IpAddr>, headers: &HeaderMap) -> LimiterVerdict {
+        self.judge(peer, headers, None)
+    }
+
+    /// `format` is `None` for a suggestion request.
+    fn judge(
+        &self,
+        peer: Option<IpAddr>,
+        headers: &HeaderMap,
+        format: Option<&str>,
+    ) -> LimiterVerdict {
         if !self.enabled {
             return LimiterVerdict::Allow;
         }
@@ -465,6 +488,11 @@ impl Limiter {
         let now = Instant::now();
         state.cleanup(now, &self.rules);
 
+        let Some(format) = format else {
+            let windows = [CounterKind::SuggestionBurst, CounterKind::SuggestionLong];
+            return self.limited(&mut state, &network, now, windows);
+        };
+
         // ip_limit.API_WINDOW (only non-html formats).
         if format != "html" {
             let (count, retry_after) =
@@ -485,18 +513,18 @@ impl Limiter {
         // link token challenge, so the bot detection rules below only apply to
         // `html` (and any non-API format).
         if is_api_format(format) {
-            return self.limited(&mut state, &network, now);
+            return self.limited(&mut state, &network, now, PAGE_WINDOWS);
         }
 
         if !self.rules.link_token {
-            return self.limited(&mut state, &network, now);
+            return self.limited(&mut state, &network, now, PAGE_WINDOWS);
         }
 
         // link_token: a valid token makes the request non-suspicious.
         if let Some(token) = cookie_token(headers) {
             if self.token_is_valid(&network, &token) {
                 state.forget(&CounterKey::new(&network, CounterKind::Suspicious));
-                return self.limited(&mut state, &network, now);
+                return self.limited(&mut state, &network, now, PAGE_WINDOWS);
             }
         }
 
@@ -549,8 +577,14 @@ impl Limiter {
     }
 
     /// The vanilla ip_limit path (no link token).
-    fn limited(&self, state: &mut LimiterState, network: &str, now: Instant) -> LimiterVerdict {
-        let (burst, retry_after) = bump(state, network, CounterKind::Burst, &self.rules, now);
+    fn limited(
+        &self,
+        state: &mut LimiterState,
+        network: &str,
+        now: Instant,
+        [burst_kind, long_kind]: [CounterKind; 2],
+    ) -> LimiterVerdict {
+        let (burst, retry_after) = bump(state, network, burst_kind, &self.rules, now);
         if burst > self.rules.burst_max {
             state.stats.blocked += 1;
             tracing::debug!(%network, count = burst, "too many requests in BURST_WINDOW");
@@ -563,7 +597,7 @@ impl Limiter {
             };
         }
 
-        let (long, retry_after) = bump(state, network, CounterKind::Long, &self.rules, now);
+        let (long, retry_after) = bump(state, network, long_kind, &self.rules, now);
         if long > self.rules.long_max {
             state.stats.blocked += 1;
             tracing::debug!(%network, count = long, "too many requests in LONG_WINDOW");
@@ -810,7 +844,10 @@ fn eviction_rank(kind: CounterKind, queue: &VecDeque<Instant>, rules: &Rules, no
         && queue
             .front()
             .is_some_and(|front| now.duration_since(*front) <= kind.window(rules));
-    let long_lived = !matches!(kind, CounterKind::Burst | CounterKind::SuspiciousBurst);
+    let long_lived = !matches!(
+        kind,
+        CounterKind::Burst | CounterKind::SuspiciousBurst | CounterKind::SuggestionBurst
+    );
     u8::from(over_limit) * 2 + u8::from(long_lived)
 }
 

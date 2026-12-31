@@ -747,11 +747,10 @@ pub async fn autocompleter(
     peer: ClientAddr,
     headers: HeaderMap,
 ) -> Response {
-    // Use the interactive HTML window so typing suggestions do not hit the 4/hr API_WINDOW.
     if let Some(response) = limiter_response(
         &state,
         "json",
-        state.limiter.check(peer.0, &headers, "html"),
+        state.limiter.check_suggestions(peer.0, &headers),
     ) {
         return response;
     }

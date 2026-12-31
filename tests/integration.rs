@@ -1211,6 +1211,37 @@ async fn the_rate_limiter_sets_retry_after_on_a_limited_json_request() {
 }
 
 #[tokio::test]
+async fn typing_suggestions_leaves_the_search_window_untouched() {
+    let base_url = start_fake_engine().await;
+    let mut settings = settings_for(&base_url);
+    settings.server.limiter = LimiterSettings::Enabled(true);
+    settings.server.limiter_max = 2;
+    settings.server.limiter_window = 60;
+    let app = app(settings);
+
+    let mut statuses = Vec::new();
+    for prefix in ["rust", "rust+", "rust+l"] {
+        let uri = format!("/autocompleter?q={prefix}&backend=none");
+        statuses.push(get_uri(&app, &uri).await.0);
+    }
+    assert_eq!(
+        statuses,
+        [
+            StatusCode::OK,
+            StatusCode::OK,
+            StatusCode::TOO_MANY_REQUESTS
+        ]
+    );
+    for expected in [
+        StatusCode::OK,
+        StatusCode::OK,
+        StatusCode::TOO_MANY_REQUESTS,
+    ] {
+        assert_eq!(get_uri(&app, "/search?q=rust+lang").await.0, expected);
+    }
+}
+
+#[tokio::test]
 async fn autocomplete_ignores_unknown_backends_and_shares_the_limiter() {
     let base_url = start_fake_engine().await;
     let mut settings = settings_for(&base_url);
