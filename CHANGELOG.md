@@ -3,6 +3,13 @@
 
 このファイルの形式は [Keep a Changelog](https://keepachangelog.com/ja/1.1.0/) に従います。バージョニング方針は本文末尾の「セマンティックバージョニング」を参照してください。
 
+## [1.10.2](https://github.com/RustXNG/RustXNG/compare/v1.10.1...v1.10.2) (2026-12-31)
+
+
+### Bug Fixes
+
+* **limiter:** hand out the link token on the home page ([#278](https://github.com/RustXNG/RustXNG/issues/278)) ([098890f](https://github.com/RustXNG/RustXNG/commit/098890fcef339970f93c300e63e5bf50c00b1cde))
+
 ## [1.10.1](https://github.com/RustXNG/RustXNG/compare/v1.10.0...v1.10.1) (2026-12-31)
 
 
