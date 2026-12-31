@@ -640,6 +640,13 @@ impl Limiter {
         format!("{}/{}", mask_ip(ip, prefix), prefix)
     }
 
+    /// The link token for the home page, where [`LimiterVerdict::Redirect`]
+    /// sends a client that has none. `None` when no token is required.
+    pub fn home_cookie(&self, peer: Option<IpAddr>, headers: &HeaderMap) -> Option<String> {
+        (self.enabled && self.rules.link_token)
+            .then(|| self.token_cookie(&self.network(self.real_ip(peer, headers))))
+    }
+
     fn token_cookie(&self, network: &str) -> String {
         let expires = now_unix().saturating_add(self.rules.token_ttl.as_secs());
         let signature = self.sign(network, expires);

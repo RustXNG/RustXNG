@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="README.md">English</a> · <a href="README.ja.md">日本語</a> · <a href="https://xng.sahen.site/">웹사이트</a> · <a href="docs/README.md">문서</a> · <a href="https://github.com/RustXNG/RustXNG/releases">Releases</a>
+  <a href="README.md">English</a> · <a href="README.ja.md">日本語</a> · <a href="README.id.md">Bahasa Indonesia</a> · <a href="https://xng.sahen.site/">웹사이트</a> · <a href="docs/README.md">문서</a> · <a href="https://github.com/RustXNG/RustXNG/releases">Releases</a>
 </p>
 
 <p align="center">
@@ -214,7 +214,7 @@ auth_token = "change-me"
 - **Docker**(Linux AMD64 / ARM64, [GHCR](https://github.com/orgs/RustXNG/packages/container/package/rustxng)):
 
   <!-- x-release-please-start-version -->
-  안정 버전은 `latest`, 버전 고정은 `ghcr.io/rustxng/rustxng:1.9.0`처럼 지정하세요.
+  안정 버전은 `latest`, 버전 고정은 `ghcr.io/rustxng/rustxng:1.10.2`처럼 지정하세요.
   <!-- x-release-please-end -->
 
   ```bash

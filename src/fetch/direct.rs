@@ -40,38 +40,13 @@ pub(crate) fn body_limit_label(bytes: usize) -> String {
     format!("{} MiB", bytes / (1024 * 1024))
 }
 
-/// Decode a text body the way a browser would: the `charset` parameter of
-/// the Content-Type wins, a `<meta charset>` hint in the first KiB comes
-/// next, and UTF-8 is the fallback. Without this a Shift_JIS or EUC-JP
-/// page — still common on older sites — is read as mojibake.
-pub(crate) fn decode_text(body: &[u8], content_type: &str) -> String {
-    let label = content_type
-        .split(';')
-        .skip(1)
-        .filter_map(|param| param.trim().strip_prefix("charset="))
-        .next()
-        .map(|label| label.trim_matches(['"', '\'']));
-    let encoding = label
-        .and_then(|label| encoding_rs::Encoding::for_label(label.as_bytes()))
-        .or_else(|| sniff_meta_charset(body))
-        .unwrap_or(encoding_rs::UTF_8);
+/// Decodes using the header charset, a first-KiB meta declaration, or UTF-8.
+pub fn decode_text(body: &[u8], content_type: &str) -> String {
+    let encoding =
+        crate::content::declared_encoding(body, content_type).unwrap_or(encoding_rs::UTF_8);
     // `decode` honours a BOM over the declared label and maps malformed
     // sequences to U+FFFD, matching browser behaviour.
     encoding.decode(body).0.into_owned()
-}
-
-/// The `<meta charset>` prescan a browser runs over the first KiB of
-/// markup; used only when the header carried no charset.
-fn sniff_meta_charset(body: &[u8]) -> Option<&'static encoding_rs::Encoding> {
-    let head = String::from_utf8_lossy(&body[..body.len().min(1024)]).to_ascii_lowercase();
-    let from = head.find("charset")?;
-    let after = head[from + "charset".len()..].trim_start();
-    let after = after.strip_prefix('=')?.trim_start_matches(['"', '\'']);
-    let label: String = after
-        .chars()
-        .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':'))
-        .collect();
-    encoding_rs::Encoding::for_label(label.as_bytes())
 }
 
 /// Classify a page-read error for the `raw_content_status` field. Returns
@@ -2127,6 +2102,57 @@ mod tests {
             decode_text(&euc_body, "text/html; charset=euc-jp"),
             "<meta charset=shift_jis><p>日本語</p>"
         );
+    }
+
+    #[test]
+    fn charset_declarations_allow_case_quotes_and_whitespace() {
+        for (header, meta, encoding) in [
+            (
+                "text/html",
+                "<META CHARSET = 'Shift_JIS'>",
+                encoding_rs::SHIFT_JIS,
+            ),
+            (
+                "text/html",
+                r#"<meta content="text/html; charset = EUC-JP" http-equiv = "Content-Type">"#,
+                encoding_rs::EUC_JP,
+            ),
+            (
+                r#"text/html; note="a; charset=shift_jis;"; CHARSET = "EUC-JP""#,
+                "<meta charset=shift_jis>",
+                encoding_rs::EUC_JP,
+            ),
+        ] {
+            let page = format!("{meta}日本語");
+            let (body, _, _) = encoding.encode(&page);
+            assert_eq!(decode_text(&body, header), page);
+        }
+    }
+
+    #[test]
+    fn charset_prescan_ignores_unrelated_markup() {
+        for hint in [
+            "<!-- <meta charset=shift_jis> -->",
+            "<metadata charset=shift_jis>",
+            "<meta data-charset=shift_jis>",
+            "<meta content='text/html; charset=shift_jis'>",
+            "<meta http-equiv=refresh content='text/html; charset=shift_jis'>",
+            "<div title='<meta charset=shift_jis>'>",
+            "<script>let tag = '<meta charset=shift_jis>';</script>",
+        ] {
+            let page = format!("{hint}日本語");
+            assert_eq!(decode_text(page.as_bytes(), "text/html"), page);
+        }
+    }
+
+    #[test]
+    fn charset_prescan_requires_a_complete_tag_in_the_first_kib() {
+        let tag = "<meta charset=shift_jis>";
+        let page = format!("{}{tag}日本語", " ".repeat(1024 - tag.len()));
+        let (bytes, _, _) = encoding_rs::SHIFT_JIS.encode(&page);
+        assert_eq!(decode_text(&bytes, "text/html"), page);
+        let beyond = format!(" {page}");
+        assert_eq!(decode_text(beyond.as_bytes(), "text/html"), beyond);
     }
 
     #[test]

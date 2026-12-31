@@ -1821,17 +1821,108 @@ const BOILERPLATE_NAMES: &[&str] = &[
     "subscribe",
 ];
 
+/// Id words that mark a banner or slot even when a heading repeats the id.
+const BANNER_WORDS: &[&str] = &[
+    "banner",
+    "consent",
+    "notice",
+    "popup",
+    "modal",
+    "overlay",
+    "bar",
+    "signup",
+    "slot",
+    "unit",
+    "wrapper",
+    "container",
+];
+
+/// Caps the nodes read from one heading so a hostile page stays cheap.
+const MAX_HEADING_NODES: usize = 64;
+
 /// An advertising, consent or subscription block that no structural signal
 /// marks: pages name these in `class` and `id` instead of using `role`.
 fn is_boilerplate(element: &ElementRef<'_>) -> bool {
-    ["class", "id"].iter().any(|attribute| {
-        element.value().attr(attribute).is_some_and(|names| {
-            names.split_whitespace().any(|name| {
-                name.split('-').next().is_some_and(|head| {
-                    BOILERPLATE_NAMES.contains(&head.to_ascii_lowercase().as_str())
-                })
-            })
+    let value = element.value();
+    // A flag such as `ad-free` on the page root does not make the page an ad.
+    if matches!(value.name(), "html" | "body") {
+        return false;
+    }
+    value
+        .attr("class")
+        .is_some_and(|classes| classes.split_whitespace().any(is_boilerplate_name))
+        || value.attr("id").is_some_and(|id| {
+            id.split_whitespace().any(is_boilerplate_name) && !is_named_by_heading(element, id)
         })
+}
+
+fn is_boilerplate_name(name: &str) -> bool {
+    name.split('-').next().is_some_and(|head| {
+        BOILERPLATE_NAMES
+            .iter()
+            .any(|known| head.eq_ignore_ascii_case(known))
+    })
+}
+
+/// Whether `id` is the slug of this element's own heading, as documentation
+/// tools generate it.
+fn is_named_by_heading(element: &ElementRef<'_>, id: &str) -> bool {
+    let banner = id.split('-').skip(1).any(|word| {
+        BANNER_WORDS
+            .iter()
+            .any(|known| word.eq_ignore_ascii_case(known))
+    });
+    if banner {
+        return false;
+    }
+    let heading = match element.value().name() {
+        name if is_heading(name) => Some(*element),
+        "section" | "div" => own_heading(*element),
+        _ => None,
+    };
+    heading.is_some_and(|heading| {
+        let text = heading
+            .descendants()
+            .take(MAX_HEADING_NODES)
+            .filter_map(|node| node.value().as_text())
+            .flat_map(|text| text.chars());
+        slug(text).eq(slug(id.chars()))
+    })
+}
+
+fn is_heading(name: &str) -> bool {
+    matches!(name, "h1" | "h2" | "h3" | "h4" | "h5" | "h6")
+}
+
+/// The first heading among the children, looking through `<header>` wrappers
+/// but never into a nested section, which owns its headings.
+fn own_heading(element: ElementRef<'_>) -> Option<ElementRef<'_>> {
+    element
+        .children()
+        .filter_map(ElementRef::wrap)
+        .find_map(|child| match child.value().name() {
+            "header" | "hgroup" => child
+                .children()
+                .filter_map(ElementRef::wrap)
+                .find(|inner| is_heading(inner.value().name())),
+            name => is_heading(name).then_some(child),
+        })
+}
+
+/// Lowercase alphanumeric words joined by single hyphens, produced lazily.
+fn slug(chars: impl Iterator<Item = char>) -> impl Iterator<Item = char> {
+    let mut started = false;
+    let mut gap = false;
+    chars.flat_map(move |character| {
+        if !character.is_alphanumeric() {
+            gap = started;
+            return None.into_iter().chain(None.into_iter().flatten());
+        }
+        started = true;
+        let hyphen = std::mem::take(&mut gap).then_some('-');
+        hyphen
+            .into_iter()
+            .chain(Some(character.to_lowercase()).into_iter().flatten())
     })
 }
 
@@ -2894,6 +2985,47 @@ macro_rules! metadata_selector {
         static SELECTOR: std::sync::OnceLock<scraper::Selector> = std::sync::OnceLock::new();
         SELECTOR.get_or_init(|| scraper::Selector::parse($css).expect("static metadata selector"))
     }};
+}
+
+fn charset_parameter(content_type: &str) -> Option<&'static encoding_rs::Encoding> {
+    split_quoted(content_type, b';')
+        .into_iter()
+        .skip(1)
+        .find_map(|param| {
+            let (key, value) = param.split_once('=')?;
+            if !key.trim().eq_ignore_ascii_case("charset") {
+                return None;
+            }
+            encoding_rs::Encoding::for_label(value.trim().trim_matches(['"', '\'']).as_bytes())
+        })
+}
+
+pub(crate) fn declared_encoding(
+    body: &[u8],
+    content_type: &str,
+) -> Option<&'static encoding_rs::Encoding> {
+    if let Some(encoding) = charset_parameter(content_type) {
+        return Some(encoding);
+    }
+    let head = &body[..body.len().min(1024)];
+    if !head.windows(5).any(|w| w.eq_ignore_ascii_case(b"<meta")) {
+        return None;
+    }
+    let html = parse_html(&String::from_utf8_lossy(head)).ok()?;
+    html.select(metadata_selector!("meta")).find_map(|meta| {
+        let element = meta.value();
+        if let Some(label) = element.attr("charset") {
+            return encoding_rs::Encoding::for_label(label.as_bytes());
+        }
+        if element
+            .attr("http-equiv")?
+            .trim()
+            .eq_ignore_ascii_case("content-type")
+        {
+            return charset_parameter(element.attr("content")?);
+        }
+        None
+    })
 }
 
 /// The URL relative addresses resolve against: a declared `<base href>`
@@ -3959,6 +4091,51 @@ mod tests {
             "Sponsored by WidgetCo",
         ] {
             assert!(!text.contains(dropped), "{dropped} kept: {text}");
+        }
+    }
+
+    #[test]
+    fn documentation_sections_named_by_their_heading_survive_in_text_and_markdown() {
+        let html = Html::parse_document(
+            "<html><body class=\"ad-free\"><article>\
+             <section id=\"cookie-objects\"><h2>Cookie Objects<a href=\"#cookie-objects\">¶</a></h2>\
+             <p>BaseCookie docs.</p></section>\
+             <section id=\"ad-hoc-parsing\"><header><h2>Ad <code>hoc</code> parsing</h2></header>\
+             <p>Parsing docs.</p></section>\
+             <div class=\"section\" id=\"consent-model\"><h2>Consent  model</h2><p>Model docs.</p></div>\
+             <h3 id=\"subscribe-method\">Subscribe method</h3></article></body></html>",
+        );
+        let markdown = main_markdown(&html, None, usize::MAX);
+        for output in [main_text(&html), markdown] {
+            for kept in [
+                "Cookie Objects",
+                "BaseCookie docs.",
+                "Parsing docs.",
+                "Model docs.",
+                "Subscribe method",
+            ] {
+                assert!(output.contains(kept), "{kept} lost: {output}");
+            }
+        }
+    }
+
+    #[test]
+    fn consent_banners_and_borrowed_headings_do_not_rescue_a_block() {
+        let html = Html::parse_document(
+            "<html><body><article><p>Body</p>\
+             <div id=\"cookie-consent\"><p>Banner one</p></div>\
+             <section id=\"cookie-consent\"><h2>Cookie Consent</h2><p>Banner two</p></section>\
+             <section id=\"cookie-banner\"><h2>Cookie banner</h2><p>Banner three</p></section>\
+             <section id=\"cookie-objects\"><p>Banner four</p>\
+             <section><h2>Cookie Objects</h2></section></section>\
+             <section id=\"cookie-law\"><h2>We value privacy</h2><p>Banner five</p></section>\
+             <section id=\"cookie-jar\" class=\"cookie\"><h2>Cookie jar</h2><p>Banner six</p></section>\
+             </article></body></html>",
+        );
+        let markdown = main_markdown(&html, None, usize::MAX);
+        for output in [main_text(&html), markdown] {
+            assert!(output.contains("Body"), "{output}");
+            assert!(!output.contains("Banner"), "{output}");
         }
     }
 

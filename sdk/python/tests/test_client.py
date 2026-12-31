@@ -1235,6 +1235,22 @@ class TestSseLineSplitting(unittest.TestCase):
                         [{"event": "query", "data": {"query": character}}],
                     )
 
+    def test_sse_ignores_a_leading_utf8_bom(self) -> None:
+        # Also split across chunks: the BOM bytes may arrive piecemeal.
+        for chunks in (
+            [b"\xef\xbb\xbfevent: done\ndata: {}\n\n"],
+            [b"\xef", b"\xbb\xbfevent: done\ndata: {}\n\n"],
+            [b"\xef\xbb\xbfdata: {}\n\n"],
+        ):
+            with self.subTest(chunks=chunks):
+                frames = list(_parse_sse(_FakeBody(chunks)))
+                self.assertEqual(len(frames), 1)
+                self.assertEqual(frames[0]["data"], {})
+        frames = list(
+            _parse_sse(_FakeBody([b"\xef\xbb\xbfevent: done\ndata: {}\n\n"]))
+        )
+        self.assertEqual(frames[0]["event"], "done")
+
     def test_sse_flushes_incomplete_utf8_at_eof(self) -> None:
         self.assertEqual(list(_iter_sse_lines(_FakeBody([b"data: \xf0\x9f"]))), ["data: �"])
 

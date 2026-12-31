@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="README.ja.md">日本語</a> · <a href="README.ko.md">한국어</a> · <a href="https://xng.sahen.site/">Website</a> · <a href="docs/README.md">Docs</a> · <a href="https://github.com/RustXNG/RustXNG/releases">Releases</a>
+  <a href="README.ja.md">日本語</a> · <a href="README.ko.md">한국어</a> · <a href="README.id.md">Bahasa Indonesia</a> · <a href="https://xng.sahen.site/">Website</a> · <a href="docs/README.md">Docs</a> · <a href="https://github.com/RustXNG/RustXNG/releases">Releases</a>
 </p>
 
 <p align="center">
@@ -214,7 +214,7 @@ Fetches validate the destination and every redirect against non-public IP ranges
 - **Docker** (Linux AMD64 / ARM64, [GHCR](https://github.com/orgs/RustXNG/packages/container/package/rustxng)):
 
   <!-- x-release-please-start-version -->
-  Use `latest` for stable releases, or pin a version tag such as `ghcr.io/rustxng/rustxng:1.9.0`:
+  Use `latest` for stable releases, or pin a version tag such as `ghcr.io/rustxng/rustxng:1.10.2`:
   <!-- x-release-please-end -->
 
   ```bash

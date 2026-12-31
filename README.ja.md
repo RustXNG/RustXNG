@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="README.md">English</a> · <a href="README.ko.md">한국어</a> · <a href="https://xng.sahen.site/">ウェブサイト</a> · <a href="docs/README.md">ドキュメント</a> · <a href="https://github.com/RustXNG/RustXNG/releases">Releases</a>
+  <a href="README.md">English</a> · <a href="README.ko.md">한국어</a> · <a href="README.id.md">Bahasa Indonesia</a> · <a href="https://xng.sahen.site/">ウェブサイト</a> · <a href="docs/README.md">ドキュメント</a> · <a href="https://github.com/RustXNG/RustXNG/releases">Releases</a>
 </p>
 
 <p align="center">
@@ -214,7 +214,7 @@ auth_token = "change-me"
 - **Docker**（Linux AMD64 / ARM64、[GHCR](https://github.com/orgs/RustXNG/packages/container/package/rustxng)）:
 
   <!-- x-release-please-start-version -->
-  安定版は `latest`、版固定は `ghcr.io/rustxng/rustxng:1.9.0` のように指定します。
+  安定版は `latest`、版固定は `ghcr.io/rustxng/rustxng:1.10.2` のように指定します。
   <!-- x-release-please-end -->
 
   ```bash

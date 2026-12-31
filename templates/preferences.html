@@ -1,9 +1,9 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="{{ t.lang }}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Preferences — {{ instance_name }}</title>
+<title>{{ t.preferences }} — {{ instance_name }}</title>
 {% include "theme.html" %}
 <link rel="stylesheet" href="/static/style.css">
 <link rel="icon" href="/favicon.ico" sizes="any">
@@ -11,88 +11,88 @@
 <body>
 <header>
   <h1><a href="/">{{ instance_name }}</a></h1>
-  <nav><a href="/">Search</a><a href="/about">About</a><a href="/stats">Stats</a></nav>
+  <nav><a href="/">{{ t.search }}</a><a href="/about">{{ t.about }}</a><a href="/stats">{{ t.stats }}</a></nav>
 </header>
-<h2>Preferences</h2>
+<h2>{{ t.preferences }}</h2>
 <form method="post" action="/preferences">
   <input type="hidden" name="engines_shown" value="1">
   <input type="hidden" name="plugins_shown" value="1">
   <input type="hidden" name="image_proxy_off" value="1">
   <section>
-    <h3>Search</h3>
+    <h3>{{ t.search }}</h3>
     <p>
-      <label>Language
+      <label>{{ t.language }}
         <select name="language">
 {% for option in languages %}<option value="{{ option.value }}"{% if option.selected %} selected{% endif %}>{{ option.label }}</option>{% endfor %}
         </select>
       </label>
-      <label>Interface locale
+      <label>{{ t.interface_locale }}
         <select name="locale">
 {% for option in locales %}<option value="{{ option.value }}"{% if option.selected %} selected{% endif %}>{{ option.label }}</option>{% endfor %}
         </select>
       </label>
     </p>
     <p>
-      <label>Safe search
+      <label>{{ t.safe_search }}
         <select name="safesearch">
 {% for option in safesearch_options %}<option value="{{ option.value }}"{% if option.selected %} selected{% endif %}>{{ option.label }}</option>{% endfor %}
         </select>
       </label>
-      <label>Autocomplete
+      <label>{{ t.autocomplete }}
         <select name="autocomplete">
 {% for option in autocomplete_options %}<option value="{{ option.value }}"{% if option.selected %} selected{% endif %}>{{ option.label }}</option>{% endfor %}
         </select>
       </label>
-      <label>Search method
+      <label>{{ t.search_method }}
         <select name="method">
 {% for option in method_options %}<option value="{{ option.value }}"{% if option.selected %} selected{% endif %}>{{ option.label }}</option>{% endfor %}
         </select>
       </label>
-      <label>Theme
+      <label>{{ t.theme }}
         <select name="theme">
 {% for option in themes %}<option value="{{ option.value }}"{% if option.selected %} selected{% endif %}>{{ option.label }}</option>{% endfor %}
         </select>
       </label>
-      <label>Maximum pages (0 = unlimited)
+      <label>{{ t.max_pages }}
         <input type="number" name="max_page" min="0" value="{{ preferences.max_page }}">
       </label>
-      <label><input type="checkbox" name="image_proxy"{% if preferences.image_proxy %} checked{% endif %}> Proxy image results</label>
+      <label><input type="checkbox" name="image_proxy"{% if preferences.image_proxy %} checked{% endif %}> {{ t.proxy_image_results }}</label>
     </p>
   </section>
   <section id="ranking">
-    <h3>Search profile</h3>
-    <p>Adjust the order of closely ranked web results. All sources stay eligible.</p>
+    <h3>{{ t.search_profile }}</h3>
+    <p>{{ t.search_profile_intro }}</p>
     <div class="topic-priorities">
 {% for topic in topics %}
       <label>{{ topic.1 }}
         <select name="rank_{{ topic.0 }}">
-          <option value="normal"{% if topic.2 == 0 %} selected{% endif %}>Normal</option>
-          <option value="up"{% if topic.2 > 0 %} selected{% endif %}>Prefer</option>
-          <option value="down"{% if topic.2 < 0 %} selected{% endif %}>Show lower</option>
+          <option value="normal"{% if topic.2 == 0 %} selected{% endif %}>{{ t.normal }}</option>
+          <option value="up"{% if topic.2 > 0 %} selected{% endif %}>{{ t.prefer }}</option>
+          <option value="down"{% if topic.2 < 0 %} selected{% endif %}>{{ t.show_lower }}</option>
         </select>
       </label>
 {% endfor %}
     </div>
-    <p><label>Prefer a reported license
+    <p><label>{{ t.prefer_license }}
       <select name="prefer_license">
 {% for option in licenses %}<option value="{{ option.value }}"{% if option.selected %} selected{% endif %}>{{ option.label }}</option>{% endfor %}
       </select>
     </label></p>
-    <p>Only matching item labels get a boost. Unknown licenses stay neutral.</p>
-    <p><label><input type="checkbox" name="learn_topics"{% if preferences.profile.automatic %} checked{% endif %}> Learn from recent result topics</label></p>
-    <p>Automatic ranking adjusts topics set to Normal. A 30-day cookie stores six topic weights, without queries, URLs or clicks.</p>
-    <p><label><input type="checkbox" name="clear_history"> Clear learned weights on save</label></p>
-    <button type="submit" name="action" value="save">Save preferences</button>
+    <p>{{ t.license_note }}</p>
+    <p><label><input type="checkbox" name="learn_topics"{% if preferences.profile.automatic %} checked{% endif %}> {{ t.learn_topics }}</label></p>
+    <p>{{ t.automatic_ranking_note }}</p>
+    <p><label><input type="checkbox" name="clear_history"> {{ t.clear_learned_weights }}</label></p>
+    <button type="submit" name="action" value="save">{{ t.save_preferences }}</button>
   </section>
   <section>
-    <h3>Categories</h3>
+    <h3>{{ t.categories }}</h3>
 {% for category in categories %}
-    <label><input type="checkbox" name="category" value="{{ category.name }}"{% if category.selected %} checked{% endif %}> {{ category.name }}</label>
+    <label><input type="checkbox" name="category" value="{{ category.name }}"{% if category.selected %} checked{% endif %}> {{ category.label }}</label>
 {% endfor %}
   </section>
   <section>
-    <h3>Engines</h3>
-    <p>Disabled engines: <code>{{ disabled_engines }}</code></p>
+    <h3>{{ t.engines_title }}</h3>
+    <p>{{ t.disabled_engines }} <code>{{ disabled_engines }}</code></p>
     <div class="engines">
 {% for engine in engines %}
       <label><input type="checkbox" name="enabled_engine" value="{{ engine.name }}"{% if engine.enabled %} checked{% endif %}> {{ engine.name }}{% if engine.shortcut != "" %} <code>!{{ engine.shortcut }}</code>{% endif %}</label>
@@ -100,15 +100,15 @@
     </div>
   </section>
   <section>
-    <h3>Plugins</h3>
+    <h3>{{ t.plugins }}</h3>
 {% for plugin in plugins %}
     <label><input type="checkbox" name="enabled_plugin" value="{{ plugin.id }}"{% if plugin.enabled %} checked{% endif %}> {{ plugin.name }}</label>
     <p class="result-meta">{{ plugin.description }}</p>
 {% endfor %}
   </section>
   <p>
-    <button type="submit" name="action" value="save">Save</button>
-    <button type="submit" name="action" value="reset">Reset to defaults</button>
+    <button type="submit" name="action" value="save">{{ t.save }}</button>
+    <button type="submit" name="action" value="reset">{{ t.reset_to_defaults }}</button>
   </p>
 </form>
 <footer><p>{{ instance_name }} {{ version }}</p></footer>
