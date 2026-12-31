@@ -1234,6 +1234,43 @@ async fn autocomplete_ignores_unknown_backends_and_shares_the_limiter() {
 }
 
 #[tokio::test]
+async fn a_redirected_visitor_gets_a_link_token_from_the_home_page() {
+    let base_url = start_fake_engine().await;
+    let mut settings = settings_for(&base_url);
+    settings.server.public_instance = true;
+    let app = app(settings);
+
+    let mut last = get_uri(&app, "/search?q=rust").await;
+    for _ in 0..3 {
+        last = get_uri(&app, "/search?q=rust").await;
+    }
+    let (status, _, headers) = last;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(headers[header::LOCATION], "/");
+
+    let (status, _, headers) = get_uri(&app, "/").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers[header::CACHE_CONTROL], "private, no-store");
+    let cookie = headers
+        .get(header::SET_COOKIE)
+        .expect("the home page hands out the link token")
+        .to_str()
+        .unwrap();
+    let cookie = cookie.split(';').next().unwrap();
+    let (status, _) = get_with_cookie(&app, "/search?q=rust", cookie).await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn the_home_page_sets_no_link_token_without_the_challenge() {
+    let mut settings = settings_for("http://127.0.0.1:1");
+    settings.server.limiter = LimiterSettings::Enabled(true);
+    let (_, _, headers) = get_uri(&app(settings), "/").await;
+    assert!(!headers.contains_key(header::SET_COOKIE));
+    assert!(!headers.contains_key(header::CACHE_CONTROL));
+}
+
+#[tokio::test]
 async fn concurrent_research_requests_are_bounded() {
     let base_url = start_fake_engine().await;
     let llm = start_slow_llm(std::time::Duration::from_secs(2)).await;

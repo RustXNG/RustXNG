@@ -112,7 +112,14 @@ pub async fn index(
         .mode
         .as_deref()
         .and_then(|mode| mode.parse::<crate::settings::SearchMode>().ok());
-    search_form(&state, &headers, mode, &params)
+    let mut response = search_form(&state, &headers, mode, &params);
+    if let Some(cookie) = state.limiter.home_cookie(peer.0, &headers)
+        && let Ok(value) = axum::http::HeaderValue::from_str(&cookie)
+    {
+        response.headers_mut().append(header::SET_COOKIE, value);
+        return private_page(response);
+    }
+    response
 }
 
 /// `GET /search`.
@@ -168,8 +175,10 @@ fn search_form(
         Ok(theme) => theme,
         Err(message) => return format_error(state, "html", StatusCode::BAD_REQUEST, &message),
     };
-    let categories = category_views(&state.searcher, &preferences.categories);
+    let t = super::i18n::for_locale(&preferences.locale);
+    let categories = category_views(&state.searcher, &preferences.categories, t);
     render(IndexTemplate {
+        t,
         mode: mode.map(|mode| mode.to_string()).unwrap_or_default(),
         instance_name: state.settings().general.instance_name.clone(),
         version: VERSION.to_string(),
@@ -184,7 +193,7 @@ fn search_form(
         error: String::new(),
         engine_count: state.searcher.registry.len(),
         time_range: String::new(),
-        time_ranges: super::time_range_options(),
+        time_ranges: super::time_range_options(t),
     })
 }
 
@@ -614,7 +623,12 @@ fn results_page(
         .iter()
         .map(|engine| {
             if engine.suspended {
-                format!("{}: {} (suspended)", engine.engine, engine.error_type)
+                format!(
+                    "{}: {} ({})",
+                    engine.engine,
+                    engine.error_type,
+                    super::i18n::for_locale(&preferences.locale).suspended
+                )
             } else {
                 format!("{}: {}", engine.engine, engine.error_type)
             }
@@ -664,7 +678,9 @@ fn results_page(
     let suspended_engines = super::suspended_engine_views(state.searcher.as_ref());
 
     let autocomplete = autocomplete_for(state, mode, &preferences.autocomplete, params);
+    let t = super::i18n::for_locale(&preferences.locale);
     let template = ResultsTemplate {
+        t,
         personalized: preferences.profile != Profile::default(),
         instance_name: state.settings().general.instance_name.clone(),
         version: VERSION.to_string(),
@@ -691,14 +707,14 @@ fn results_page(
         prev_url: prev_url.unwrap_or_default(),
         next_url: next_url.unwrap_or_default(),
         engine_count: state.searcher.registry.len(),
-        categories: category_views(&state.searcher, categories),
+        categories: category_views(&state.searcher, categories, t),
         engines: engine_views(&state.searcher),
         method: preferences.method.clone(),
         theme: pinned_theme.unwrap_or_default().to_string(),
         autocomplete,
         autocomplete_min: state.settings().search.autocomplete_min,
         time_range: params.time_range.clone().unwrap_or_default(),
-        time_ranges: super::time_range_options(),
+        time_ranges: super::time_range_options(t),
         has_timings: !timings.is_empty(),
         timings,
         has_engine_data: !engine_data.is_empty(),
@@ -893,7 +909,8 @@ pub async fn config(State(state): State<AppState>) -> Response {
 pub async fn preferences_get(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let settings = state.settings();
     let preferences = preferences_of(&headers, &state);
-    let categories = category_views(&state.searcher, &preferences.categories);
+    let t = super::i18n::for_locale(&preferences.locale);
+    let categories = category_views(&state.searcher, &preferences.categories, t);
     let locales: Vec<(String, String)> = crate::locales::LOCALES
         .iter()
         .map(|locale| {
@@ -915,6 +932,7 @@ pub async fn preferences_get(State(state): State<AppState>, headers: HeaderMap) 
         &state.searcher.plugins,
         &preferences.enabled_plugins,
         &preferences.disabled_plugins,
+        t,
     );
     let languages = super::select_options(
         std::iter::once((String::new(), String::new()))
@@ -943,15 +961,15 @@ pub async fn preferences_get(State(state): State<AppState>, headers: HeaderMap) 
     );
     let safesearch_options = super::select_options(
         vec![
-            ("0".to_string(), "Off".to_string()),
-            ("1".to_string(), "Moderate".to_string()),
-            ("2".to_string(), "Strict".to_string()),
+            ("0".to_string(), t.off.to_string()),
+            ("1".to_string(), t.moderate.to_string()),
+            ("2".to_string(), t.strict.to_string()),
         ],
         &preferences.safesearch.to_string(),
     );
     let autocomplete_options = super::select_options(
         vec![
-            ("none".to_string(), "Off".to_string()),
+            ("none".to_string(), t.off.to_string()),
             ("duckduckgo".to_string(), "DuckDuckGo".to_string()),
             ("wikipedia".to_string(), "Wikipedia".to_string()),
             ("mwmbl".to_string(), "Mwmbl".to_string()),
@@ -968,7 +986,8 @@ pub async fn preferences_get(State(state): State<AppState>, headers: HeaderMap) 
     let topics = TOPICS
         .into_iter()
         .zip(preferences.profile.priorities)
-        .map(|((key, label), priority)| (key, label, priority))
+        .enumerate()
+        .map(|(index, ((key, _label), priority))| (key, t.topics[index], priority))
         .collect();
     let licenses = super::select_options(
         LICENSES
@@ -976,13 +995,14 @@ pub async fn preferences_get(State(state): State<AppState>, headers: HeaderMap) 
             .map(|&id| {
                 (
                     id.to_owned(),
-                    if id.is_empty() { "No preference" } else { id }.to_owned(),
+                    if id.is_empty() { t.no_preference } else { id }.to_owned(),
                 )
             })
             .collect(),
         preferences.profile.license,
     );
     private_page(render(PreferencesTemplate {
+        t,
         topics,
         licenses,
         instance_name: settings.general.instance_name.clone(),
@@ -1209,8 +1229,9 @@ pub async fn preferences_post(
 }
 
 /// `GET /stats`.
-pub async fn stats(State(state): State<AppState>) -> Response {
+pub async fn stats(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let settings = state.settings();
+    let t = super::i18n::for_locale(&preferences_of(&headers, &state).locale);
     let engines = state.searcher.engine_snapshots();
     let limiter = state.limiter.stats();
     tracing::debug!(
@@ -1222,6 +1243,7 @@ pub async fn stats(State(state): State<AppState>) -> Response {
         "rate limiter state"
     );
     render(StatsTemplate {
+        t,
         instance_name: settings.general.instance_name.clone(),
         version: VERSION.to_string(),
         metrics: state.searcher.metrics.snapshot(),
@@ -1636,9 +1658,11 @@ pub async fn readyz(State(state): State<AppState>) -> Response {
 }
 
 /// `GET /about`.
-pub async fn about(State(state): State<AppState>) -> Response {
+pub async fn about(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let settings = state.settings();
+    let t = super::i18n::for_locale(&preferences_of(&headers, &state).locale);
     render(AboutTemplate {
+        t,
         instance_name: settings.general.instance_name.clone(),
         version: VERSION.to_string(),
         base_url: state.base_url(),
@@ -1648,6 +1672,7 @@ pub async fn about(State(state): State<AppState>) -> Response {
             &state.searcher.plugins,
             &state.settings().plugins.enabled,
             &state.settings().plugins.disabled,
+            t,
         ),
         settings_path: String::new(),
     })
@@ -1763,6 +1788,7 @@ fn format_error(state: &AppState, format: &str, status: StatusCode, message: &st
 
 fn error_page(state: &AppState, status: StatusCode, message: &str) -> Response {
     let body = ErrorTemplate {
+        t: super::i18n::for_locale(&state.settings().ui.default_locale),
         instance_name: state.settings().general.instance_name.clone(),
         version: VERSION.to_string(),
         status: status.as_u16(),

@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="{{ t.lang }}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -13,7 +13,7 @@
 </header>
 <h2>{{ status }}</h2>
 <pre class="error">{{ message }}</pre>
-<p><a href="/">Back to the search page</a></p>
+<p><a href="/">{{ t.back_to_search }}</a></p>
 <footer><p>{{ instance_name }} {{ version }}</p></footer>
 </body>
 </html>

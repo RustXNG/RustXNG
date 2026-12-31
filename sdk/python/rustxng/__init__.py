@@ -37,7 +37,7 @@ from .types import (
     TopicComparison,
 )
 
-__version__ = "1.9.1"  # x-release-please-version
+__version__ = "1.10.2"  # x-release-please-version
 
 __all__ = [
     "DEFAULT_BASE_URL",

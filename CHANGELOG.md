@@ -3,6 +3,35 @@
 
 このファイルの形式は [Keep a Changelog](https://keepachangelog.com/ja/1.1.0/) に従います。バージョニング方針は本文末尾の「セマンティックバージョニング」を参照してください。
 
+## [1.10.2](https://github.com/RustXNG/RustXNG/compare/v1.10.1...v1.10.2) (2026-12-31)
+
+
+### Bug Fixes
+
+* **limiter:** hand out the link token on the home page ([#278](https://github.com/RustXNG/RustXNG/issues/278)) ([098890f](https://github.com/RustXNG/RustXNG/commit/098890fcef339970f93c300e63e5bf50c00b1cde))
+
+## [1.10.1](https://github.com/RustXNG/RustXNG/compare/v1.10.0...v1.10.1) (2026-12-31)
+
+
+### Bug Fixes
+
+* **content:** preserve documentation sections matching their heading ([#293](https://github.com/RustXNG/RustXNG/issues/293)) ([1b5dd4c](https://github.com/RustXNG/RustXNG/commit/1b5dd4c5d0765e400d17d8d1acb03dc4c6e1a801))
+* **currency-convert:** parse full amount with commas ([#291](https://github.com/RustXNG/RustXNG/issues/291)) ([95ec2fd](https://github.com/RustXNG/RustXNG/commit/95ec2fd3a030a6a0f197bf87977abb80967bef50))
+* **index:** decode pages with declared charset ([#292](https://github.com/RustXNG/RustXNG/issues/292)) ([ca9acf7](https://github.com/RustXNG/RustXNG/commit/ca9acf7807c0c0fbe9f41200eaf325d71d0e820d)), closes [#283](https://github.com/RustXNG/RustXNG/issues/283)
+
+## [1.10.0](https://github.com/RustXNG/RustXNG/compare/v1.9.1...v1.10.0) (2026-12-30)
+
+
+### Features
+
+* **web:** Indonesian web UI for the interface locale preference ([#288](https://github.com/RustXNG/RustXNG/issues/288)) ([6d5d422](https://github.com/RustXNG/RustXNG/commit/6d5d422a2e829cc3a1f51e1cfbe6d6f8352667e3))
+
+
+### Bug Fixes
+
+* **autocomplete:** do not echo the query in array-form suggestions ([#286](https://github.com/RustXNG/RustXNG/issues/286)) ([b1f06f9](https://github.com/RustXNG/RustXNG/commit/b1f06f9e758910c69c7cbcaa7bd1797818a9899c))
+* **external-bangs:** do not suggest the removed `g` bang ([#271](https://github.com/RustXNG/RustXNG/issues/271)) ([015da06](https://github.com/RustXNG/RustXNG/commit/015da0686cc45609e7897ea46dfab57d336b6e81))
+
 ## [1.9.1](https://github.com/RustXNG/RustXNG/compare/v1.9.0...v1.9.1) (2026-12-30)
 
 

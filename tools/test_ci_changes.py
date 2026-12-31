@@ -57,6 +57,7 @@ class CiChangesTests(unittest.TestCase):
             "README.md",
             "README.ja.md",
             "README.ko.md",
+            "README.id.md",
             "docs/openapi.yaml",
             "sdk/python/pyproject.toml",
             "sdk/python/rustxng/__init__.py",
