@@ -3,6 +3,19 @@
 
 このファイルの形式は [Keep a Changelog](https://keepachangelog.com/ja/1.1.0/) に従います。バージョニング方針は本文末尾の「セマンティックバージョニング」を参照してください。
 
+## [1.10.0](https://github.com/RustXNG/RustXNG/compare/v1.9.1...v1.10.0) (2026-12-30)
+
+
+### Features
+
+* **web:** Indonesian web UI for the interface locale preference ([#288](https://github.com/RustXNG/RustXNG/issues/288)) ([6d5d422](https://github.com/RustXNG/RustXNG/commit/6d5d422a2e829cc3a1f51e1cfbe6d6f8352667e3))
+
+
+### Bug Fixes
+
+* **autocomplete:** do not echo the query in array-form suggestions ([#286](https://github.com/RustXNG/RustXNG/issues/286)) ([b1f06f9](https://github.com/RustXNG/RustXNG/commit/b1f06f9e758910c69c7cbcaa7bd1797818a9899c))
+* **external-bangs:** do not suggest the removed `g` bang ([#271](https://github.com/RustXNG/RustXNG/issues/271)) ([015da06](https://github.com/RustXNG/RustXNG/commit/015da0686cc45609e7897ea46dfab57d336b6e81))
+
 ## [1.9.1](https://github.com/RustXNG/RustXNG/compare/v1.9.0...v1.9.1) (2026-12-30)
 
 
