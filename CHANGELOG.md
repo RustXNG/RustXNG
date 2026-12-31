@@ -3,6 +3,13 @@
 
 このファイルの形式は [Keep a Changelog](https://keepachangelog.com/ja/1.1.0/) に従います。バージョニング方針は本文末尾の「セマンティックバージョニング」を参照してください。
 
+## [1.10.3](https://github.com/RustXNG/RustXNG/compare/v1.10.2...v1.10.3) (2026-12-31)
+
+
+### Bug Fixes
+
+* **native-http:** bound Set-Cookie accumulation and reset across origins ([#296](https://github.com/RustXNG/RustXNG/issues/296)) ([40b5571](https://github.com/RustXNG/RustXNG/commit/40b5571f7d40af399018460ede7e64c105f48c8a))
+
 ## [1.10.2](https://github.com/RustXNG/RustXNG/compare/v1.10.1...v1.10.2) (2026-12-31)
 
 
