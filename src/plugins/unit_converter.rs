@@ -424,20 +424,13 @@ pub fn parse_number(number: &str) -> Option<f64> {
         None => (number, None),
     };
     let digits = match (mantissa.rfind('.'), mantissa.rfind(',')) {
-        // "1.000,5": the comma is the decimal separator.
-        (Some(dot), Some(comma)) if dot > comma => mantissa.replace(',', ""),
         // "1,000.5": the dot is the decimal separator.
+        (Some(dot), Some(comma)) if dot > comma => mantissa.replace(',', ""),
+        // "1.000,5": the comma is the decimal separator.
         (Some(_), Some(_)) => mantissa.replace('.', "").replace(',', "."),
         (Some(_), None) => mantissa.to_string(),
-        (None, Some(comma)) => {
-            let fraction = &mantissa[comma + 1..];
-            if fraction.len() == 3 && mantissa.trim_start_matches(['+', '-']).len() > 4 {
-                // "1,000" is a thousands separator.
-                mantissa.replace(',', "")
-            } else {
-                mantissa.replace(',', ".")
-            }
-        }
+        (None, Some(comma)) if comma_groups_thousands(mantissa, comma) => mantissa.replace(',', ""),
+        (None, Some(_)) => mantissa.replace(',', "."),
         (None, None) => mantissa.to_string(),
     };
     // Preserve signs and incomplete exponents so the float parser can reject
@@ -447,6 +440,22 @@ pub fn parse_number(number: &str) -> Option<f64> {
         None => digits,
     };
     text.parse::<f64>().ok().filter(|value| value.is_finite())
+}
+
+/// Whether the last comma in a comma-only mantissa groups thousands
+/// ("1,000" = 1000) instead of marking the decimal point ("1,50" = 1.5).
+///
+/// Compatibility boundary: "0,500" is ambiguous, and the decimal reading
+/// wins only when the unsigned prefix before the last comma is exactly
+/// "0", which also means it is the only comma. Zero-padded and repeated
+/// groups keep the historical grouping reading: "00,500" = 500, "01,000"
+/// = 1000 and "0,001,250" = 1250. The decision is locale-independent;
+/// preferring a locale's separator would be a separate policy change.
+fn comma_groups_thousands(mantissa: &str, last_comma: usize) -> bool {
+    let (prefix, suffix) = mantissa.split_at(last_comma);
+    let suffix = &suffix[1..];
+    let unsigned_prefix = prefix.strip_prefix(['+', '-']).unwrap_or(prefix);
+    suffix.len() == 3 && unsigned_prefix.len() + 1 + suffix.len() > 4 && unsigned_prefix != "0"
 }
 
 /// Whether a locale writes the decimal separator as a comma.
@@ -518,6 +527,10 @@ pub fn format_number(value: f64, locale: &str) -> String {
 pub fn answer(query: &str, locale: &str) -> Option<String> {
     let (value, from, to) = parse_query(query)?;
     let conversion = convert(value, &from, &to)?;
+    if !conversion.value.is_finite() {
+        // Overflowed conversions would format as an empty value.
+        return None;
+    }
     Some(format!(
         "{} {}",
         format_number(conversion.value, locale),
@@ -607,10 +620,43 @@ mod tests {
         assert_eq!(parse_number("1,5"), Some(1.5));
         assert_eq!(parse_number("1.000,5"), Some(1000.5));
         assert_eq!(parse_number("1,000.5"), Some(1000.5));
-        assert_eq!(parse_number("1,000"), Some(1000.0));
         assert_eq!(parse_number("-2"), Some(-2.0));
         assert_eq!(parse_number("1e3"), Some(1000.0));
         assert!(parse_number("km").is_none());
+        // Compatibility boundary: the decimal reading wins only for a
+        // lone zero before a single comma. Zero-padded and repeated
+        // thousands grouping keeps its existing reading.
+        for (number, expected) in [
+            ("0,001", Some(0.001)),
+            ("0,500", Some(0.5)),
+            ("-0,500", Some(-0.5)),
+            ("+0,500", Some(0.5)),
+            ("0,001e3", Some(1.0)),
+            ("0,500e+3", Some(500.0)),
+            ("00,500", Some(500.0)),
+            ("1,000", Some(1000.0)),
+            ("1,500", Some(1500.0)),
+            ("1,50", Some(1.5)),
+            ("01,000", Some(1000.0)),
+            ("012,345", Some(12345.0)),
+            ("0,001,250", Some(1250.0)),
+            ("0,001e", None),
+            ("--0,500", None),
+        ] {
+            assert_eq!(parse_number(number), expected, "{number:?}");
+        }
+        for locale in ["en", "de"] {
+            assert_eq!(
+                answer("0,500 km in m", locale),
+                Some("500 m".to_string()),
+                "{locale}"
+            );
+            assert_eq!(
+                answer("00,500 km in m", locale),
+                Some("500000 m".to_string()),
+                "{locale}"
+            );
+        }
     }
 
     #[test]
@@ -709,6 +755,9 @@ mod tests {
         assert_eq!(format_number(1.5, "de"), "1,5");
         assert_eq!(format_number(1.5, "en"), "1.5");
         assert_eq!(format_number(1000.0, "en"), "1000");
+        assert_eq!(answer("0,001 km in m", "en"), Some("1 m".to_string()));
+        // An overflowed conversion is not answered with an empty value.
+        assert!(answer("1e308 km in m", "en").is_none());
     }
 
     #[test]
