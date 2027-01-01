@@ -126,7 +126,8 @@ fn new_writer(index: &Index) -> Result<IndexWriter, String> {
 
 /// Commits, waiting out readers that briefly hold `meta.json` open.
 fn commit_writer(writer: &mut IndexWriter) -> Result<(), String> {
-    const ATTEMPTS: u32 = 10;
+    const MAX_ATTEMPTS: u32 = 80;
+    const RETRY_DELAY: Duration = Duration::from_millis(23);
     let mut attempt = 1;
     loop {
         match writer.commit() {
@@ -136,9 +137,10 @@ fn commit_writer(writer: &mut IndexWriter) -> Result<(), String> {
             Err(TantivyError::IoError(error))
                 if cfg!(windows)
                     && error.kind() == std::io::ErrorKind::PermissionDenied
-                    && attempt < ATTEMPTS =>
+                    && attempt < MAX_ATTEMPTS =>
             {
-                std::thread::sleep(Duration::from_millis(20) * attempt);
+                // Avoid retrying in lockstep with readers polling every 10 ms.
+                std::thread::sleep(RETRY_DELAY);
                 attempt += 1;
             }
             Err(error) => return Err(format!("commit: {error}")),
