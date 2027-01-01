@@ -24,7 +24,10 @@ use super::files::{LimitedString, limited_string, open_checked, open_regular, re
 use super::schedule::{SCHEDULE_FILE, SCHEDULE_LOCK_FILE, try_lock_schedule};
 use super::schema::{Fields, INDEX_META_FILE, IndexMeta, SCHEMA_VERSION};
 use super::vector::{VECTORS_FILE, VectorStore, embedding_input, input_fingerprint};
-use super::{LocalIndex, Page, commit_writer, indexed_now, new_writer, tokenizer};
+use super::{
+    LocalIndex, Page, WINDOWS_META_RETRY_ATTEMPTS, WINDOWS_META_RETRY_DELAY, commit_writer,
+    indexed_now, is_windows_file_lock_error, new_writer, tokenizer,
+};
 
 /// Lists the files of a backup with their checksums.
 pub const BACKUP_MANIFEST_FILE: &str = "backup-manifest.json";
@@ -188,14 +191,41 @@ impl LocalIndex {
             .index
             .searchable_segment_metas()
             .map_err(|error| format!("list segments: {error}"))?;
-        if segments.len() > 1 || segments.iter().any(|segment| segment.has_deletes()) {
-            let ids: Vec<_> = segments.iter().map(|segment| segment.id()).collect();
-            writer
-                .merge(&ids)
-                .wait()
-                .map_err(|error| format!("merge segments: {error}"))?;
-        }
         let count = segments.len();
+        if segments.len() > 1 || segments.iter().any(|segment| segment.has_deletes()) {
+            let mut attempt = 1;
+            loop {
+                let current_segments = self
+                    .index
+                    .searchable_segment_metas()
+                    .map_err(|error| format!("list segments: {error}"))?;
+                if current_segments.len() <= 1
+                    && !current_segments.iter().any(|segment| segment.has_deletes())
+                {
+                    break;
+                }
+                let ids: Vec<_> = current_segments
+                    .iter()
+                    .map(|segment| segment.id())
+                    .collect();
+                match writer.merge(&ids).wait() {
+                    Ok(_) => break,
+                    Err(error)
+                        if is_windows_file_lock_error(&error)
+                            && attempt < WINDOWS_META_RETRY_ATTEMPTS =>
+                    {
+                        // Tantivy may install the merged segment before its internal
+                        // meta.json write is denied. Persist that state before retrying.
+                        drop(current_segments);
+                        commit_writer(writer)?;
+                        self.reload()?;
+                        std::thread::sleep(WINDOWS_META_RETRY_DELAY);
+                        attempt += 1;
+                    }
+                    Err(error) => return Err(format!("merge segments: {error}")),
+                }
+            }
+        }
         commit_writer(writer)?;
         // Files stay alive while this handle or its reader refers to them.
         drop(segments);

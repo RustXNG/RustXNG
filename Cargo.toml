@@ -78,7 +78,7 @@ semver = "1"
 self-replace = "1"
 encoding_rs = "0.8.35"
 flate2 = "1"
-bzip2 = "0.5"
+bzip2 = "0.6"
 
 [features]
 default = []
