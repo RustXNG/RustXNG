@@ -79,6 +79,8 @@ const MAX_QUERY_BYTES: usize = 16_384;
 pub(crate) const MAX_SEARCH_WINDOW: usize = 10_000;
 /// Memory shared by the indexing threads.
 const WRITER_MEMORY_BYTES: usize = 256_000_000;
+pub(super) const WINDOWS_META_RETRY_ATTEMPTS: u32 = 80;
+pub(super) const WINDOWS_META_RETRY_DELAY: Duration = Duration::from_millis(23);
 /// Largest share a freshly indexed page gains when recency matters.
 const RECENCY_BOOST: f32 = 0.15;
 /// Age at which half of the recency boost is gone.
@@ -124,23 +126,28 @@ fn new_writer(index: &Index) -> Result<IndexWriter, String> {
         .map_err(|error| format!("writer: {error}"))
 }
 
+pub(super) fn is_windows_file_lock_error(error: &TantivyError) -> bool {
+    cfg!(windows)
+        && matches!(
+            error,
+            TantivyError::IoError(error)
+                if error.kind() == std::io::ErrorKind::PermissionDenied
+        )
+}
+
 /// Commits, waiting out readers that briefly hold `meta.json` open.
 fn commit_writer(writer: &mut IndexWriter) -> Result<(), String> {
-    const MAX_ATTEMPTS: u32 = 80;
-    const RETRY_DELAY: Duration = Duration::from_millis(23);
     let mut attempt = 1;
     loop {
         match writer.commit() {
             Ok(_) => return Ok(()),
             // Windows cannot replace an open file, and every reader polls this one.
             // A failed commit keeps its segments, so committing again is safe.
-            Err(TantivyError::IoError(error))
-                if cfg!(windows)
-                    && error.kind() == std::io::ErrorKind::PermissionDenied
-                    && attempt < MAX_ATTEMPTS =>
+            Err(error)
+                if is_windows_file_lock_error(&error) && attempt < WINDOWS_META_RETRY_ATTEMPTS =>
             {
                 // Avoid retrying in lockstep with readers polling every 10 ms.
-                std::thread::sleep(RETRY_DELAY);
+                std::thread::sleep(WINDOWS_META_RETRY_DELAY);
                 attempt += 1;
             }
             Err(error) => return Err(format!("commit: {error}")),
