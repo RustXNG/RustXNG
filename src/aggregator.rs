@@ -18,7 +18,7 @@ use crate::plugins::{PluginContext, PluginManager, UserInfo};
 use crate::query::{Query, QueryUnderstanding, SearchIntent, TimeRange};
 use crate::results::{
     DedupPolicy, Infobox, RankingOptions, ResultContainer, SearchResult, Timing,
-    UnresponsiveEngine, is_local_source,
+    UnresponsiveEngine, canonical_host_for_query, is_local_source,
 };
 use crate::settings::{SearchMode, Settings};
 
@@ -258,6 +258,10 @@ struct Eligibility {
     non_wiki: bool,
     external_non_wiki_engines: std::collections::HashSet<String>,
     has_doc_catalog: bool,
+    /// General-web URL keys, mapped to the first engine that returned each.
+    web_urls: std::collections::HashMap<String, String>,
+    /// Two distinct general-web engines returned the same URL.
+    web_consensus: bool,
 }
 
 fn is_wikimedia_engine(name: &str) -> bool {
@@ -279,9 +283,23 @@ fn is_wikimedia_engine(name: &str) -> bool {
     )
 }
 
+/// Whether an engine reply ends the wait for a Wikipedia answer.
+///
+/// A factual question dispatches the OR-mode fallback beside the generic
+/// entity engine, and the generic reply would otherwise end the wait early.
+fn wiki_reply_settles(engine: &str, factual_wiki: bool, has_wiki_any: bool) -> bool {
+    let settles: &[&str] = if factual_wiki && has_wiki_any {
+        &["wikipedia", "wikipedia any words"]
+    } else {
+        &["wikipedia", "wikipedia entities", "wikipedia any words"]
+    };
+    settles.contains(&engine)
+}
+
 /// True for general-purpose web search engines managed by Wave 1/Wave 2 tiering.
 fn is_general_web_engine(name: &str) -> bool {
     const WEB: &[&str] = &[
+        "exa mcp",
         "bing",
         "yahoo japan",
         "duckduckgo",
@@ -302,10 +320,131 @@ fn is_general_web_engine(name: &str) -> bool {
         .any(|candidate| candidate.eq_ignore_ascii_case(name))
 }
 
+/// Splits Japanese prose into Katakana/Kanji technical noun runs, skipping Hiragana glue.
+fn extract_ja_technical_nouns(text: &str) -> Vec<String> {
+    const JA_PROSE_FILLER: &[&str] = &[
+        "方法",
+        "コマンド",
+        "構文",
+        "設定",
+        "一覧",
+        "一定時間",
+        "経過",
+        "自動的",
+        "言語",
+        "実行",
+        "変換",
+        "取得",
+        "定義",
+        "場合",
+        "必要",
+        "可能",
+        "利用",
+        "使用",
+        "機能",
+        "説明",
+        "解説",
+        "紹介",
+        "記事",
+        "ページ",
+        "複数",
+        "一つ",
+        "別の",
+        "自動",
+        "必ず",
+        "全体",
+        "基本",
+        "詳細",
+        "手順",
+        "概要",
+        "確認",
+        "操作",
+        "調べ",
+        "知り",
+        "教え",
+    ];
+    let is_kata = |c: char| matches!(c as u32, 0x30a1..=0x30fa | 0x30fc);
+    let is_kanji = |c: char| matches!(c as u32, 0x3400..=0x9fff);
+    let mut nouns = Vec::new();
+    let chars: Vec<char> = text.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let kind = if is_kata(chars[i]) {
+            1
+        } else if is_kanji(chars[i]) {
+            2
+        } else {
+            i += 1;
+            continue;
+        };
+        let start = i;
+        while i < chars.len()
+            && ((kind == 1 && is_kata(chars[i])) || (kind == 2 && is_kanji(chars[i])))
+        {
+            i += 1;
+        }
+        let len = i - start;
+        if len < 2 {
+            continue;
+        }
+        let token: String = chars[start..i].iter().collect();
+        if JA_PROSE_FILLER.contains(&token.as_str()) || nouns.contains(&token) {
+            continue;
+        }
+        nouns.push(token);
+    }
+    nouns
+}
+
+/// Count of CJK characters in `text`, the signal a query is prose rather than terms.
+fn cjk_char_count(text: &str) -> usize {
+    text.chars()
+        .filter(|&c| matches!(c as u32, 0x3040..=0x30ff | 0x3400..=0x9fff | 0xac00..=0xd7ff))
+        .count()
+}
+
+/// True when a `"` is not part of a Python `File "..."` traceback path.
+fn has_phrase_quotes(text: &str) -> bool {
+    let mut rest = text;
+    while let Some(pos) = rest.find('"') {
+        if !rest[..pos].ends_with("File ") {
+            return true;
+        }
+        // Step past the closing quote of the quoted path.
+        rest = match rest[pos + 1..].find('"') {
+            Some(end) => &rest[pos + 2 + end..],
+            None => return true,
+        };
+    }
+    false
+}
+
+/// True when the query carries user search operators a rewrite must preserve.
+/// `--flag` compiler options are not `-term` negations and stay distillable.
+fn has_search_operators(text: &str) -> bool {
+    const OPERATORS: &[&str] = &[
+        "site:",
+        "filetype:",
+        "inurl:",
+        "intitle:",
+        "intext:",
+        "before:",
+        "after:",
+    ];
+    let lower = text.to_ascii_lowercase();
+    OPERATORS.iter().any(|op| lower.contains(op))
+        || has_phrase_quotes(text)
+        || text.split_whitespace().any(|token| {
+            token.strip_prefix('-').is_some_and(|rest| {
+                !rest.starts_with('-') && rest.starts_with(|c: char| c.is_alphanumeric())
+            })
+        })
+}
+
 /// Distills a verbose natural-language question into <=6 keyword terms for fallback.
 fn distill_nl_query(query: &str) -> Option<String> {
     let trimmed = query.trim();
-    if trimmed.is_empty() || trimmed.contains('"') || trimmed.contains("site:") {
+    if trimmed.is_empty() || trimmed.contains('"') || has_search_operators(trimmed) {
         return None;
     }
     let word_count = trimmed.split_whitespace().count();
@@ -314,8 +453,25 @@ fn distill_nl_query(query: &str) -> Option<String> {
         .filter(|&c| matches!(c as u32, 0x3040..=0x30ff | 0x3400..=0x9fff | 0xac00..=0xd7ff))
         .count();
     let looks_long_nl = word_count >= 7
-        || (cjk_chars >= 18
+        || (cjk_chars >= 16
             && [
+                "したい",
+                "知りたい",
+                "調べたい",
+                "表す",
+                "示す",
+                "取得",
+                "変換",
+                "操作",
+                "確認",
+                "設定",
+                "一覧",
+                "原因",
+                "理由",
+                "名前",
+                "項目",
+                "関数",
+                "定数",
                 "方法",
                 "どうやって",
                 "ですか",
@@ -326,6 +482,11 @@ fn distill_nl_query(query: &str) -> Option<String> {
                 "違い",
                 "？",
                 "?",
+                "について",
+                "エラー",
+                "まとめ",
+                "構文",
+                "コマンド",
             ]
             .iter()
             .any(|cue| trimmed.contains(cue)));
@@ -333,45 +494,146 @@ fn distill_nl_query(query: &str) -> Option<String> {
         return None;
     }
     const QUESTION_STOP: &[&str] = &[
-        "how", "what", "why", "when", "where", "which", "who", "does", "do", "can", "could",
-        "should", "would", "is", "are", "was", "were", "the", "a", "an", "to", "in", "of", "for",
-        "with", "on", "at", "by", "from", "about", "into", "between", "using", "use", "work",
-        "works", "best", "way", "ways", "please", "explain", "tell", "me",
+        "how",
+        "what",
+        "why",
+        "when",
+        "where",
+        "which",
+        "who",
+        "does",
+        "do",
+        "can",
+        "could",
+        "should",
+        "would",
+        "is",
+        "are",
+        "was",
+        "were",
+        "the",
+        "a",
+        "an",
+        "to",
+        "in",
+        "of",
+        "for",
+        "with",
+        "on",
+        "at",
+        "by",
+        "from",
+        "about",
+        "into",
+        "between",
+        "using",
+        "use",
+        "work",
+        "works",
+        "best",
+        "way",
+        "ways",
+        "please",
+        "explain",
+        "tell",
+        "me",
+        "make",
+        "all",
+        "every",
+        "automatically",
+        "after",
+        "until",
+        "surrounding",
+        "command",
+        "define",
+        "efficiently",
+        "and",
     ];
     let mut kept: Vec<String> = Vec::new();
-    let max_base = if cjk_chars >= 6 { 4 } else { 6 };
-    for term in crate::results::query_terms(trimmed) {
-        if term.chars().count() < 2
-            || QUESTION_STOP.contains(&term.as_str())
-            || kept.iter().any(|known| known == &term)
-        {
-            continue;
+    let lower = trimmed.to_lowercase();
+    if cjk_chars >= 6 {
+        // 1. Keep ASCII product/protocol/API tokens first (e.g. elasticsearch, curl, go, tls).
+        let mut ascii_run = String::new();
+        let flush_ascii = |run: &mut String, kept: &mut Vec<String>| {
+            let trimmed_tok = run
+                .trim_start_matches(|c: char| !c.is_ascii_alphanumeric() && c != '.')
+                .trim_end_matches(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '+' | '#'));
+            // Only keep leading dot for `.net`; strip punctuation from all other tokens.
+            let tok = if trimmed_tok.starts_with('.') && trimmed_tok != ".net" {
+                trimmed_tok.trim_start_matches('.')
+            } else {
+                trimmed_tok
+            };
+            if tok.len() >= 2
+                && tok.bytes().any(|b| b.is_ascii_alphanumeric())
+                && !QUESTION_STOP.contains(&tok)
+                && !kept.iter().any(|known| known.eq_ignore_ascii_case(tok))
+                && kept.len() < 4
+            {
+                kept.push(tok.to_string());
+            }
+            run.clear();
+        };
+        for ch in lower.chars() {
+            if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '+' | '#' | '-' | '_') {
+                ascii_run.push(ch);
+            } else if !ascii_run.is_empty() {
+                flush_ascii(&mut ascii_run, &mut kept);
+            }
         }
-        kept.push(term);
-        if kept.len() >= max_base {
-            break;
+        if !ascii_run.is_empty() {
+            flush_ascii(&mut ascii_run, &mut kept);
         }
-    }
-    // Append up to two English concept aliases for Japanese prose queries so
-    // English-primary indexes can match translated technical terms.
-    if cjk_chars >= 6 && kept.len() < 6 {
-        let lower = trimmed.to_lowercase();
+        // 2. Append up to three English concept aliases for CJK technical concepts so
+        // English-primary indexes and doc_catalog match translated prose.
         let mut added_en = 0usize;
         for group in crate::query::CONCEPTS
             .iter()
             .chain(crate::query::TECH_CONCEPTS)
         {
-            if added_en >= 2 || kept.len() >= 6 {
+            if added_en >= 3 || kept.len() >= 5 {
                 break;
             }
             if group
                 .iter()
                 .any(|&alias| !alias.is_ascii() && lower.contains(alias))
-                && let Some(&en) = group.iter().find(|&&alias| alias.is_ascii())
+                && let Some(&en) = group
+                    .iter()
+                    .find(|&&alias| alias.is_ascii() && !alias.contains(' '))
                 && !kept.iter().any(|known| known.eq_ignore_ascii_case(en))
             {
                 kept.push(en.to_string());
                 added_en += 1;
+            }
+        }
+        // 3. Fill remaining slots with focused Katakana/Kanji technical nouns.
+        for noun in extract_ja_technical_nouns(trimmed) {
+            if kept.len() >= 6 {
+                break;
+            }
+            if !kept.iter().any(|known| known == &noun) {
+                kept.push(noun);
+            }
+        }
+    } else {
+        // `query_terms` sorts its output alphabetically, which drops the tail
+        // terms of the original query; take tokens in their spoken order.
+        let mut seen = std::collections::HashSet::new();
+        for token in trimmed.split_whitespace() {
+            for term in crate::results::query_terms(token) {
+                if term.chars().count() < 2
+                    || QUESTION_STOP.contains(&term.as_str())
+                    || !seen.insert(term.clone())
+                {
+                    continue;
+                }
+                kept.push(term);
+                if kept.len() >= 6 {
+                    break;
+                }
+            }
+            if kept.len() >= 6 {
+                break;
             }
         }
     }
@@ -380,6 +642,353 @@ fn distill_nl_query(query: &str) -> Option<String> {
     }
     let distilled = kept.join(" ");
     (distilled != trimmed && distilled.len() <= trimmed.len() + 24).then_some(distilled)
+}
+
+/// Sanitizes an external translation output and rejects operator injection.
+fn sanitize_translated_query(raw: &str) -> Option<String> {
+    let line = raw
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())?
+        .trim_matches(|c: char| matches!(c, '"' | '\'' | '`'))
+        .trim();
+    if line.is_empty()
+        || line.len() > MAX_TRANSLATED_QUERY_BYTES
+        || line.chars().any(char::is_control)
+        || has_search_operators(line)
+        || line.chars().any(|c| matches!(c, '(' | ')' | '|' | '*'))
+    {
+        return None;
+    }
+    // Reject Boolean operators and provider `op:value` directives (keeping `std::sync`).
+    for token in line.split_whitespace() {
+        if matches!(token, "AND" | "OR" | "NOT") {
+            return None;
+        }
+        if let Some((prefix, rest)) = token.split_once(':')
+            && !prefix.is_empty()
+            && !rest.starts_with(':')
+            && !rest.is_empty()
+            && prefix.bytes().all(|b| b.is_ascii_alphabetic())
+        {
+            return None;
+        }
+    }
+    let non_space = line.chars().filter(|c| !c.is_whitespace()).count();
+    let ascii_non_space = line
+        .chars()
+        .filter(|c| !c.is_whitespace() && c.is_ascii())
+        .count();
+    if non_space == 0 || ascii_non_space * 10 < non_space * 7 {
+        return None;
+    }
+    let ascii_words = line
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| w.len() >= 2)
+        .count();
+    (ascii_words >= 2).then(|| line.to_string())
+}
+
+/// Words a canonical diagnostic query may keep, product prefix included.
+const DIAGNOSTIC_QUERY_WORDS: usize = 10;
+
+/// Japanese `tsc` wording that only a real diagnostic contains.
+///
+/// Topic words alone (`ジェネリック`, `tsconfig`) are ordinary questions and
+/// must not trigger a rewrite.
+const TS_DIAGNOSTIC_TRIGGERS: &[&str] = &[
+    "error TS",
+    "型 '",
+    "' 型",
+    "プロパティ '",
+    "名前 '",
+    "モジュール '",
+    "ジェネリック型 '",
+    "割り当てることはできません",
+    "オーバーロードはありません",
+    "ジェネリックではありません",
+    "型のインスタンス化は非常に深く",
+    "オブジェクト リテラルは既知のプロパティ",
+    "spread 型はオブジェクトの種類",
+    "演算子のオペランドは",
+    "JSX タグには",
+    "型のみのインポート",
+    "型のみを参照しますが",
+    "型の注釈として使用するつもり",
+    "プライベート メソッド '",
+    "クラス フィールド '",
+    "静的プロパティ '",
+    "コンストラクター関数 '",
+    "値ではなく参照でオブジェクトを比較",
+    "重複していないため",
+    "'lib' コンパイラ オプション",
+    "型定義ファイルが見つかりません",
+    "の型引数に",
+    "--downlevelIteration",
+    "次のプロパティがありません",
+];
+
+/// Compiler-option identifiers kept verbatim in a `tsc` canonical query.
+const TS_OPTION_TOKENS: &[&str] = &[
+    "tsconfig",
+    "lib",
+    "dom",
+    "types",
+    "target",
+    "downlevelIteration",
+    "moduleResolution",
+    "nodenext",
+    "paths",
+    "isolatedModules",
+    "jsx",
+    "react/jsx-runtime",
+    "Promise",
+    "super",
+    "delete",
+    "spread",
+    "Function.name",
+];
+
+/// Canonical English query for a compiler or runtime diagnostic pasted raw.
+///
+/// Such a paste names no product, so the engines and the dense catalog would
+/// answer it with noise. Ordinary queries return `None`.
+fn distill_compiler_diagnostic(text: &str) -> Option<String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() || has_search_operators(trimmed) {
+        return None;
+    }
+    distill_rust_diagnostic(trimmed)
+        .or_else(|| distill_python_diagnostic(trimmed))
+        .or_else(|| distill_typescript_diagnostic(trimmed))
+}
+
+/// `rustc` output -> `Rust <error family>`; the code alone still names a doc.
+fn distill_rust_diagnostic(text: &str) -> Option<String> {
+    let lower = text.to_ascii_lowercase();
+    let code = rust_error_code(text);
+    let moved = lower.contains("borrow of moved value") || lower.contains("value moved here");
+    let lifetime = lower.contains("borrowed value does not live")
+        || (lower.contains("does not live long enough")
+            && (code.is_some()
+                || lower.contains("borrowed")
+                || lower.contains("lifetime")
+                || text.contains('\'')));
+    let mutable = lower.contains("cannot borrow") && lower.contains("as mutable");
+    if code.is_none() && !moved && !lifetime && !mutable {
+        return None;
+    }
+    let mut parts: Vec<&str> = Vec::new();
+    if moved {
+        parts.push("borrow of moved value");
+    }
+    if lifetime {
+        parts.push("lifetime does not live long enough");
+    }
+    if mutable {
+        parts.push("mutable borrow");
+    }
+    if let Some(code) = code {
+        parts.push(code);
+    }
+    let query = join_canonical("Rust", &parts);
+    (query.split_whitespace().count() > 1).then_some(query)
+}
+
+/// The `E0xxx` code of the first `rustc` error, e.g. `E0382`.
+fn rust_error_code(text: &str) -> Option<&str> {
+    let start = text.find("error[E0")? + "error[".len();
+    let rest = text.get(start..)?;
+    let end = rest.find(']')?;
+    let code = rest.get(..end)?;
+    code.strip_prefix('E')
+        .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
+        .then_some(code)
+}
+
+/// Python traceback -> `Python <failing call>`; quoted type names are dropped.
+fn distill_python_diagnostic(text: &str) -> Option<String> {
+    const MARKERS: &[&str] = &[
+        "AttributeError:",
+        "ModuleNotFoundError:",
+        "ValueError:",
+        "KeyError:",
+        "TypeError:",
+    ];
+    let (pos, marker) = MARKERS
+        .iter()
+        .filter_map(|&m| text.rfind(m).map(|pos| (pos, m)))
+        .max_by_key(|&(pos, _)| pos)?;
+    if contains_word(text, "python") {
+        return None;
+    }
+    if marker == "TypeError:" {
+        let lower = text.to_ascii_lowercase();
+        let is_js = lower.contains("cannot read propert")
+            || lower.contains("is not a function")
+            || lower.contains("undefined");
+        let is_py = text.contains("Traceback")
+            || text.contains("File \"")
+            || lower.contains(".py")
+            || lower.contains("positional argument")
+            || lower.contains("unhashable type")
+            || lower.contains("nonetype")
+            || lower.contains("object is not");
+        if is_js || !is_py {
+            return None;
+        }
+    }
+    let tail = text.get(pos..)?.lines().next().unwrap_or_default().trim();
+    let phrase = strip_quoted(tail);
+    let query = join_canonical("Python", &[phrase.trim()]);
+    (query.split_whitespace().count() > 1).then_some(query)
+}
+
+/// Japanese `tsc` diagnostic -> `TypeScript <handbook concept>`.
+fn distill_typescript_diagnostic(text: &str) -> Option<String> {
+    const OTHER_LANGUAGES: &[&str] = &[
+        "rust", "java", "kotlin", "swift", "python", "ruby", "php", "scala", "haskell", "dart",
+        "golang",
+    ];
+    // Japanese tsc output is CJK prose wrapped around ASCII identifiers.
+    if cjk_char_count(text) < 6
+        || !TS_DIAGNOSTIC_TRIGGERS.iter().any(|cue| text.contains(cue))
+        || OTHER_LANGUAGES.iter().any(|lang| contains_word(text, lang))
+    {
+        return None;
+    }
+    let mut parts: Vec<&str> = Vec::new();
+    let tsconfig = text.contains("tsconfig")
+        || text.contains("コンパイラ オプション")
+        || text.contains("型定義ファイル")
+        || text.contains("ノードの型定義")
+        || text.contains("--downlevelIteration")
+        || text.contains("--target");
+    if tsconfig {
+        parts.push("tsconfig");
+        if contains_word(text, "lib") || text.contains("ターゲット ライブラリ") {
+            parts.push("lib");
+        }
+        if text.contains("型定義") || contains_word(text, "types") || text.contains("@types") {
+            parts.push("types");
+        }
+        if text.contains("--target") || text.contains("--downlevelIteration") {
+            parts.push("target");
+        }
+    }
+    if text.contains("ジェネリック")
+        || text.contains("型引数")
+        || text.contains("型のインスタンス化")
+    {
+        parts.push("generics type parameters");
+    }
+    if text.contains("オブジェクト リテラル")
+        || text.contains("既知のプロパティ")
+        || text.contains("spread 型")
+        || text.contains("次のプロパティがありません")
+        || (text.contains("プロパティ '")
+            && (text.contains("存在しません")
+                || text.contains("ありません")
+                || text.contains("必須")))
+    {
+        parts.push("object types property");
+    }
+    if text.contains("オーバーロード") {
+        parts.push("functions overloads");
+    }
+    if text.contains("プライベート メソッド")
+        || text.contains("プライベート プロパティ")
+        || text.contains("クラス フィールド")
+        || text.contains("静的プロパティ")
+        || text.contains("コンストラクター")
+    {
+        parts.push("classes");
+    }
+    if text.contains("重複がないため")
+        || text.contains("重複していないため")
+        || text.contains("値ではなく参照")
+        || text.contains("常に 'true'")
+    {
+        parts.push("narrowing");
+    }
+    if text.contains("モジュール '")
+        || text.contains("JSX タグ")
+        || text.contains("型のみのインポート")
+        || text.contains("moduleResolution")
+    {
+        parts.push("modules");
+    }
+    // A missing name only means "everyday types" when no config option explains it.
+    if !tsconfig
+        && ((text.contains("名前 '") && text.contains("見つかりません"))
+            || text.contains("割り当てることはできません")
+            || text.contains("型のみを参照")
+            || text.contains("型の注釈")
+            || text.contains("存在していません"))
+    {
+        parts.push("everyday types");
+    }
+    for &token in TS_OPTION_TOKENS {
+        if contains_word(text, token) {
+            parts.push(token);
+        }
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    let query = join_canonical("TypeScript", &parts);
+    (query.split_whitespace().count() > 1).then_some(query)
+}
+
+/// Joins canonical parts into one query: deduplicated, whitespace-normalized,
+/// capped so a long diagnostic never becomes a paragraph.
+fn join_canonical(prefix: &str, parts: &[&str]) -> String {
+    let mut words: Vec<&str> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for word in std::iter::once(prefix)
+        .chain(parts.iter().copied())
+        .flat_map(str::split_whitespace)
+    {
+        let word = word.trim_matches(|c: char| !c.is_alphanumeric());
+        if word.is_empty() || !seen.insert(word.to_lowercase()) {
+            continue;
+        }
+        words.push(word);
+        if words.len() == DIAGNOSTIC_QUERY_WORDS {
+            break;
+        }
+    }
+    words.join(" ")
+}
+
+/// Case-insensitive ASCII word match, so `lib` never hits an identifier fragment.
+fn contains_word(haystack: &str, needle: &str) -> bool {
+    let haystack = haystack.to_lowercase();
+    let needle = needle.to_lowercase();
+    haystack.match_indices(&needle).any(|(start, _)| {
+        let end = start + needle.len();
+        let before = haystack
+            .get(..start)
+            .and_then(|head| head.chars().next_back());
+        let after = haystack.get(end..).and_then(|tail| tail.chars().next());
+        before.is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_')
+            && after.is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_')
+    })
+}
+
+/// Drops quoted spans: they name the reporter's identifiers, not the docs.
+fn strip_quoted(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut open: Option<char> = None;
+    for c in text.chars() {
+        match open {
+            Some(quote) if c == quote => open = None,
+            Some(_) => {}
+            None if matches!(c, '\'' | '"' | '`') => open = Some(c),
+            None => out.push(c),
+        }
+    }
+    out
 }
 
 /// Bounded in-memory cache of assembled search responses for identical repeat queries.
@@ -487,6 +1096,8 @@ fn response_cache_key(
         "safe": request.safesearch,
         "page": request.pageno,
         "mode": format!("{mode:?}"),
+        // Implicit and explicit requests report different response fields.
+        "explicit_mode": request.mode.is_some(),
         "inc": request.include_domains,
         "exc": request.exclude_domains,
         "max": request.max_results,
@@ -499,6 +1110,14 @@ fn response_cache_key(
 }
 
 impl Eligibility {
+    fn has_two_web_sources(&self) -> bool {
+        self.external_non_wiki_engines
+            .iter()
+            .filter(|name| is_general_web_engine(name))
+            .nth(1)
+            .is_some()
+    }
+
     fn observe(
         &mut self,
         outcome: &EngineOutcome,
@@ -508,6 +1127,8 @@ impl Eligibility {
     ) -> bool {
         use crate::results::{Template, dedup_key, domain_matches, host_of, unwrap_redirect};
         let wiki = is_wikimedia_engine(&outcome.engine);
+        let web = is_general_web_engine(&outcome.engine);
+        let mut reached = false;
         for item in outcome.items.iter().flatten() {
             let EngineItem::Result(result) = item else {
                 continue;
@@ -545,7 +1166,15 @@ impl Eligibility {
                         .insert(outcome.engine.clone());
                 }
             }
-            self.urls.insert(dedup_key(&url));
+            let key = dedup_key(&url);
+            if web {
+                let first = self
+                    .web_urls
+                    .entry(key.clone())
+                    .or_insert_with(|| outcome.engine.clone());
+                self.web_consensus |= *first != outcome.engine;
+            }
+            self.urls.insert(key);
             let enough_sources = if !request.is_general_search() {
                 true
             } else if require_two_non_wiki {
@@ -556,11 +1185,10 @@ impl Eligibility {
             } else {
                 self.non_wiki
             };
-            if self.urls.len() >= target.max(1) && enough_sources {
-                return true;
-            }
+            // Keep scanning: web counts and consensus need every item.
+            reached |= self.urls.len() >= target.max(1) && enough_sources;
         }
-        false
+        reached
     }
 }
 
@@ -686,6 +1314,7 @@ pub struct Searcher {
     embed_client: OnceLock<Result<reqwest::Client, String>>,
     /// Checked, bounded page fetcher shared by optional raw-content requests.
     pub page_reader: crate::fetch::PageReader,
+    host_canonicalizer: Arc<crate::canonical_host::HostCanonicalizer>,
     pub cache: Arc<Cache>,
     response_cache: ResponseCache,
     pub states: Arc<EngineStates>,
@@ -695,6 +1324,8 @@ pub struct Searcher {
     pub local_index: IndexHandle,
     /// The Wikipedia index built from the dump, when configured.
     pub wiki_index: IndexHandle,
+    /// Prebuilt dense vectors of the doc catalog, when a file is configured.
+    catalog_vectors: Arc<std::sync::RwLock<Option<Arc<crate::localindex::vector::VectorStore>>>>,
     index_reload: std::sync::Mutex<()>,
     /// Permits of `research.max_concurrency`, shared by HTTP and every MCP session.
     pub research_slots: Arc<tokio::sync::Semaphore>,
@@ -748,10 +1379,169 @@ const SCIENCE_SOFT_WAIT: Duration = Duration::from_millis(1_450);
 /// When a general search filled by other sources stops expecting web engines.
 const WIKI_ONLY_SOFT_WAIT: Duration = Duration::from_millis(700);
 const WIKI_ONLY_GRACE: Duration = Duration::from_millis(200);
+const WEB_QUORUM_GRACE: Duration = Duration::from_millis(75);
+/// Tail while a query that asks for Wikipedia still awaits its answer.
+const WIKI_PENDING_GRACE: Duration = Duration::from_millis(450);
+/// Bounded grace for explicit Wikipedia queries so slow replies cannot hang.
+const EXPLICIT_WIKI_PENDING_GRACE: Duration = Duration::from_millis(800);
+/// Tail while long natural-language prose awaits a neural/semantic web engine.
+const NEURAL_PROSE_GRACE: Duration = Duration::from_millis(550);
+const OFFICIAL_QUORUM_GRACE: Duration = Duration::from_millis(120);
+/// Tail once the catalog or cross-engine agreement backs the web replies.
+const CONFIDENT_QUORUM_GRACE: Duration = Duration::from_millis(35);
+/// Tail for non-web stragglers after every web engine has replied.
+const WEB_DRAINED_GRACE: Duration = Duration::from_millis(80);
+/// Tail for a routed specialist that outlives the primary engines.
+const ROUTED_SIDE_GRACE: Duration = Duration::from_millis(750);
+/// Tail for a distilled prose companion that outlives the primary engines.
+const COMPANION_SIDE_GRACE: Duration = Duration::from_millis(120);
+/// Tail for a neural-translated companion running beside Wave 1.
+const TRANSLATE_COMPANION_GRACE: Duration = Duration::from_millis(500);
+/// Maximum translated query length accepted from an external translator.
+const MAX_TRANSLATED_QUERY_BYTES: usize = 240;
+
+/// Longest wait for Keenable host probes before results are closed.
+const HOST_CANON_WAIT: Duration = Duration::from_millis(160);
+const PUBLIC_HOST_CANON_WAIT: Duration = Duration::from_millis(520);
+const HOST_PROBE_TIMEOUT: Duration = Duration::from_millis(850);
+const HOST_PROBE_LIMIT: usize = 4;
+const HOST_PROBE_PRIORITY_LIMIT: usize = 2;
+
+fn is_public_institution_bare_host(host: &str) -> bool {
+    let labels: Vec<&str> = host.split('.').collect();
+    if host == "gov.uk"
+        || [".go.jp", ".or.jp", ".ac.jp", ".gov.uk", ".go.kr"]
+            .iter()
+            .any(|suffix| host.ends_with(suffix))
+    {
+        return labels.len() <= 4;
+    }
+    if host.ends_with(".gov") || host.ends_with(".int") {
+        if labels.len() == 2 {
+            return true;
+        }
+        // Only short agency-acronym subdomains (e.g. nhc.noaa.gov) redirect to www.;
+        // descriptive subdomains (earthquake.usgs.gov, science.nasa.gov, iris.who.int) stay bare.
+        return labels.len() == 3
+            && labels[0].len() <= 4
+            && !matches!(
+                labels[0],
+                "iris" | "data" | "news" | "help" | "blog" | "docs"
+            );
+    }
+    false
+}
+
+fn is_eligible_arxiv_abs_url(url: &str, request: &SearchRequest) -> bool {
+    let Ok(parsed) = url::Url::parse(url) else {
+        return false;
+    };
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return false;
+    }
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    (host.eq_ignore_ascii_case("arxiv.org") || host.eq_ignore_ascii_case("www.arxiv.org"))
+        && parsed.path().starts_with("/abs/")
+        && parsed.path().len() > "/abs/".len()
+        && crate::results::domain_allowed(url, &request.include_domains, &request.exclude_domains)
+}
+
+fn is_eligible_wikipedia_subject_url(
+    query: &str,
+    url: &str,
+    expected_host: &str,
+    request: &SearchRequest,
+) -> bool {
+    let Ok(parsed) = url::Url::parse(url) else {
+        return false;
+    };
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return false;
+    }
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    host.eq_ignore_ascii_case(expected_host)
+        && parsed.path().starts_with("/wiki/")
+        && crate::results::domain_allowed(url, &request.include_domains, &request.exclude_domains)
+        && crate::results::rank::is_exact_wikipedia_subject_url(query, url)
+}
+
+fn web_soft_deadline(request: &SearchRequest, start: Instant, hard: Instant, ms: u64) -> Instant {
+    if ms == 0
+        || request.timeout_limit.is_some()
+        || !request.is_general_search()
+        || request.strategy != crate::settings::SearchStrategy::Parallel
+    {
+        return hard;
+    }
+    start
+        .checked_add(Duration::from_millis(ms))
+        .unwrap_or(hard)
+        .min(hard)
+}
+
+fn host_probe_wait(official: bool, catalog: bool, cap_ms: u64) -> Duration {
+    if official {
+        return HOST_CANON_WAIT;
+    }
+    let wait = if catalog {
+        Duration::from_millis(90)
+    } else {
+        HOST_CANON_WAIT
+    };
+    wait.min(Duration::from_millis(cap_ms))
+}
+
+/// Hosts already probed by this search, priority top-result probes, and background probes.
+#[derive(Default)]
+struct HostProbes {
+    seen: std::collections::HashSet<String>,
+    priority: tokio::task::JoinSet<()>,
+    background: tokio::task::JoinSet<()>,
+    has_public_bare: bool,
+    has_domestic_jp_bare: bool,
+    has_bare_org: bool,
+    has_wiki_redirect: bool,
+    top_bare_host: Option<String>,
+}
 
 /// Extra time for a local index on a cold disk cache.
 const INDEX_GRACE: Duration = Duration::from_millis(400);
 const LOCAL_PAGE_SIZE: usize = 20;
+/// Catalog vectors kept per query, counted over the named-host rows only.
+const CATALOG_VECTOR_TOP_K: usize = 24;
+/// Dense catalog retrieval runs beside the engines and never extends the wait.
+const CATALOG_EMBEDDING_BUDGET: Duration = Duration::from_millis(450);
+/// Cosine floor for hits of a project the query names.
+const CATALOG_NAMED_MIN_COSINE: f32 = 0.85;
+/// Score spread allowed around the best named hit.
+const CATALOG_NAMED_SPREAD: f32 = 0.025;
+/// Named-project hits kept after the gate.
+const CATALOG_NAMED_MAX_HITS: usize = 3;
+
+/// Opens the optional prebuilt catalog vectors; `None` on absence or error.
+fn open_catalog_vectors(path: &str) -> Option<Arc<crate::localindex::vector::VectorStore>> {
+    if path.is_empty() {
+        return None;
+    }
+    match crate::localindex::vector::VectorStore::open_path(std::path::Path::new(path)) {
+        Ok(Some(store)) if !store.is_empty() => {
+            // Warm the catalog and URL lookup map only when vectors are active.
+            crate::engines::doc_catalog::warm();
+            Some(Arc::new(store))
+        }
+        Ok(_) => None,
+        Err(error) => {
+            // Fail-open: an unreadable file disables the feature, not the search.
+            tracing::warn!(%error, path, "catalog vectors are unreadable");
+            None
+        }
+    }
+}
+
 static INDEX_SEARCH_SLOTS: std::sync::LazyLock<Arc<tokio::sync::Semaphore>> =
     std::sync::LazyLock::new(|| Arc::new(tokio::sync::Semaphore::new(4)));
 
@@ -784,6 +1574,70 @@ async fn bounded_index_search(
         hybrid_query,
     } = query;
     let index = Arc::clone(index);
+    bounded_local_task(deadline, move || {
+        let std::ops::Range { start, end } = window;
+        let end = if end <= crate::localindex::MAX_SEARCH_WINDOW {
+            end.saturating_add(1)
+                .min(crate::localindex::MAX_SEARCH_WINDOW)
+        } else {
+            end
+        };
+        if let Some((query_vec, alpha)) = hybrid_query
+            && start == 0
+            && include_domains.is_empty()
+            && exclude_domains.is_empty()
+            && index.has_vectors()
+        {
+            match index.search_hybrid_vector(&text, Some(&query_vec), end, alpha) {
+                Ok(hits) => return (true, Ok(hits)),
+                Err(error) => {
+                    tracing::warn!(%error, "hybrid vector search failed; falling back to BM25");
+                }
+            }
+        }
+        (
+            false,
+            index.search_range(&text, start..end, &include_domains, &exclude_domains, loose),
+        )
+    })
+    .await
+}
+
+fn local_references(
+    text: &str,
+    include: &[String],
+    exclude: &[String],
+) -> Result<Vec<Hit>, String> {
+    let mut items: Vec<_> = crate::engines::resolver::resolve_identifiers(text)
+        .into_iter()
+        .map(EngineItem::Result)
+        .collect();
+    let canonical = distill_compiler_diagnostic(text);
+    let catalog =
+        crate::engines::doc_catalog::lookup(canonical.as_deref().unwrap_or(text), include, exclude)
+            .map_err(|error| error.to_string())?;
+    items.extend(catalog);
+    Ok(items
+        .into_iter()
+        .filter_map(|item| {
+            let EngineItem::Result(result) = item else {
+                return None;
+            };
+            crate::results::domain_allowed(&result.url, include, exclude).then_some(Hit {
+                url: result.url,
+                title: result.title,
+                snippet: result.content,
+                score: 0.0,
+                semantic: None,
+            })
+        })
+        .collect())
+}
+
+async fn bounded_local_task(
+    deadline: Instant,
+    search: impl FnOnce() -> (bool, Result<Vec<Hit>, String>) + Send + 'static,
+) -> (bool, Result<Vec<Hit>, IndexFailure>) {
     let expires = tokio::time::Instant::from_std(deadline + INDEX_GRACE);
     let permit =
         match tokio::time::timeout_at(expires, Arc::clone(&INDEX_SEARCH_SLOTS).acquire_owned())
@@ -820,30 +1674,7 @@ async fn bounded_index_search(
     }
     let task = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        let std::ops::Range { start, end } = window;
-        let end = if end <= crate::localindex::MAX_SEARCH_WINDOW {
-            end.saturating_add(1)
-                .min(crate::localindex::MAX_SEARCH_WINDOW)
-        } else {
-            end
-        };
-        if let Some((query_vec, alpha)) = hybrid_query
-            && start == 0
-            && include_domains.is_empty()
-            && exclude_domains.is_empty()
-            && index.has_vectors()
-        {
-            match index.search_hybrid_vector(&text, Some(&query_vec), end, alpha) {
-                Ok(hits) => return (true, Ok(hits)),
-                Err(error) => {
-                    tracing::warn!(%error, "hybrid vector search failed; falling back to BM25");
-                }
-            }
-        }
-        (
-            false,
-            index.search_range(&text, start..end, &include_domains, &exclude_domains, loose),
-        )
+        search()
     });
     match tokio::time::timeout_at(expires, task).await {
         Ok(Ok((hybrid_rrf, Ok(hits)))) => (hybrid_rrf, Ok(hits)),
@@ -946,6 +1777,67 @@ fn cap_per_host(hits: Vec<Hit>, max: usize) -> Vec<Hit> {
             Some(hit)
         })
         .collect()
+}
+
+/// Drops local-index hits for every other project or release than the query names.
+fn retain_queried_local_hits(query_text: &str, hits: &mut Vec<Hit>) {
+    let expected_hosts = crate::results::rank::canonical_hosts_for_query(query_text);
+    let version = release_cue_version(&query_text.to_lowercase());
+    if expected_hosts.is_none() && version.is_none() {
+        return;
+    }
+    hits.retain(|hit| {
+        if let Some(expected) = expected_hosts
+            && !crate::results::host_of(&hit.url).is_some_and(|host| {
+                // Every host of the named project counts, not only the preferred one.
+                expected
+                    .iter()
+                    .any(|domain| crate::results::domain_matches(&host, domain))
+            })
+        {
+            return false;
+        }
+        version.as_ref().is_none_or(|version| {
+            contains_version(&hit.url, version)
+                || contains_version(&hit.title, version)
+                || contains_version(&hit.snippet, version)
+        })
+    });
+}
+
+/// Digit-bounded version check so `3.1` never matches `3.10` or `13.1`.
+fn contains_version(haystack: &str, version: &str) -> bool {
+    let bytes = haystack.as_bytes();
+    haystack.match_indices(version).any(|(start, _)| {
+        let end = start + version.len();
+        let left_ok = start == 0 || !bytes[start - 1].is_ascii_digit();
+        let right_ok = end == bytes.len() || !bytes[end].is_ascii_digit();
+        left_ok && right_ok
+    })
+}
+
+/// The release version a release-notes query asks about, when it names one.
+fn release_cue_version(lower: &str) -> Option<String> {
+    const CUES: &[&str] = &[
+        "release notes",
+        "what is new",
+        "whatsnew",
+        "changelog",
+        "新機能",
+        "リリースノート",
+    ];
+    if !CUES.iter().any(|cue| lower.contains(cue)) {
+        return None;
+    }
+    lower.split_whitespace().find_map(|word| {
+        let token = word.trim_matches(|c: char| !c.is_alphanumeric());
+        let version = token.strip_prefix('v').unwrap_or(token);
+        (version.contains('.')
+            && version
+                .split('.')
+                .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit())))
+        .then(|| version.to_string())
+    })
 }
 
 /// What one local index returned, trimmed to the hits that get merged.
@@ -1058,11 +1950,19 @@ impl Searcher {
             &settings.search.wikipedia_index_path,
         )
         .handles();
+        let catalog_vectors = std::sync::Arc::new(std::sync::RwLock::new(open_catalog_vectors(
+            &settings.search.catalog_vectors_path,
+        )));
+        let host_canonicalizer = Arc::new(crate::canonical_host::HostCanonicalizer::new(
+            &settings.outgoing,
+        ));
         Ok(Self {
             embed_client: OnceLock::new(),
             page_reader,
+            host_canonicalizer,
             local_index,
             wiki_index,
+            catalog_vectors,
             index_reload: std::sync::Mutex::new(()),
             research_slots: research_slots(&settings),
             plugins: Arc::new(PluginManager::from_settings(&settings)),
@@ -1102,6 +2002,11 @@ impl Searcher {
             .snapshot
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = next;
+        *self
+            .catalog_vectors
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+            open_catalog_vectors(&search.catalog_vectors_path);
         self.response_cache.clear();
     }
 
@@ -1140,12 +2045,23 @@ impl Searcher {
         container
     }
 
-    fn merge_index_hits(&self, container: &mut ResultContainer, source: &str, hits: Vec<Hit>) {
-        let source_weight = if source == "wikipedia_index" {
+    fn merge_index_hits(
+        &self,
+        container: &mut ResultContainer,
+        source: &str,
+        hits: Vec<Hit>,
+        weight_cap: Option<f64>,
+    ) {
+        let mut source_weight = if source == "local_references" {
+            2.4
+        } else if source == "wikipedia_index" {
             self.settings.search.wikipedia_index_weight
         } else {
             self.settings.search.local_index_weight
         };
+        if let Some(cap) = weight_cap {
+            source_weight = source_weight.min(cap);
+        }
         let weights = semantic_weights(&hits);
         let items = hits
             .into_iter()
@@ -1192,7 +2108,7 @@ impl Searcher {
         let mut local = self.result_container(request);
         for (&source, answer) in answers {
             if let Ok(hits) = &answer.hits {
-                self.merge_index_hits(&mut local, source, hits.clone());
+                self.merge_index_hits(&mut local, source, hits.clone(), None);
             }
         }
         if local.main_results().len() < settings.local_first_min_results {
@@ -1665,6 +2581,10 @@ impl Searcher {
             add_if_enabled(engines, "wikipedia any words");
             add_if_enabled(engines, "hatena bookmark");
         }
+        // A factual question is answered by an encyclopedia article in any language.
+        if !technical && !academic && crate::results::rank::is_factual_question(&lower) {
+            add_if_enabled(engines, "wikipedia any words");
+        }
     }
 
     /// Selects top healthy general-web engines for Wave 1 and keeps remaining
@@ -1682,38 +2602,60 @@ impl Searcher {
         const MAX_PRIMARY_WEB: usize = 7;
         const MAX_FALLBACK_WEB: usize = 3;
         const PRIMARY_JA: &[&str] = &[
+            "exa mcp",
             "yahoo japan",
+            "keenable",
+            "fynd",
             "bing",
-            "duckduckgo",
-            "brave",
             "naver",
             "seznam",
-            "yahoo",
             "mwmbl",
+            "duckduckgo",
+            "brave",
+            "yahoo",
         ];
         const PRIMARY_KO: &[&str] = &[
+            "exa mcp",
             "naver",
+            "keenable",
+            "fynd",
             "bing",
-            "duckduckgo",
-            "brave",
             "yahoo japan",
-            "yahoo",
             "seznam",
             "mwmbl",
+            "duckduckgo",
+            "brave",
+            "yahoo",
         ];
         const PRIMARY_EN: &[&str] = &[
+            "exa mcp",
+            "keenable",
+            "fynd",
             "bing",
             "yahoo japan",
+            "seznam",
+            "naver",
+            "mwmbl",
             "duckduckgo",
             "brave",
             "yahoo",
-            "seznam",
-            "naver",
-            "qwant",
-            "mojeek",
-            "mwmbl",
         ];
-        const BACKUP_WEB: &[&str] = &["fynd", "keenable", "quark", "swisscows", "yandex"];
+        // `quark` answers; `swisscows` is currently broken, so it goes last.
+        const BACKUP_WEB: &[&str] = &["quark", "qwant", "mojeek", "yandex", "swisscows"];
+
+        // Avoid querying both the paid Exa API and the free Exa MCP endpoint together.
+        let has_paid_exa = engines.iter().any(|engine| {
+            engine.name().eq_ignore_ascii_case("exaapi")
+                || engine.name().eq_ignore_ascii_case("exa")
+        });
+        let engines: Vec<EngineHandle> = if has_paid_exa {
+            engines
+                .into_iter()
+                .filter(|engine| !engine.name().eq_ignore_ascii_case("exa mcp"))
+                .collect()
+        } else {
+            engines
+        };
 
         let preferred: &[&str] = match understanding.language.as_str() {
             "ja" => PRIMARY_JA,
@@ -1825,6 +2767,7 @@ impl Searcher {
     }
 
     async fn search_inner(&self, mut request: SearchRequest) -> SearchResponse {
+        let search_started = Instant::now();
         Metrics::incr(&self.metrics.searches, 1);
         let context = PluginContext {
             search_query: request.query.query_text(),
@@ -1907,7 +2850,10 @@ impl Searcher {
         let wiki_index = indexes
             .wiki
             .filter(|_| self.index_is_selected(&request, "wikipedia_index", mode));
-        if engines.is_empty() && local_index.is_none() && wiki_index.is_none() {
+        let references = mode == SearchMode::LocalOnly
+            && self.settings.search.local_references
+            && self.index_is_selected(&request, "local_references", mode);
+        if engines.is_empty() && local_index.is_none() && wiki_index.is_none() && !references {
             response.error = Some("no engine selected for this request".to_string());
             return response;
         }
@@ -1916,7 +2862,23 @@ impl Searcher {
         // language pair). Skip those engines before requests and failure
         // accounting instead of reporting an unrelated general query as an
         // engine failure.
-        engines.retain(|engine| engine.is_applicable(&request.query));
+        let mut external_allowed = mode != SearchMode::LocalOnly;
+        // A pasted compiler diagnostic names no product; its canonical form does.
+        // Computed before applicability pruning so `doc catalog` survives it.
+        let diagnostic_query =
+            (external_allowed && request.is_general_search() && !request.site_retry_done)
+                .then(|| distill_compiler_diagnostic(&request.query.query_text()))
+                .flatten();
+        engines.retain(|engine| {
+            if engine.name() == "doc catalog"
+                && let Some(canonical) = diagnostic_query.as_ref()
+            {
+                // The canonical query names the product the paste does not.
+                return engine.is_applicable(&request.query)
+                    || engine.is_applicable(&request.query.with_query(canonical));
+            }
+            engine.is_applicable(&request.query)
+        });
 
         // Adaptive routing: healthiest engines first. Degraded or slow
         // engines stay in the set — as fallback — but move to the back, so
@@ -1939,7 +2901,21 @@ impl Searcher {
         )
         .unwrap_or(Duration::from_millis(100));
         let now = Instant::now();
-        let deadline = now + budget;
+        let hard_deadline = now + budget;
+        let deadline = if self.settings.search.early_stop_grace > 0.0
+            && engines
+                .iter()
+                .any(|engine| is_general_web_engine(engine.name()))
+        {
+            web_soft_deadline(
+                &request,
+                now,
+                hard_deadline,
+                self.settings.search.web_soft_limit_ms,
+            )
+        } else {
+            hard_deadline
+        };
         let single_source = request.is_single_source();
         let local_page_size = if mode == SearchMode::LocalFirst {
             self.settings
@@ -1958,7 +2934,8 @@ impl Searcher {
         } else {
             deadline
         };
-        let use_sidecar = !self.settings.search.embedding_url.is_empty()
+        let use_sidecar = mode != SearchMode::LocalOnly
+            && !self.settings.search.embedding_url.is_empty()
             && self.settings.search.embedding_weight > 0.0
             && local_start == 0
             && request.include_domains.is_empty()
@@ -1988,6 +2965,21 @@ impl Searcher {
                 None
             };
             let mut index_tasks = IndexTasks::new();
+            if references {
+                let text = request.query.query_text();
+                let include = request.include_domains.clone();
+                let exclude = request.exclude_domains.clone();
+                index_tasks.spawn(async move {
+                    let started = Instant::now();
+                    let (_, hits) = bounded_local_task(index_deadline, move || {
+                        let hits = local_references(&text, &include, &exclude)
+                            .map(|hits| hits.into_iter().skip(local_start).collect());
+                        (false, hits)
+                    })
+                    .await;
+                    ("local_references", started.elapsed(), false, hits)
+                });
+            }
             for (source, index, loose) in [
                 ("local_index", local_index, false),
                 ("wikipedia_index", wiki_index, true),
@@ -2041,6 +3033,24 @@ impl Searcher {
         } else {
             self.settings.search.authority_weight
         };
+        let distilled_prose = (request.is_general_search() && !request.site_retry_done)
+            .then(|| distill_nl_query(&query_text))
+            .flatten();
+        let query_terms = match &distilled_prose {
+            Some(distilled) => crate::results::query_terms(distilled),
+            None => crate::results::query_terms(&query_text),
+        };
+        // A one-token catalog match must not outweigh full-text web prose.
+        let cjk_count = query_text
+            .chars()
+            .filter(|&c| matches!(c as u32, 0x3040..=0x30ff | 0x3400..=0x9fff | 0xac00..=0xd7ff))
+            .count();
+        let hiragana_count = query_text
+            .chars()
+            .filter(|&c| ('\u{3040}'..='\u{309f}').contains(&c))
+            .count();
+        let long_cjk_prose = (distilled_prose.is_some() && cjk_count >= 12)
+            || (cjk_count >= 15 && hiragana_count >= 4);
         // Agreement and title/snippet match are merged-result terms: a single
         // pinned engine keeps its own order, exactly like relevance above.
         let ranking = RankingOptions {
@@ -2048,6 +3058,8 @@ impl Searcher {
             authority: authority_weight,
             consensus: if single_source {
                 0.0
+            } else if long_cjk_prose && self.settings.search.consensus_weight > 0.0 {
+                self.settings.search.consensus_weight.max(1.8)
             } else {
                 self.settings.search.consensus_weight
             },
@@ -2057,7 +3069,6 @@ impl Searcher {
                 self.settings.search.text_match_weight
             },
         };
-        let query_terms = crate::results::query_terms(&query_text);
         let close = |container: &mut ResultContainer| {
             container.close_with_understanding(
                 |engine| self.registry.weight_of(engine),
@@ -2070,7 +3081,6 @@ impl Searcher {
         };
         // `local_first` decides about external engines before starting any.
         let mut index_answers = None;
-        let mut external_allowed = mode != SearchMode::LocalOnly;
         if mode == SearchMode::LocalFirst {
             let answers = local.as_mut().await;
             if self.local_answers_suffice(&answers, &request, close) {
@@ -2090,9 +3100,26 @@ impl Searcher {
             self.start_official_entity_lookup(&request, &mut entity_tasks);
         }
         let official_tasks = std::sync::Mutex::new(tokio::task::JoinSet::new());
+        let host_probes = std::sync::Mutex::new(HostProbes::default());
+        let allow_snippet_hosts = self.settings.search.snippet_hosts
+            && request.include_domains.is_empty()
+            && request.exclude_domains.is_empty()
+            && !request.include_raw_content;
         let start_official = |outcome: &EngineOutcome| {
             if let Ok(mut tasks) = official_tasks.lock() {
                 self.start_official_lookup(&request, outcome, &mut tasks);
+            }
+            if external_allowed
+                && !request.site_retry_done
+                && let Ok(mut probes) = host_probes.lock()
+            {
+                self.start_host_probes(
+                    outcome,
+                    allow_snippet_hosts,
+                    &query_text,
+                    &understanding.language,
+                    &mut probes,
+                );
             }
         };
         let main = async {
@@ -2100,8 +3127,14 @@ impl Searcher {
                 crate::settings::SearchStrategy::Parallel
                     if self.settings.search.early_stop_grace > 0.0 =>
                 {
-                    self.run_parallel_bounded(&engines, &request, deadline, &start_official)
-                        .await
+                    self.run_parallel_bounded(
+                        &engines,
+                        &request,
+                        hard_deadline,
+                        &start_official,
+                        Eligibility::default(),
+                    )
+                    .await
                 }
                 crate::settings::SearchStrategy::Parallel => {
                     futures::future::join_all(engines.iter().map(|engine| async {
@@ -2116,25 +3149,248 @@ impl Searcher {
                 }
             }
         };
-        let extra =
-            async {
-                match &routed {
-                    Some((routed_engines, routed_request)) => {
-                        futures::future::join_all(routed_engines.iter().map(|engine| {
-                            self.run_engine_catching(engine, routed_request, deadline)
-                        }))
-                        .await
+        // Retain fast routed replies without letting a hanging specialist stall early-stop.
+        let extra_collector = std::sync::Mutex::new(Vec::<EngineOutcome>::new());
+        let extra = async {
+            if let Some((routed_engines, routed_request)) = &routed {
+                let routed_deadline = if self.settings.search.web_soft_limit_ms > 0 {
+                    hard_deadline
+                } else {
+                    deadline
+                };
+                futures::future::join_all(routed_engines.iter().map(|engine| async {
+                    let outcome = self
+                        .run_engine_catching(engine, routed_request, routed_deadline)
+                        .await;
+                    if let Ok(mut collected) = extra_collector.lock() {
+                        collected.push(outcome);
                     }
-                    None => Vec::new(),
-                }
-            };
+                }))
+                .await;
+            }
+        };
         let indexes = async {
             match index_answers {
                 Some(answers) => answers,
                 None => local.await,
             }
         };
-        let (mut outcomes, extra_outcomes, index_answers) = futures::join!(main, extra, indexes);
+        // Dense catalog retrieval rides along with the engines only when
+        // `doc catalog` itself is selected, respecting explicit engine exclusions.
+        let catalog_enabled = engines.iter().any(|engine| engine.name() == "doc catalog");
+        let catalog_dense = async {
+            if catalog_enabled
+                && external_allowed
+                && request.is_general_search()
+                && !request.site_retry_done
+            {
+                // Embed the full utterance so cross-lingual models keep meaning.
+                let dense_query = match &diagnostic_query {
+                    Some(canonical) => format!("{canonical} {query_text}"),
+                    None => query_text.clone(),
+                };
+                self.search_catalog_vectors(&dense_query, deadline).await
+            } else {
+                Vec::new()
+            }
+        };
+        let keenable_available = || {
+            engines.iter().any(|e| {
+                e.name().eq_ignore_ascii_case("keenable") && self.states.is_available(e.name())
+            })
+        };
+        // Retain fast replies even if the grace period cancels a slower companion.
+        let companion_collector = std::sync::Mutex::new(Vec::<EngineOutcome>::new());
+        let companion_attempted = std::sync::Mutex::new(Vec::<(String, String)>::new());
+        let translated_query_slot = std::sync::Mutex::new(None::<String>);
+        let translate_eligible = mode != SearchMode::LocalOnly
+            && external_allowed
+            && !request.site_retry_done
+            && request.is_general_search()
+            && diagnostic_query.is_none()
+            && !self.settings.search.translate_url.is_empty()
+            && !Self::official_site_query(&query_text)
+            && !has_search_operators(&query_text)
+            && cjk_char_count(&query_text) >= 8;
+        let (mut outcomes, index_answers, catalog_dense_hits) = {
+            let prose_companion = async {
+                if !external_allowed {
+                    return;
+                }
+                if translate_eligible
+                    && let Some(translated) =
+                        self.translate_query_to_english(&query_text, deadline).await
+                    && translated != query_text
+                {
+                    if let Ok(mut slot) = translated_query_slot.lock() {
+                        *slot = Some(translated.clone());
+                    }
+                    let find_engine = |name: &str| {
+                        engines
+                            .iter()
+                            .find(|e| e.name().eq_ignore_ascii_case(name))
+                            .filter(|e| e.is_offline() || self.states.is_available(e.name()))
+                            .cloned()
+                    };
+                    let mut en_req = request.clone();
+                    en_req.query = request.query.with_query(&translated);
+                    let mut dispatches: Vec<(EngineHandle, SearchRequest)> = Vec::new();
+                    for name in ["keenable", "bing", "doc catalog"] {
+                        if let Some(engine) = find_engine(name) {
+                            dispatches.push((engine, en_req.clone()));
+                        }
+                    }
+                    if let Some(mdn) = find_engine("mdn") {
+                        let mut mdn_req = en_req.clone();
+                        mdn_req.locale = "en".to_string();
+                        dispatches.push((mdn, mdn_req));
+                    }
+                    if let Ok(mut attempted) = companion_attempted.lock() {
+                        for (engine, req) in &dispatches {
+                            attempted
+                                .push((engine.name().to_ascii_lowercase(), req.query.query_text()));
+                        }
+                    }
+                    let collector = &companion_collector;
+                    futures::future::join_all(dispatches.into_iter().map(
+                        |(engine, req)| async move {
+                            let outcome = self.run_engine_catching(&engine, &req, deadline).await;
+                            if let Ok(mut collected) = collector.lock() {
+                                collected.push(outcome);
+                            }
+                        },
+                    ))
+                    .await;
+                    return;
+                }
+                // A diagnostic's canonical query drives the companion even when
+                // prose distillation had nothing to strip.
+                let companion_query: &str = match diagnostic_query.as_deref() {
+                    Some(canonical) => canonical,
+                    None => match distilled_prose.as_deref() {
+                        Some(distilled) => distilled,
+                        None => return,
+                    },
+                };
+                if companion_query == query_text {
+                    return;
+                }
+                let keenable_up = keenable_available();
+                let candidates: &[&str] = if diagnostic_query.is_some() {
+                    // Product docs plus two web engines answer a raw error best.
+                    &["doc catalog", "exa mcp", "keenable", "bing", "fynd"]
+                } else if cjk_char_count(&query_text) >= 12 {
+                    if keenable_up {
+                        &["bing", "naver", "seznam"]
+                    } else {
+                        &["fynd", "bing", "naver"]
+                    }
+                } else if query_text.split_whitespace().count() >= 7 {
+                    if keenable_up {
+                        &["bing", "seznam"]
+                    } else {
+                        &["fynd", "bing"]
+                    }
+                } else {
+                    return;
+                };
+                let limit = if diagnostic_query.is_some() { 3 } else { 2 };
+                let companion_engines: Vec<EngineHandle> = candidates
+                    .iter()
+                    .filter_map(|&name| {
+                        engines
+                            .iter()
+                            .find(|e| e.name().eq_ignore_ascii_case(name))
+                            .filter(|e| e.is_offline() || self.states.is_available(e.name()))
+                            .cloned()
+                    })
+                    .take(limit)
+                    .collect();
+                if companion_engines.is_empty() {
+                    return;
+                }
+                let mut distilled_req = request.clone();
+                distilled_req.query = request.query.with_query(companion_query);
+                if let Ok(mut attempted) = companion_attempted.lock() {
+                    for engine in &companion_engines {
+                        attempted.push((
+                            engine.name().to_ascii_lowercase(),
+                            companion_query.to_string(),
+                        ));
+                    }
+                }
+                let collector = &companion_collector;
+                futures::future::join_all(companion_engines.iter().map(|engine| async {
+                    let outcome = self
+                        .run_engine_catching(engine, &distilled_req, deadline)
+                        .await;
+                    if let Ok(mut collected) = collector.lock() {
+                        collected.push(outcome);
+                    }
+                }))
+                .await;
+            };
+            let primary = async { futures::join!(main, indexes, catalog_dense) };
+            let side = async { futures::join!(extra, prose_companion) };
+            tokio::pin!(primary);
+            tokio::pin!(side);
+            tokio::select! {
+                done = &mut primary => {
+                    let primary_web_empty = done.0.iter().all(|o| {
+                        !o.items.iter().flatten().any(|item| {
+                            matches!(
+                                item,
+                                EngineItem::Result(_)
+                                    | EngineItem::Answer(_)
+                                    | EngineItem::Infobox(_)
+                            )
+                        })
+                    });
+                    let primary_empty = primary_web_empty
+                        && !done
+                            .1
+                            .values()
+                            .any(|a| a.hits.as_ref().is_ok_and(|h| !h.is_empty()))
+                        && done.2.is_empty();
+                    // Keep fast routed/companion hits without stalling on hung specialists;
+                    // when web_soft_limit_ms cut a primary with no web/catalog hits, let
+                    // explicit routed specialists (e.g. arxiv) finish up to hard_deadline.
+                    let grace = if (primary_empty || primary_web_empty)
+                        && routed.is_some()
+                        && self.settings.search.web_soft_limit_ms > 0
+                    {
+                        hard_deadline.min(Instant::now() + ROUTED_SIDE_GRACE)
+                    } else {
+                        let tail = if routed.is_some() {
+                            ROUTED_SIDE_GRACE
+                        } else if translate_eligible {
+                            TRANSLATE_COMPANION_GRACE
+                        } else {
+                            COMPANION_SIDE_GRACE
+                        };
+                        deadline.min(Instant::now() + tail)
+                    };
+                    let _ = tokio::time::timeout_at(grace.into(), &mut side).await;
+                    done
+                }
+                ((), ()) = &mut side => primary.await,
+            }
+        };
+        let extra_outcomes = extra_collector
+            .into_inner()
+            .unwrap_or_else(|error| error.into_inner());
+        let prose_outcomes = companion_collector
+            .into_inner()
+            .unwrap_or_else(|error| error.into_inner());
+        let attempted_companions = companion_attempted
+            .into_inner()
+            .unwrap_or_else(|error| error.into_inner());
+        let translated_query = translated_query_slot
+            .into_inner()
+            .unwrap_or_else(|error| error.into_inner());
+        // Distilled retries answer a different query string; they stay out of
+        // `outcomes` so provider quality is only measured on primary replies.
+        let mut distilled_retry_outcomes: Vec<EngineOutcome> = Vec::new();
 
         // Wave 2 fallback: count only general-web engines so specialist API hits
         // never hide a blocked primary web pool, and substitute healthy backups.
@@ -2143,49 +3399,86 @@ impl Searcher {
             && !request.site_retry_done
             && Instant::now() + Duration::from_millis(350) < deadline
         {
-            let web_hits = outcomes
-                .iter()
-                .filter(|outcome| {
-                    is_general_web_engine(&outcome.engine)
-                        && outcome.items.as_ref().is_ok_and(|items| {
-                            items
-                                .iter()
-                                .any(|item| matches!(item, EngineItem::Result(_)))
-                        })
-                })
-                .count();
-            if web_hits < 2 {
-                let fallback_outcomes = futures::future::join_all(
-                    fallback_web
-                        .iter()
-                        .map(|engine| self.run_engine_catching(engine, &request, deadline)),
-                )
-                .await;
+            let mut prior = Eligibility::default();
+            for outcome in outcomes.iter().filter(|o| is_general_web_engine(&o.engine)) {
+                prior.observe(
+                    outcome,
+                    &request,
+                    self.settings.search.staged_min_results,
+                    true,
+                );
+                if prior.has_two_web_sources() {
+                    break;
+                }
+            }
+            if !prior.has_two_web_sources() {
+                let fallback_outcomes = if request.strategy
+                    == crate::settings::SearchStrategy::Parallel
+                    && self.settings.search.early_stop_grace > 0.0
+                {
+                    self.run_parallel_bounded(&fallback_web, &request, deadline, &|_| {}, prior)
+                        .await
+                } else {
+                    futures::future::join_all(
+                        fallback_web
+                            .iter()
+                            .map(|engine| self.run_engine_catching(engine, &request, deadline)),
+                    )
+                    .await
+                };
                 outcomes.extend(fallback_outcomes);
             }
         }
 
-        // Distilled keyword retry for verbose natural-language questions when the
-        // first pass returned almost nothing and search budget remains.
+        // Generic web hits do not imply that the local catalog matched the prose.
         if external_allowed
             && request.is_general_search()
             && !request.site_retry_done
-            && Instant::now() + Duration::from_millis(500) < deadline
-            && let Some(distilled) = distill_nl_query(&query_text)
+            && let Some(distilled) = distilled_prose.as_deref()
         {
-            let total_hits: usize = outcomes
-                .iter()
-                .filter_map(|o| o.items.as_ref().ok())
-                .flat_map(|items| items.iter())
-                .filter(|item| matches!(item, EngineItem::Result(_)))
-                .count();
-            if total_hits < 3 {
-                let mut distilled_req = request.clone();
-                distilled_req.query = request.query.with_query(&distilled);
+            let mut eligibility = Eligibility::default();
+            let mut catalog_hits = 0;
+            for outcome in outcomes.iter().chain(prose_outcomes.iter()) {
+                eligibility.observe(outcome, &request, 3, false);
+                if outcome.engine == "doc catalog"
+                    && let Ok(items) = &outcome.items
+                {
+                    catalog_hits += items
+                        .iter()
+                        .filter(|item| matches!(item, EngineItem::Result(_)))
+                        .count();
+                }
+            }
+            let mut distilled_req = request.clone();
+            distilled_req.query = request.query.with_query(distilled);
+            if catalog_hits == 0
+                && let Some(catalog) = engines
+                    .iter()
+                    .find(|engine| engine.name() == "doc catalog" && engine.is_offline())
+            {
+                let local_deadline = if request.timeout_limit.is_some() {
+                    deadline
+                } else {
+                    deadline.max(Instant::now() + Duration::from_millis(20))
+                };
+                distilled_retry_outcomes.push(
+                    self.run_engine_catching(catalog, &distilled_req, local_deadline)
+                        .await,
+                );
+            }
+            if eligibility.urls.len() < 3 && Instant::now() + Duration::from_millis(500) < deadline
+            {
+                let keenable_up = keenable_available();
+                // Skip engines that already ran the identical distilled query as companions.
                 let retry_engines: Vec<EngineHandle> = engines
                     .iter()
                     .filter(|e| {
-                        is_general_web_engine(e.name()) && self.states.is_available(e.name())
+                        is_general_web_engine(e.name())
+                            && !(keenable_up && e.name().eq_ignore_ascii_case("fynd"))
+                            && self.states.is_available(e.name())
+                            && !attempted_companions.iter().any(|(name, q)| {
+                                name.eq_ignore_ascii_case(e.name()) && q == distilled
+                            })
                     })
                     .take(4)
                     .cloned()
@@ -2196,7 +3489,7 @@ impl Searcher {
                             self.run_engine_catching(engine, &distilled_req, deadline)
                         }))
                         .await;
-                    outcomes.extend(retry_outcomes);
+                    distilled_retry_outcomes.extend(retry_outcomes);
                 }
             }
         }
@@ -2229,10 +3522,32 @@ impl Searcher {
             .collect();
 
         let mut container = self.result_container(&request);
+        let mut cited_link = None;
         for outcome in outcomes {
             response.engines.push(outcome.engine.clone());
             match outcome.items {
-                Ok(items) => container.extend(&outcome.engine, outcome.weight, items),
+                Ok(items) => {
+                    if self.settings.search.cited_landing_pages
+                        && outcome.engine == "keenable"
+                        && request.is_general_search()
+                        && request.pageno == 1
+                        && request.include_domains.is_empty()
+                        && request.exclude_domains.is_empty()
+                        && !request.include_raw_content
+                        && !request.site_retry_done
+                        && !query_text.to_ascii_lowercase().contains("site:")
+                        && let Some(EngineItem::Result(page)) =
+                            crate::canonical_host::cited_landing_page(&items, &query_text)
+                    {
+                        cited_link = Some((page, outcome.weight * 0.85));
+                    }
+                    let weight = if long_cjk_prose && outcome.engine == "doc catalog" {
+                        outcome.weight.min(0.72)
+                    } else {
+                        outcome.weight
+                    };
+                    container.extend(&outcome.engine, weight, items);
+                }
                 Err(kind) => {
                     let error_type = outcome.reason.unwrap_or_else(|| kind.error_type());
                     container.add_unresponsive_engine(
@@ -2243,6 +3558,44 @@ impl Searcher {
                 }
             }
             container.add_timing(&outcome.engine, outcome.elapsed.as_secs_f64(), 0.0);
+        }
+
+        // Companion replies must not duplicate engine names or report extra failures.
+        for outcome in prose_outcomes {
+            if let Ok(items) = outcome.items {
+                let weight = if long_cjk_prose && outcome.engine == "doc catalog" {
+                    outcome.weight.min(0.72)
+                } else {
+                    outcome.weight
+                };
+                container.extend(&outcome.engine, weight, items);
+            }
+        }
+
+        // Distilled retries ran a rewritten query; merge their hits the same
+        // way as companion replies, without touching provider-quality state.
+        for outcome in distilled_retry_outcomes {
+            if let Ok(items) = outcome.items {
+                let weight = if long_cjk_prose && outcome.engine == "doc catalog" {
+                    outcome.weight.min(0.72)
+                } else {
+                    outcome.weight
+                };
+                container.extend(&outcome.engine, weight, items);
+            }
+        }
+
+        // Dense title-only catalog hits act as supplementary recall so they never
+        // drown out full-text web results when live engines succeed.
+        if !catalog_dense_hits.is_empty() {
+            if !response
+                .engines
+                .iter()
+                .any(|engine| engine == "doc catalog")
+            {
+                response.engines.push("doc catalog".to_string());
+            }
+            container.extend("doc catalog", 0.45, catalog_dense_hits);
         }
 
         // Extra result pages: coverage, not ranking, is what limits recall for
@@ -2293,7 +3646,18 @@ impl Searcher {
                 }
             };
             container.paging |= answer.more;
-            if source == "local_index" {
+            if source == "local_index"
+                && !single_source
+                && !engines.is_empty()
+                // Explicit engines or domains name exactly what must return.
+                && request.explicit_engines().is_empty()
+                && request.include_domains.is_empty()
+            {
+                // A crawl of another project, or of a superseded release, must
+                // not ride along on the merged general search.
+                retain_queried_local_hits(&query_text, &mut hits);
+            }
+            if source == "local_index" && mode != SearchMode::LocalOnly {
                 self.rerank_index_hits(&request.query, &mut hits, deadline)
                     .await;
             }
@@ -2305,30 +3669,86 @@ impl Searcher {
                 self.blend_index_hits(&request.query, &mut hits, deadline)
                     .await;
             }
-            self.merge_index_hits(&mut container, source, hits);
+            let index_cap = if long_cjk_prose && source == "local_index" {
+                Some(0.60)
+            } else {
+                None
+            };
+            self.merge_index_hits(&mut container, source, hits, index_cap);
         }
         if engines.is_empty() && container.main_results().is_empty() && !index_errors.is_empty() {
             response.error = Some(index_errors.join("; "));
         }
 
-        let base_wait = Duration::from_millis(self.settings.search.official_sites_wait_ms);
-        let has_authoritative_hit = container.main_results().iter().any(|result| {
+        let is_official = Self::official_site_query(&query_text);
+        let has_catalog_or_resolver = container.main_results().iter().any(|result| {
             result
                 .engines
                 .iter()
-                .any(|e| matches!(e.as_str(), "doc catalog" | "resolver"))
+                .any(|engine| matches!(engine.as_str(), "doc catalog" | "resolver"))
         });
-        let wait = if Self::official_site_query(&query_text) {
-            base_wait.max(Duration::from_millis(1_100))
-        } else if has_authoritative_hit {
-            // Tech doc queries with catalog/resolver hits should not stall on Wikidata SPARQL.
-            base_wait.min(Duration::from_millis(200))
+        let base_wait = Duration::from_millis(self.settings.search.official_sites_wait_ms);
+        let wait = if base_wait.is_zero() {
+            Duration::ZERO
+        } else if is_official {
+            let official_target = search_started + base_wait.max(Duration::from_millis(1_050));
+            official_target.saturating_duration_since(Instant::now())
+        } else if has_catalog_or_resolver {
+            Duration::ZERO
         } else {
-            base_wait
+            base_wait.min(Duration::from_millis(80))
         };
-        if let Some(items) =
-            collect_official_sites([entity_tasks, official_tasks], deadline, wait).await
-        {
+        let mut canon_wait = if is_official && base_wait.is_zero() {
+            Duration::from_millis(90)
+        } else {
+            host_probe_wait(
+                is_official,
+                has_catalog_or_resolver,
+                self.settings.search.host_probe_wait_ms,
+            )
+        };
+        let mut probes = host_probes
+            .into_inner()
+            .unwrap_or_else(|error| error.into_inner());
+        probes.background.detach_all();
+        let catalog_has_top_bare = probes.top_bare_host.as_deref().is_some_and(|bare| {
+            let www = format!("www.{bare}");
+            container.main_results().iter().any(|result| {
+                result
+                    .engines
+                    .iter()
+                    .any(|engine| matches!(engine.as_str(), "doc catalog" | "resolver"))
+                    && crate::results::host_of(&result.url).is_some_and(|h| h == bare || h == www)
+            })
+        });
+        if probes.has_public_bare && !has_catalog_or_resolver {
+            canon_wait = canon_wait.max(PUBLIC_HOST_CANON_WAIT);
+        } else if probes.has_domestic_jp_bare && !catalog_has_top_bare {
+            canon_wait = canon_wait.max(Duration::from_millis(300));
+        } else if probes.has_bare_org && !catalog_has_top_bare {
+            canon_wait = canon_wait.max(Duration::from_millis(180));
+        }
+        if probes.has_wiki_redirect {
+            canon_wait = canon_wait.max(Duration::from_millis(420));
+        }
+        // Bound priority host probes against hard_deadline so slow web replies still resolve www.
+        let canon_deadline = if probes.priority.is_empty() {
+            Instant::now()
+        } else {
+            hard_deadline.min(Instant::now() + canon_wait)
+        };
+        let (official_items, ()) = tokio::join!(
+            collect_official_sites([entity_tasks, official_tasks], deadline, wait),
+            async {
+                while let Ok(Some(_)) =
+                    tokio::time::timeout_at(canon_deadline.into(), probes.priority.join_next())
+                        .await
+                {}
+            }
+        );
+        // Late probes are time-bounded; let them warm the cache.
+        probes.priority.detach_all();
+        if let Some(items) = official_items {
             response.engines.push("official site".to_string());
             container.extend(
                 "official site",
@@ -2337,6 +3757,42 @@ impl Searcher {
             );
         }
 
+        for www_host in container.observe_non_keenable_www_hosts() {
+            self.host_canonicalizer.record_observed_www(&www_host);
+        }
+        container.apply_keenable_host_decisions(
+            |bare| self.host_canonicalizer.lookup_cached(bare),
+            &understanding.language,
+            self.settings.search.snippet_hosts
+                && request.include_domains.is_empty()
+                && request.exclude_domains.is_empty()
+                && !request.include_raw_content,
+        );
+        container.apply_wikipedia_redirect_decisions(|url| {
+            self.host_canonicalizer.lookup_cached_wiki_redirect(url)
+        });
+        // Only original results may influence shared host decisions.
+        if let Some((page, weight)) = cited_link
+            && let Some(host) = crate::results::host_of(&page.url)
+            && let Some(bare) = host.strip_prefix("www.")
+            && self.host_canonicalizer.lookup_cached(bare)
+                != Some(crate::canonical_host::HostDecision::KeepBare)
+        {
+            let key = crate::results::dedup_key(&page.url);
+            if !container
+                .main_results()
+                .iter()
+                .any(|r| crate::results::dedup_key(&r.url) == key)
+            {
+                response.engines.push("cited link".into());
+                container.extend("cited link", weight, vec![EngineItem::Result(page)]);
+            }
+        }
+        if !crate::engines::doc_catalog::is_url_index_warm()
+            && container.has_versioned_doc_candidate(&query_text)
+        {
+            let _ = tokio::task::spawn_blocking(crate::engines::doc_catalog::warm).await;
+        }
         close(&mut container);
 
         // The parts move out of the container: the ordered results are handed
@@ -2353,23 +3809,35 @@ impl Searcher {
         }
 
         // Local-only searches never contact an embeddings or rerank service.
+        let now = Instant::now();
+        let cap = now + Duration::from_millis(850);
         let semantic_deadline = if request.timeout_limit.is_some() {
-            deadline
+            deadline.min(cap)
         } else {
-            deadline.max(Instant::now() + Duration::from_millis(1_200))
+            deadline.max(now + Duration::from_millis(450)).min(cap)
         };
-        if !engines.is_empty()
+        // Prefer the dedicated rerank pass when configured to avoid two serial round-trips.
+        if mode != SearchMode::LocalOnly
+            && !engines.is_empty()
+            && !single_source
+            && !self.settings.search.rerank_url.is_empty()
+        {
+            results = self
+                .rerank_merged_results(
+                    &request.query,
+                    translated_query.as_deref(),
+                    results,
+                    semantic_deadline,
+                )
+                .await;
+        } else if mode != SearchMode::LocalOnly
+            && !engines.is_empty()
             && !single_source
             && !self.settings.search.embedding_url.is_empty()
             && self.settings.search.embedding_weight > 0.0
         {
             results = self
                 .rerank_by_embedding(&request.query, results, semantic_deadline)
-                .await;
-        }
-        if !engines.is_empty() && !single_source && !self.settings.search.rerank_url.is_empty() {
-            results = self
-                .rerank_merged_results(&request.query, results, semantic_deadline)
                 .await;
         }
 
@@ -2697,12 +4165,24 @@ impl Searcher {
         request: &SearchRequest,
         deadline: Instant,
     ) -> EngineOutcome {
+        self.run_engine_catching_with(engine, request, deadline, false)
+            .await
+    }
+
+    async fn run_engine_catching_with(
+        &self,
+        engine: &EngineHandle,
+        request: &SearchRequest,
+        deadline: Instant,
+        soft_budget: bool,
+    ) -> EngineOutcome {
         let name = engine.name().to_string();
         let weight = engine.weight();
 
         // engine ごとの timeout は観測レイテンシから動的に決め、残り時間で上限を切る。
         // 締め切りを過ぎていれば走らせない。
         let now = Instant::now();
+        let remaining = deadline.saturating_duration_since(now);
         let Some(timeout) = adaptive_engine_budget(
             self.states.latency_ewma(&name),
             engine.timeout(),
@@ -2724,6 +4204,9 @@ impl Searcher {
         } else {
             timeout
         };
+        // Only suppress circuit-breaker failures when the search soft deadline
+        // actually cut the engine budget below its own configured timeout.
+        let soft_clamped = soft_budget && timeout == remaining && timeout < engine.timeout();
 
         // The circuit is the softer layer behind the suspension check: an
         // engine the window judged unhealthy waits here until its trial.
@@ -2779,6 +4262,7 @@ impl Searcher {
             permit: Option<crate::engine::state::TrialPermit>,
             started: Instant,
             deadline: Instant,
+            soft_clamped: bool,
             disarmed: bool,
         }
         impl Drop for FinishOnDrop<'_> {
@@ -2786,14 +4270,16 @@ impl Searcher {
                 if !self.disarmed && Instant::now() >= self.deadline {
                     Metrics::incr(&self.metrics.engine_errors, 1);
                     Metrics::incr(&self.metrics.engine_timeouts, 1);
-                    self.states.finish(
-                        self.name,
-                        self.generation,
-                        self.permit.take(),
-                        Err(FailureKind::Timeout),
-                        self.started.elapsed(),
-                        self.settings,
-                    );
+                    if !self.soft_clamped {
+                        self.states.finish(
+                            self.name,
+                            self.generation,
+                            self.permit.take(),
+                            Err(FailureKind::Timeout),
+                            self.started.elapsed(),
+                            self.settings,
+                        );
+                    }
                 }
             }
         }
@@ -2806,6 +4292,7 @@ impl Searcher {
             permit,
             started,
             deadline,
+            soft_clamped,
             disarmed: false,
         };
 
@@ -2847,7 +4334,10 @@ impl Searcher {
             .map_err(|kind| *kind);
         if cached && let Ok(count) = report {
             self.states.cache_hit(&name, count);
-        } else {
+        } else if !(soft_clamped
+            && report == Err(FailureKind::Timeout)
+            && Instant::now() >= deadline)
+        {
             self.states.finish(
                 &name,
                 generation,
@@ -2891,8 +4381,8 @@ impl Searcher {
         if self.is_genre_source(engine.name(), request)
             || (general_non_clean && engine.name() == "google news")
         {
-            // Wiki and news hosts follow the locale, so CJK queries need an explicit script hint.
-            let language = crate::query::query_language(&query.query_text());
+            // Infer script before cue stripping so "OpenAI ニュース" still picks ja.
+            let language = crate::query::query_language(&request.query.query_text());
             if matches!(language, "ja" | "ko")
                 && crate::engine::util::locale_language(&query.locale) == "all"
             {
@@ -2937,7 +4427,12 @@ impl Searcher {
                 tracing::debug!(engine = %engine.name(), %error, "engine response rejected");
                 FailureKind::from(&error)
             })?;
-            check_quality(engine.name(), query, items)
+            check_quality(
+                engine.name(),
+                query,
+                items,
+                self.settings.search.defer_repeated_title_suspension,
+            )
         };
         match self
             .network
@@ -2967,6 +4462,164 @@ impl Searcher {
         }
     }
 
+    /// Probes uncached bare hosts from a Keenable reply.
+    fn start_host_probes(
+        &self,
+        outcome: &EngineOutcome,
+        allow_snippet_hosts: bool,
+        query_text: &str,
+        query_lang: &str,
+        probes: &mut HostProbes,
+    ) {
+        if outcome.engine != "keenable" {
+            return;
+        }
+        let Ok(items) = &outcome.items else {
+            return;
+        };
+        // Skip probing bare hosts already proven to prefer www. when snippet rewrites are active.
+        let cited_www = if allow_snippet_hosts {
+            crate::canonical_host::cited_www_hosts(items.iter().filter_map(|item| match item {
+                EngineItem::Result(r) => Some((r.url.as_str(), r.content.as_str())),
+                _ => None,
+            }))
+        } else {
+            std::collections::HashSet::new()
+        };
+        // Strictly inspect Keenable's rank-1 result for bare-host probes, and scan top 5
+        // for the first uncached Wikipedia article that may redirect to a canonical title.
+        let top_url = items.iter().find_map(|item| match item {
+            EngineItem::Result(result) => Some(result.url.as_str()),
+            _ => None,
+        });
+        let lower_q = query_text.to_lowercase();
+        let explicit_wiki = ["wiki", "ウィキペディア", "위키백과"]
+            .iter()
+            .any(|cue| lower_q.contains(cue));
+        let query_subject: String = lower_q
+            .split_whitespace()
+            .filter(|w| !matches!(*w, "wikipedia" | "wiki" | "ウィキペディア" | "위키백과"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        for raw_url in items
+            .iter()
+            .filter_map(|item| match item {
+                EngineItem::Result(result) => Some(result.url.as_str()),
+                _ => None,
+            })
+            .take(5)
+        {
+            let normalized_wiki =
+                crate::canonical_host::rewrite_bare_wikipedia_url(raw_url, query_lang)
+                    .unwrap_or_else(|| raw_url.to_owned());
+            let normalized_wiki =
+                crate::canonical_host::normalize_wikipedia_spaces(&normalized_wiki)
+                    .unwrap_or(normalized_wiki);
+            if let Some((_, encoded_title)) =
+                crate::canonical_host::wikipedia_article_key(&normalized_wiki)
+            {
+                if !self
+                    .host_canonicalizer
+                    .is_wiki_redirect_cached(&normalized_wiki)
+                    && probes.seen.insert(format!("wiki:{normalized_wiki}"))
+                {
+                    let decoded = percent_encoding::percent_decode_str(&encoded_title)
+                        .decode_utf8_lossy()
+                        .replace('_', " ");
+                    let exact_explicit = explicit_wiki
+                        && !decoded.contains('/')
+                        && !query_subject.is_empty()
+                        && decoded.to_lowercase() == query_subject;
+                    let canonicalizer = Arc::clone(&self.host_canonicalizer);
+                    if exact_explicit {
+                        probes.background.spawn(async move {
+                            canonicalizer
+                                .probe_wikipedia_redirect(&normalized_wiki, HOST_PROBE_TIMEOUT)
+                                .await;
+                        });
+                    } else {
+                        probes.has_wiki_redirect = true;
+                        probes.priority.spawn(async move {
+                            canonicalizer
+                                .probe_wikipedia_redirect(&normalized_wiki, HOST_PROBE_TIMEOUT)
+                                .await;
+                        });
+                    }
+                    break;
+                }
+            }
+        }
+        let top_bare_host = top_url
+            .and_then(|url| url::Url::parse(url).ok())
+            .filter(|u| matches!(u.scheme(), "http" | "https") && u.port().is_none())
+            .and_then(|u| u.domain().map(str::to_ascii_lowercase))
+            .filter(|h| {
+                !h.starts_with("www.")
+                    && !cited_www.contains(h)
+                    && !crate::results::rank::is_known_bare_canonical_host(h)
+            });
+        if probes.top_bare_host.is_none() {
+            probes.top_bare_host = top_bare_host.clone();
+        }
+        let candidates = crate::canonical_host::HostCanonicalizer::extract_probe_candidates(
+            items,
+            HOST_PROBE_LIMIT,
+        );
+        let top_is_public = top_bare_host
+            .as_deref()
+            .is_some_and(is_public_institution_bare_host);
+        let top_is_domestic_jp = top_bare_host.as_deref().is_some_and(|h| {
+            let labels = h.split('.').count();
+            h.ends_with(".jp")
+                && (labels == 2
+                    || (labels == 3
+                        && (h.ends_with(".co.jp")
+                            || h.ends_with(".or.jp")
+                            || h.ends_with(".ne.jp"))))
+        });
+        let top_is_bare_org = top_bare_host
+            .as_deref()
+            .is_some_and(|h| h.ends_with(".org") && h.split('.').count() == 2);
+        // When #1 is a bare host, only #1 enters foreground priority wait; otherwise
+        // up to HOST_PROBE_PRIORITY_LIMIT candidates do so when official_sites_wait_ms > 0.
+        for (idx, host) in candidates.into_iter().enumerate() {
+            if cited_www.contains(&host)
+                || crate::results::rank::is_known_bare_canonical_host(&host)
+            {
+                continue;
+            }
+            if self.host_canonicalizer.lookup_cached(&host).is_none()
+                && probes.seen.insert(host.clone())
+            {
+                let is_top = top_bare_host.as_deref() == Some(host.as_str());
+                if is_top && top_is_public {
+                    probes.has_public_bare = true;
+                }
+                if is_top && top_is_domestic_jp {
+                    probes.has_domestic_jp_bare = true;
+                }
+                if is_top && top_is_bare_org {
+                    probes.has_bare_org = true;
+                }
+                let is_priority = if top_bare_host.is_some() {
+                    is_top
+                } else {
+                    idx < HOST_PROBE_PRIORITY_LIMIT
+                        && self.settings.search.official_sites_wait_ms > 0
+                };
+                let canonicalizer = Arc::clone(&self.host_canonicalizer);
+                let target = if is_priority {
+                    &mut probes.priority
+                } else {
+                    &mut probes.background
+                };
+                target.spawn(async move {
+                    canonicalizer.probe_host(&host, HOST_PROBE_TIMEOUT).await;
+                });
+            }
+        }
+    }
+
     /// Gives stragglers one grace window after reaching the result target.
     ///
     /// Academic searches first wait, briefly, for a science source. General
@@ -2977,6 +4630,7 @@ impl Searcher {
         request: &SearchRequest,
         deadline: Instant,
         start_official: &F,
+        mut eligibility: Eligibility,
     ) -> Vec<EngineOutcome>
     where
         F: Fn(&EngineOutcome),
@@ -2986,6 +4640,7 @@ impl Searcher {
         let is_external_non_wiki =
             |name: &str| !is_wikimedia_engine(name) && !matches!(name, "doc catalog" | "resolver");
         let has_wikimedia = engines.iter().any(|e| is_wikimedia_engine(e.name()));
+        let has_wiki_any = engines.iter().any(|e| e.name() == "wikipedia any words");
         let mut remaining_external_non_wiki = engines
             .iter()
             .filter(|e| is_external_non_wiki(e.name()))
@@ -3005,20 +4660,85 @@ impl Searcher {
         let mut science_answered = false;
         let general = request.is_general_search();
         let started = Instant::now();
+        let soft = if engines
+            .iter()
+            .any(|engine| is_general_web_engine(engine.name()))
+        {
+            web_soft_deadline(
+                request,
+                started,
+                deadline,
+                self.settings.search.web_soft_limit_ms,
+            )
+        } else {
+            deadline
+        };
+        let lower_query = request.query.query_text().to_lowercase();
+        let wants_wiki = has_wikimedia
+            && ["wiki", "ウィキペディア", "위키백과"]
+                .iter()
+                .any(|cue| lower_query.contains(cue));
         let mut futures = futures::stream::FuturesUnordered::new();
         for (index, engine) in engines.iter().enumerate() {
+            let engine_deadline = if is_general_web_engine(engine.name())
+                || (wants_wiki && is_wikimedia_engine(engine.name()))
+                || (science_gated && is_science(engine.name()))
+            {
+                deadline
+            } else {
+                soft
+            };
+            let soft_budget = engine_deadline < deadline;
             futures.push(async move {
-                let outcome = self.run_engine_catching(engine, request, deadline).await;
+                let outcome = self
+                    .run_engine_catching_with(engine, request, engine_deadline, soft_budget)
+                    .await;
                 (index, outcome)
             });
         }
         let mut done: Vec<Option<EngineOutcome>> = (0..engines.len()).map(|_| None).collect();
-        let mut eligibility = Eligibility::default();
+        let mut web_quorum = false;
+        let official = general && Self::official_site_query(&request.query.query_text());
+        // A factual question is answered by an article, so its article is worth
+        // the same wait as an explicit Wikipedia request.
+        let factual_wiki = has_wikimedia
+            && general
+            && !official
+            && !eligibility.has_doc_catalog
+            && crate::results::rank::is_factual_question(&lower_query);
+        let long_nl_prose = general
+            && !official
+            && (cjk_char_count(&request.query.query_text()) >= 12
+                || distill_nl_query(&request.query.query_text()).is_some());
+        let mut remaining_wiki = engines
+            .iter()
+            .filter(|e| wiki_reply_settles(e.name(), factual_wiki, has_wiki_any))
+            .count();
+        let mut remaining_neural_web = engines
+            .iter()
+            .filter(|e| matches!(e.name(), "exa mcp" | "keenable"))
+            .count();
+        let mut wiki_answered = false;
+        let mut neural_web_answered = false;
+        let mut remaining_general_web = engines
+            .iter()
+            .filter(|e| is_general_web_engine(e.name()))
+            .count();
         let mut cutoff = deadline;
         // `ready`: the result target is met. `armed`: the grace window is running.
         let (mut ready, mut armed, mut wiki_capped) = (false, false, false);
         loop {
             let now = Instant::now();
+            // A specialist reply alone can disappear during ranking.
+            if (remaining_general_web == 0 || !eligibility.web_urls.is_empty())
+                && !(wants_wiki && remaining_wiki > 0 && !wiki_answered)
+                && !(science_gated
+                    && science_remaining > 0
+                    && !science_answered
+                    && eligibility.web_urls.is_empty())
+            {
+                cutoff = cutoff.min(soft);
+            }
             let wiki_only = general
                 && !science_gated
                 && !wiki_capped
@@ -3054,10 +4774,68 @@ impl Searcher {
                     .flatten()
                     .any(|item| matches!(item, EngineItem::Result(_)));
             }
-            if !armed {
+            let web_reply = is_general_web_engine(&outcome.engine);
+            if web_reply {
+                remaining_general_web = remaining_general_web.saturating_sub(1);
+                // A direct, domain-eligible arXiv paper hit from general web satisfies science gating.
+                if science_gated
+                    && !science_answered
+                    && outcome.items.iter().flatten().any(|item| match item {
+                        EngineItem::Result(r) => is_eligible_arxiv_abs_url(&r.url, request),
+                        _ => false,
+                    })
+                {
+                    science_answered = true;
+                    science_remaining = 0;
+                }
+                // Short-circuit explicit Wikipedia waits only when general web already found
+                // an eligible exact subject article on the expected Wikipedia host.
+                if wants_wiki && !wiki_answered {
+                    let q_text = request.query.query_text();
+                    let expected_host = match crate::query::query_language(&q_text) {
+                        "ja" => "ja.wikipedia.org",
+                        "ko" => "ko.wikipedia.org",
+                        "zh" => "zh.wikipedia.org",
+                        _ => "en.wikipedia.org",
+                    };
+                    if outcome.items.iter().flatten().any(|item| match item {
+                        EngineItem::Result(r) => is_eligible_wikipedia_subject_url(
+                            &q_text,
+                            &r.url,
+                            expected_host,
+                            request,
+                        ),
+                        _ => false,
+                    }) {
+                        wiki_answered = true;
+                    }
+                }
+            }
+            if wiki_reply_settles(&outcome.engine, factual_wiki, has_wiki_any) {
+                remaining_wiki = remaining_wiki.saturating_sub(1);
+                wiki_answered |= outcome
+                    .items
+                    .iter()
+                    .flatten()
+                    .any(|item| matches!(item, EngineItem::Result(_)));
+            }
+            if matches!(outcome.engine.as_str(), "exa mcp" | "keenable") {
+                remaining_neural_web = remaining_neural_web.saturating_sub(1);
+                neural_web_answered |= outcome
+                    .items
+                    .iter()
+                    .flatten()
+                    .any(|item| matches!(item, EngineItem::Result(_)));
+            }
+            // Web replies after the quorum still count toward consensus.
+            if !ready
+                || (general && web_reply)
+                || (general && !eligibility.has_doc_catalog && outcome.engine == "doc catalog")
+            {
+                let reached = eligibility.observe(&outcome, request, target, require_two_non_wiki);
+                web_quorum =
+                    general && eligibility.web_urls.len() >= 2 && eligibility.has_two_web_sources();
                 if !ready {
-                    let reached =
-                        eligibility.observe(&outcome, request, target, require_two_non_wiki);
                     let cannot_reach_two = general
                         && eligibility.urls.len() >= target.max(1)
                         && (remaining_external_non_wiki == 0
@@ -3066,24 +4844,108 @@ impl Searcher {
                                 && eligibility.external_non_wiki_engines.len()
                                     + remaining_external_non_wiki
                                     < 2));
-                    ready = reached || cannot_reach_two;
+                    // Keep specialized waits and count only eligible, distinct web URLs.
+                    let fast_official = self.settings.search.official_sites_wait_ms == 0;
+                    let full_web_page = self.settings.search.accept_single_web_page
+                        && general
+                        && (!official || fast_official)
+                        && !wants_wiki
+                        && !factual_wiki
+                        && (!science_gated || science_answered)
+                        && !long_nl_prose
+                        && eligibility.web_urls.len() >= target.max(10);
+                    // Ranking may discard every MDN hit. Keep the web search alive in that case.
+                    let mdn_only = self.settings.search.accept_single_web_page
+                        && general
+                        && remaining_general_web > 0
+                        && !eligibility.has_doc_catalog
+                        && eligibility.external_non_wiki_engines.len() == 1
+                        && eligibility.external_non_wiki_engines.contains("mdn");
+                    ready = (reached || cannot_reach_two || full_web_page) && !mdn_only;
                 }
-                if ready {
-                    let now = Instant::now();
-                    let soft_at = started + SCIENCE_SOFT_WAIT;
-                    if science_answered || science_remaining == 0 || now >= soft_at {
-                        // Trim grace tail once >=3 distinct external engines already answered.
-                        let effective_grace = if eligibility.external_non_wiki_engines.len() >= 3 {
-                            grace.min(Duration::from_millis(350))
-                        } else {
-                            grace
-                        };
-                        cutoff = cutoff.min(now + effective_grace);
-                        armed = true;
+            }
+            if ready && !armed {
+                let now = Instant::now();
+                let soft_at = started + SCIENCE_SOFT_WAIT;
+                if science_answered || science_remaining == 0 || now >= soft_at {
+                    // Trim grace tail once >=3 distinct external engines already answered,
+                    // unless long prose or wiki still awaits a pending specialist.
+                    let explicit_wiki_pending = wants_wiki && remaining_wiki > 0 && !wiki_answered;
+                    let wiki_pending =
+                        (wants_wiki || factual_wiki) && remaining_wiki > 0 && !wiki_answered;
+                    let neural_pending =
+                        long_nl_prose && remaining_neural_web > 0 && !neural_web_answered;
+                    let effective_grace = if neural_pending || wiki_pending {
+                        let mut wait = grace;
+                        if explicit_wiki_pending {
+                            wait = wait.max(EXPLICIT_WIKI_PENDING_GRACE);
+                        } else if wiki_pending {
+                            wait = wait.max(WIKI_PENDING_GRACE);
+                        }
+                        if neural_pending {
+                            wait = wait.max(NEURAL_PROSE_GRACE);
+                        }
+                        wait
+                    } else if eligibility.external_non_wiki_engines.len() >= 3 {
+                        grace.min(Duration::from_millis(350))
                     } else {
-                        cutoff = cutoff.min(soft_at);
-                    }
+                        grace
+                    };
+                    cutoff = cutoff.min(now + effective_grace);
+                    armed = true;
+                } else {
+                    cutoff = cutoff.min(soft_at);
                 }
+            }
+            if armed && web_quorum && science_remaining == 0 {
+                let explicit_wiki_pending = wants_wiki && remaining_wiki > 0 && !wiki_answered;
+                let wiki_pending =
+                    (wants_wiki || factual_wiki) && remaining_wiki > 0 && !wiki_answered;
+                let neural_pending =
+                    long_nl_prose && remaining_neural_web > 0 && !neural_web_answered;
+                let tail = if wiki_pending || neural_pending {
+                    let mut wait = Duration::ZERO;
+                    if explicit_wiki_pending {
+                        wait = wait.max(EXPLICIT_WIKI_PENDING_GRACE);
+                    } else if wiki_pending {
+                        wait = wait.max(WIKI_PENDING_GRACE);
+                    }
+                    if neural_pending {
+                        wait = wait.max(NEURAL_PROSE_GRACE);
+                    }
+                    wait
+                } else if official {
+                    OFFICIAL_QUORUM_GRACE
+                } else if (!long_nl_prose && eligibility.has_doc_catalog)
+                    || eligibility.web_consensus
+                {
+                    CONFIDENT_QUORUM_GRACE
+                } else {
+                    WEB_QUORUM_GRACE
+                };
+                cutoff = cutoff.min(Instant::now() + tail);
+            }
+            // A lone web source cannot reach quorum; stop waiting on the rest.
+            if armed
+                && general
+                && !web_quorum
+                && (!science_gated || science_answered)
+                && remaining_general_web == 0
+                && eligibility.web_urls.len() >= 6
+                && (!(wants_wiki || factual_wiki) || wiki_answered || remaining_wiki == 0)
+            {
+                let fast_official = self.settings.search.official_sites_wait_ms == 0;
+                // Keep the existing tail for sparse results and navigation.
+                let tail = if (!official || fast_official)
+                    && eligibility.web_urls.len() >= target.max(1)
+                {
+                    WEB_DRAINED_GRACE.min(Duration::from_millis(
+                        self.settings.search.web_drained_grace_ms,
+                    ))
+                } else {
+                    WEB_DRAINED_GRACE
+                };
+                cutoff = cutoff.min(Instant::now() + tail);
             }
             start_official(&outcome);
             done[index] = Some(outcome);
@@ -3164,7 +5026,7 @@ impl Searcher {
             return results;
         }
         let text = request.query.query_text();
-        let Some(host) = crate::results::canonical_host_for_query(&text) else {
+        let Some(host) = canonical_host_for_query(&text) else {
             return results;
         };
         let on_site = |result: &SearchResult| {
@@ -3180,17 +5042,33 @@ impl Searcher {
             .take(3)
             .filter(|result| on_site(result))
             .count();
-        if present >= 2 {
+        // Skip serial retry when an external/catalog first-party leader already sits at #1.
+        if present >= 2
+            || results
+                .first()
+                .is_some_and(|hit| on_site(hit) && hit.engines.iter().any(|e| e != "local_index"))
+        {
             return results;
         }
 
-        let scoped = format!("site:{host} {text}");
+        // A Japanese prose question scopes badly; its keywords keep the site
+        // search on topic.
+        let mut scoped_query = text.to_string();
+        if cjk_char_count(&text) >= 12
+            && let Some(distilled) = distill_nl_query(&text)
+            && !distilled.is_empty()
+            && distilled != scoped_query
+        {
+            scoped_query = distilled;
+        }
+        let scoped = format!("site:{host} {scoped_query}");
         let mut second = request.clone();
         second.query = request.query.with_query(&scoped);
         second.site_retry_done = true;
         // Restrict site-scoped retries to engines that honor `site:`, avoiding wasted
         // calls on encyclopedias/APIs that ignore the operator.
         const SITE_CAPABLE: &[&str] = &[
+            "fynd",
             "bing",
             "yahoo japan",
             "brave",
@@ -3203,6 +5081,7 @@ impl Searcher {
             "google",
             "serper",
             "tavily",
+            "exaapi",
             "exa",
             "perplexity",
         ];
@@ -3219,15 +5098,17 @@ impl Searcher {
             .take(5)
             .map(|&name| name.to_string())
             .collect();
-        if !site_engines.is_empty() {
-            second.engines = site_engines;
+        // Engines that ignore `site:` would only repeat the first pass.
+        if site_engines.is_empty() {
+            return results;
         }
+        second.engines = site_engines;
         if self.effective_mode(request) == SearchMode::LocalFirst {
             // The indexes were already found wanting; ask the engines too.
             second.mode = Some(SearchMode::Hybrid);
         }
         // Whatever is left of the original budget, capped tightly so retries stay fast.
-        second.timeout_limit = Some((deadline - now).as_secs_f64().min(1.2));
+        second.timeout_limit = Some((deadline - now).as_secs_f64().min(0.75));
         second.include_raw_content = false;
         second.max_results = None;
         let Ok(response) =
@@ -3463,13 +5344,20 @@ impl Searcher {
     async fn rerank_merged_results(
         &self,
         query: &Query,
+        translated_query: Option<&str>,
         mut results: Vec<SearchResult>,
         deadline: Instant,
     ) -> Vec<SearchResult> {
         let settings = &self.settings.search;
-        let topk = results.len().min(settings.rerank_topk);
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if settings.rerank_url.is_empty() || topk < 2 || remaining.is_zero() {
+        let query_text = query.query_text();
+        let is_nl_prose = translated_query.is_some() || distill_nl_query(&query_text).is_some();
+        let effective_topk = if is_nl_prose {
+            settings.rerank_topk.clamp(12, 20)
+        } else {
+            settings.rerank_topk.clamp(8, 16)
+        };
+        let topk = results.len().min(effective_topk);
+        if settings.rerank_url.is_empty() || topk < 2 || Instant::now() >= deadline {
             return results;
         }
         let documents: Vec<String> = results[..topk]
@@ -3481,11 +5369,15 @@ impl Searcher {
                 } else {
                     format!("{}\n{}\n{}", result.title, hint, result.content)
                 };
-                text.chars().take(RERANK_CHARS).collect()
+                text.chars().take(MERGED_RERANK_CHARS).collect()
             })
             .collect();
-        let request = self.request_rerank(query.query_text(), &documents);
-        let relevance = match tokio::time::timeout(remaining, request).await {
+        let rerank_query = match translated_query {
+            Some(en) => format!("{query_text}\n{en}"),
+            None => query_text,
+        };
+        let request = self.request_rerank(rerank_query, &documents);
+        let relevance = match tokio::time::timeout_at(deadline.into(), request).await {
             Ok(Ok(scores)) => scores,
             Ok(Err(error)) => {
                 tracing::warn!(%error, "merged result reranking skipped");
@@ -3496,26 +5388,12 @@ impl Searcher {
                 return results;
             }
         };
-        let z_scores = standardized(&relevance);
-        // Keep reranker lifts bounded so noisy bi-encoder z-scores break ties
-        // without overriding authoritative official pages.
-        let weight = settings.embedding_weight.clamp(0.5, 1.5);
-        for (result, z) in results[..topk].iter_mut().zip(z_scores) {
-            let lift = weight * z.clamp(-2.0, 2.0);
-            let score = result.score + lift;
-            if !score.is_finite() {
-                continue;
-            }
-            result.score = score;
-            if let Some(breakdown) = &mut result.score_breakdown {
-                breakdown.embedding += lift;
-            }
-        }
-        results[..topk].sort_by(|a, b| {
-            b.score
-                .partial_cmp(&a.score)
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
+        apply_merged_rerank(
+            &mut results[..topk],
+            &relevance,
+            settings.embedding_weight,
+            is_nl_prose,
+        );
         results
     }
 
@@ -3530,6 +5408,128 @@ impl Searcher {
             })
             .as_ref()
             .map_err(Clone::clone)
+    }
+
+    /// Translates a CJK query into concise English via `search.translate_url`.
+    async fn translate_query_to_english(&self, query: &str, deadline: Instant) -> Option<String> {
+        let base = self
+            .settings
+            .search
+            .translate_url
+            .trim()
+            .trim_end_matches('/');
+        if base.is_empty() {
+            return None;
+        }
+        let timeout_ms = self.settings.search.translate_timeout_ms.clamp(50, 5_000);
+        let budget = deadline.min(Instant::now() + Duration::from_millis(timeout_ms));
+        if Instant::now() >= budget {
+            return None;
+        }
+        let client = self.embed_client().ok()?;
+        let is_plamo = base.ends_with("/completion")
+            || self
+                .settings
+                .search
+                .translate_model
+                .to_ascii_lowercase()
+                .contains("plamo");
+        let (url, body) = if is_plamo {
+            let url = if base.ends_with("/completion") {
+                base.to_string()
+            } else {
+                format!("{base}/completion")
+            };
+            let source_lang = if query.chars().any(|c| matches!(c as u32, 0xac00..=0xd7ff)) {
+                "Korean"
+            } else if query.chars().any(|c| matches!(c as u32, 0x3040..=0x30ff)) {
+                "Japanese"
+            } else {
+                "Chinese"
+            };
+            let prompt = format!(
+                "<|plamo:op|>dataset\ntranslation\n<|plamo:op|>input lang={source_lang}\n{query}\n<|plamo:op|>output lang=English\n"
+            );
+            (
+                url,
+                serde_json::json!({
+                    "prompt": prompt,
+                    "n_predict": 64,
+                    "temperature": 0.0,
+                    "stop": ["<|plamo:op|>", "\n"],
+                }),
+            )
+        } else {
+            let url = if base.ends_with("/chat/completions") {
+                base.to_string()
+            } else if base.ends_with("/v1") {
+                format!("{base}/chat/completions")
+            } else {
+                format!("{base}/v1/chat/completions")
+            };
+            (
+                url,
+                serde_json::json!({
+                    "model": self.settings.search.translate_model,
+                    "temperature": 0.0,
+                    "max_tokens": 64,
+                    "messages": [
+                        {
+                            "role": "system",
+                            "content": "Translate the user's technical search query faithfully into concise English. Output only plain English text without quotes or search operators."
+                        },
+                        {
+                            "role": "user",
+                            "content": query
+                        }
+                    ],
+                }),
+            )
+        };
+        let mut response = match tokio::time::timeout_at(
+            budget.into(),
+            client.post(&url).json(&body).send(),
+        )
+        .await
+        {
+            Ok(Ok(resp)) => resp,
+            Ok(Err(error)) => {
+                tracing::warn!(error = %error.without_url(), "query translation skipped");
+                return None;
+            }
+            Err(_) => {
+                tracing::warn!("query translation timed out");
+                return None;
+            }
+        };
+        if !response.status().is_success() {
+            tracing::warn!(
+                status = response.status().as_u16(),
+                "query translation http error"
+            );
+            return None;
+        }
+        let bytes = match tokio::time::timeout_at(
+            budget.into(),
+            read_capped_body(&mut response, 16 * 1024),
+        )
+        .await
+        {
+            Ok(Ok(bytes)) => bytes,
+            _ => return None,
+        };
+        let payload: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+        let raw = if is_plamo {
+            payload.get("content").and_then(serde_json::Value::as_str)?
+        } else {
+            payload
+                .get("choices")
+                .and_then(|c| c.get(0))
+                .and_then(|c| c.get("message"))
+                .and_then(|m| m.get("content"))
+                .and_then(serde_json::Value::as_str)?
+        };
+        sanitize_translated_query(raw)
     }
 
     async fn request_rerank(
@@ -3628,6 +5628,192 @@ impl Searcher {
                             .collect()
                     })
                     .ok_or_else(|| "embeddings: missing vector".to_string())
+            })
+            .collect()
+    }
+
+    /// The embeddings endpoint dense catalog retrieval uses: the configured
+    /// one, or the rerank endpoint's sibling `/v1/embeddings`.
+    fn catalog_embedding_url(&self) -> Option<String> {
+        let search = &self.settings.search;
+        if !search.embedding_url.is_empty() {
+            let base = search.embedding_url.trim_end_matches('/');
+            return Some(if base.ends_with("/embeddings") {
+                base.to_string()
+            } else if base.ends_with("/v1") {
+                format!("{base}/embeddings")
+            } else {
+                format!("{base}/v1/embeddings")
+            });
+        }
+        if search.rerank_url.is_empty() {
+            return None;
+        }
+        let base = search.rerank_url.trim_end_matches('/');
+        Some(if base.ends_with("/rerank") {
+            format!(
+                "{}/embeddings",
+                base.strip_suffix("/rerank").unwrap_or(base)
+            )
+        } else if base.ends_with("/v1") {
+            format!("{base}/embeddings")
+        } else {
+            format!("{base}/v1/embeddings")
+        })
+    }
+
+    /// Dense semantic search over the prebuilt catalog vectors, gated so a
+    /// general non-tech query is never answered with programming docs.
+    ///
+    /// Runs beside the engines; any failure keeps it silent (fail-open).
+    async fn search_catalog_vectors(&self, query_text: &str, deadline: Instant) -> Vec<EngineItem> {
+        let store = self
+            .catalog_vectors
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        let Some(store) = store else {
+            return Vec::new();
+        };
+        let Some(url) = self.catalog_embedding_url() else {
+            return Vec::new();
+        };
+        if query_text.trim().is_empty() {
+            return Vec::new();
+        }
+        // Only answer queries that name a cataloged project: guarantees zero
+        // programming-doc pollution and zero embedding cost on general queries.
+        // Hosts are normalized once here, not per scanned row.
+        let named_hosts: Vec<String> =
+            crate::engines::doc_catalog::matching_project_hosts(query_text)
+                .into_iter()
+                .map(|host| normalized_host(&host).to_ascii_lowercase())
+                .collect();
+        if named_hosts.is_empty() {
+            return Vec::new();
+        }
+        // One wall-clock budget covers the embedding fetch AND the blocking
+        // scan, so dense retrieval can never starve the external engines.
+        let catalog_deadline = (Instant::now() + CATALOG_EMBEDDING_BUDGET).min(deadline);
+        let budget = catalog_deadline.saturating_duration_since(Instant::now());
+        if budget.is_zero() {
+            return Vec::new();
+        }
+        let search = &self.settings.search;
+        let model = if search.embedding_url.is_empty() {
+            search.rerank_model.as_str()
+        } else {
+            search.embedding_model.as_str()
+        };
+        let input =
+            if model.to_ascii_lowercase().contains("e5") && !query_text.starts_with("query: ") {
+                format!("query: {query_text}")
+            } else {
+                query_text.to_string()
+            };
+        let fetch = async {
+            let mut response = self
+                .embed_client()?
+                .post(&url)
+                .json(&serde_json::json!({ "model": model, "input": [input] }))
+                .send()
+                .await
+                .map_err(|error| error.to_string())?;
+            let status = response.status();
+            if !status.is_success() {
+                return Err(format!("catalog embeddings http {}", status.as_u16()));
+            }
+            let bytes = read_capped_body(&mut response, 16 * 1024 * 1024)
+                .await
+                .map_err(|error| match error {
+                    CappedReadError::Transport(error) => error.to_string(),
+                    CappedReadError::TooLarge => "catalog embeddings too large".to_string(),
+                })?;
+            let payload: serde_json::Value =
+                serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
+            payload
+                .get("data")
+                .and_then(|data| data.get(0))
+                .and_then(|item| item.get("embedding"))
+                .and_then(|vector| vector.as_array())
+                .and_then(|vector| {
+                    vector
+                        .iter()
+                        .map(|value| {
+                            value
+                                .as_f64()
+                                .map(|value| value as f32)
+                                .filter(|v| v.is_finite())
+                        })
+                        .collect::<Option<Vec<f32>>>()
+                })
+                .ok_or_else(|| "catalog embeddings: invalid or missing vector".to_string())
+        };
+        let vector = match tokio::time::timeout(budget, fetch).await {
+            Ok(Ok(vector)) if !vector.is_empty() => vector,
+            Ok(Ok(_)) => return Vec::new(),
+            Ok(Err(error)) => {
+                tracing::warn!(%error, "dense doc catalog retrieval skipped");
+                return Vec::new();
+            }
+            Err(_) => {
+                tracing::warn!("dense doc catalog retrieval timed out");
+                return Vec::new();
+            }
+        };
+        // Bound concurrent blocking vector scans so timeouts cannot pile up CPU.
+        static CATALOG_SCAN_LIMIT: std::sync::OnceLock<Arc<tokio::sync::Semaphore>> =
+            std::sync::OnceLock::new();
+        let scan_budget = catalog_deadline.saturating_duration_since(Instant::now());
+        if scan_budget.is_zero() {
+            return Vec::new();
+        }
+        let sem =
+            Arc::clone(CATALOG_SCAN_LIMIT.get_or_init(|| Arc::new(tokio::sync::Semaphore::new(4))));
+        let Ok(Ok(permit)) = tokio::time::timeout(scan_budget, sem.acquire_owned()).await else {
+            return Vec::new();
+        };
+        let scan_budget = catalog_deadline.saturating_duration_since(Instant::now());
+        if scan_budget.is_zero() {
+            return Vec::new();
+        }
+        // Filter inside the scan: a named project's own pages are usually far
+        // outside the global top-k, so a post-filter kept nothing at scale.
+        let hosts_for_scan = named_hosts;
+        let hits = match tokio::time::timeout(
+            scan_budget,
+            tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                store.search_filtered(&vector, CATALOG_VECTOR_TOP_K, move |hit_url| {
+                    named_host_match(&hosts_for_scan, hit_url)
+                })
+            }),
+        )
+        .await
+        {
+            Ok(Ok(hits)) => hits,
+            Ok(Err(_)) | Err(_) => return Vec::new(),
+        };
+        let best = hits.first().map(|&(_, score)| score).unwrap_or(0.0);
+        let kept: Vec<(String, f32)> = hits
+            .into_iter()
+            .filter(|(_, score)| {
+                *score >= CATALOG_NAMED_MIN_COSINE && *score >= best - CATALOG_NAMED_SPREAD
+            })
+            .take(CATALOG_NAMED_MAX_HITS)
+            .collect();
+        kept.into_iter()
+            .map(|(hit_url, _)| {
+                let (title, site) = crate::engines::doc_catalog::lookup_by_url(&hit_url)
+                    .unwrap_or_else(|| {
+                        (
+                            url_fallback_title(&hit_url),
+                            normalized_host(&hit_url).to_string(),
+                        )
+                    });
+                crate::engine::util::ResultBuilder::new(hit_url.as_str(), title)
+                    .content(format!("{site} official documentation (semantic match)"))
+                    .build()
             })
             .collect()
     }
@@ -3784,6 +5970,7 @@ fn check_quality(
     engine: &str,
     query: &crate::query::Query,
     items: Vec<crate::engine::EngineItem>,
+    defer_repeated: bool,
 ) -> Result<Vec<crate::engine::EngineItem>, FailureKind> {
     if let Some(suspicion) = crate::quality::inspect(query, &items) {
         // Geocoders legitimately return multiple distinct features sharing a place name.
@@ -3798,6 +5985,12 @@ fn check_quality(
             reason = suspicion.reason(),
             "discarding a suspicious engine response"
         );
+        if defer_repeated
+            && suspicion == crate::quality::Suspicion::Repeated
+            && crate::quality::majority_titles_match(query, &items)
+        {
+            return Err(FailureKind::RepeatedTitles);
+        }
         return Err(FailureKind::Suspicious);
     }
     Ok(items)
@@ -3925,6 +6118,7 @@ pub fn unresponsive_text(error_type: &str, suspended: bool) -> String {
         "too many requests" => "Too many requests".to_string(),
         "http error" => "HTTP error".to_string(),
         "parsing error" => "Parsing error".to_string(),
+        "repeated titles" => "Repeated titles".to_string(),
         "suspended" => "Suspended".to_string(),
         "resting" => "Resting: no results lately".to_string(),
         "circuit open" => "Circuit open: skipped after repeated failures".to_string(),
@@ -3960,9 +6154,8 @@ where
     pairs.serialize(serializer)
 }
 
-/// Cosine similarity of two equally sized vectors.
-/// Characters of title and excerpt sent to the reranker per page.
 const RERANK_CHARS: usize = 900;
+const MERGED_RERANK_CHARS: usize = 280;
 
 /// One finite relevance score per document, in document order.
 fn rerank_scores(payload: &serde_json::Value, count: usize) -> Option<Vec<f64>> {
@@ -3994,6 +6187,60 @@ fn standardized(values: &[f64]) -> Vec<f64> {
             }
         })
         .collect()
+}
+
+fn apply_merged_rerank(
+    results: &mut [SearchResult],
+    relevance: &[f64],
+    embedding_weight: f64,
+    is_nl_prose: bool,
+) {
+    if results.len() < 2
+        || results.len() != relevance.len()
+        || !relevance.iter().all(|r| r.is_finite())
+    {
+        return;
+    }
+    // Standardization alone amplifies noise when all documents score alike.
+    let min_rel = relevance.iter().copied().fold(f64::INFINITY, f64::min);
+    let max_rel = relevance.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let spread = (max_rel - min_rel).max(0.0);
+    let confidence = (spread / 0.08).clamp(0.0, 1.0);
+    let base_weight = if is_nl_prose {
+        embedding_weight.clamp(0.8, 1.6)
+    } else {
+        embedding_weight.clamp(0.35, 0.85)
+    };
+    let weight = base_weight * confidence;
+    let z_scores = standardized(relevance);
+    let orig_top_margin = results[0].score - results[1].score;
+    let orig_top_url = results[0].url.clone();
+    let protect_top = !is_nl_prose && orig_top_margin >= 1.5 && results[0].score > 0.0;
+    let mut top_score = results[0].score;
+    for (index, (result, &z)) in results.iter_mut().zip(&z_scores).enumerate() {
+        let lift = weight * z.clamp(-1.8, 1.8);
+        let mut score = result.score + lift;
+        if !score.is_finite() {
+            continue;
+        }
+        if index == 0 {
+            top_score = score;
+        } else if protect_top
+            && result.url != orig_top_url
+            && !(z - z_scores[0] >= 1.5 && confidence >= 0.5)
+        {
+            score = score.min(top_score - 0.01);
+        }
+        if let Some(breakdown) = &mut result.score_breakdown {
+            breakdown.embedding += score - result.score;
+        }
+        result.score = score;
+    }
+    results.sort_by(|a, b| {
+        b.score
+            .partial_cmp(&a.score)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
 }
 
 /// Sorts hits by reranker score plus embedding similarity, equally weighted.
@@ -4028,6 +6275,42 @@ fn apply_rerank(hits: &mut [Hit], relevance: &[f64]) {
     for ((slot, (_, hit)), score) in hits.iter_mut().zip(order).zip(scores) {
         *slot = hit;
         slot.score = score;
+    }
+}
+
+/// Host of a URL, lowercase and without a `www.` prefix.
+fn normalized_host(url: &str) -> &str {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    host.strip_prefix("www.").unwrap_or(host)
+}
+
+/// True when the URL host is, or is a subdomain of, a named catalog host.
+/// `named` entries must be pre-normalized (host-only, lowercase); the row
+/// comparison borrows slices and never allocates.
+fn named_host_match(named: &[String], url: &str) -> bool {
+    let host = normalized_host(url);
+    named.iter().any(|named| {
+        let (host, named) = (host.as_bytes(), named.as_bytes());
+        host.eq_ignore_ascii_case(named)
+            || (host.len() > named.len() + 1
+                && host[host.len() - named.len() - 1] == b'.'
+                && host[host.len() - named.len()..].eq_ignore_ascii_case(named))
+    })
+}
+
+/// Readable fallback title for a catalog URL the catalog itself does not list.
+fn url_fallback_title(url: &str) -> String {
+    let segment = url
+        .rsplit(['/', '?', '#'])
+        .next()
+        .unwrap_or(url)
+        .trim_end_matches(".html")
+        .trim_end_matches(".htm");
+    if segment.is_empty() {
+        url.to_string()
+    } else {
+        segment.replace(['-', '_'], " ")
     }
 }
 
@@ -4066,6 +6349,7 @@ fn failure_kind_from_error_type(error_type: &str) -> FailureKind {
         "http error" => FailureKind::Http,
         "parsing error" => FailureKind::Parse,
         "suspicious response" => FailureKind::Suspicious,
+        "repeated titles" => FailureKind::RepeatedTitles,
         "resting" => FailureKind::Resting,
         _ => FailureKind::Other,
     }
@@ -4795,6 +7079,7 @@ mod orchestration_tests {
         meta: EngineMeta,
         result_origin: &'static str,
         result_urls: Vec<&'static str>,
+        query_result: Option<(String, &'static str)>,
         results: usize,
         build_error: bool,
         /// Panic inside `build_request`, to exercise the isolation an engine
@@ -4835,6 +7120,7 @@ mod orchestration_tests {
                 meta,
                 result_origin: "https://example.com",
                 result_urls: Vec::new(),
+                query_result: None,
                 results,
                 build_error,
                 panic_on_build: false,
@@ -4903,13 +7189,18 @@ mod orchestration_tests {
         fn parse(
             &self,
             response: &EngineResponse,
-            _query: &Query,
+            query: &Query,
         ) -> Result<Vec<EngineItem>, EngineError> {
             match response.body.as_slice() {
                 b"broken" => return Err(EngineError::Parse("invalid body".into())),
                 b"captcha" => return Err(EngineError::Captcha),
                 b"blocked" => return Err(EngineError::AccessDenied),
                 _ => {}
+            }
+            if let Some((text, url)) = &self.query_result
+                && query.query_text() == *text
+            {
+                return Ok(vec![EngineItem::Result(SearchResult::new(*url, text))]);
             }
             if !self.result_urls.is_empty() {
                 return Ok(self
@@ -4943,8 +7234,10 @@ mod orchestration_tests {
         Searcher {
             embed_client: OnceLock::new(),
             page_reader: crate::fetch::PageReader::new(&settings.outgoing, &[]).unwrap(),
+            host_canonicalizer: Arc::new(crate::canonical_host::HostCanonicalizer::disabled()),
             local_index,
             wiki_index,
+            catalog_vectors: Arc::new(std::sync::RwLock::new(None)),
             index_reload: std::sync::Mutex::new(()),
             research_slots: research_slots(&settings),
             plugins: Arc::new(PluginManager::new()),
@@ -5042,13 +7335,25 @@ mod orchestration_tests {
         };
         let paris = query("paris map", &registry);
         for engine in ["openstreetmap", "photon"] {
-            assert!(check_quality(engine, &paris, repeated("Paris")).is_ok());
+            assert!(check_quality(engine, &paris, repeated("Paris"), false).is_ok());
             assert!(matches!(
-                check_quality(engine, &paris, repeated("Cheap watches")),
+                check_quality(engine, &paris, repeated("Cheap watches"), false),
                 Err(FailureKind::Suspicious)
             ));
         }
-        assert!(check_quality("mwmbl", &paris, repeated("Paris")).is_err());
+        assert!(matches!(
+            check_quality("web", &paris, repeated("Paris"), true),
+            Err(FailureKind::RepeatedTitles)
+        ));
+        assert!(matches!(
+            check_quality("web", &paris, repeated("lorem ipsum"), true),
+            Err(FailureKind::Suspicious)
+        ));
+        assert!(matches!(
+            check_quality("web", &paris, repeated("Cheap watches"), true),
+            Err(FailureKind::Suspicious)
+        ));
+        assert!(check_quality("mwmbl", &paris, repeated("Paris"), false).is_err());
     }
 
     #[test]
@@ -5230,6 +7535,160 @@ mod orchestration_tests {
         assert_eq!(response.engines, ["local_index"]);
         assert_eq!(response.results.len(), 1);
         assert_eq!(response.results[0].url, "https://docs.example/needle");
+    }
+
+    #[tokio::test]
+    async fn a_pasted_diagnostic_keeps_doc_catalog_through_applicability_pruning() {
+        // A warmed catalog only applies once the query names a product.
+        let names_product = |query: &Query| {
+            let lower = query.query_text().to_lowercase();
+            contains_word(&lower, "rust") || contains_word(&lower, "typescript")
+        };
+        let doc_catalog: EngineHandle = FakeEngine::build_with_predicate(
+            "doc catalog",
+            &["general"],
+            1,
+            false,
+            Some(Box::new(names_product)),
+        );
+        let searcher = searcher(vec![doc_catalog]);
+        for text in [
+            "error[E0382]: borrow of moved value: `x`",
+            "型 'Date' はジェネリックではありません。",
+        ] {
+            let response = searcher
+                .search(SearchRequest::new(query(text, &searcher.registry)))
+                .await;
+            assert!(
+                response.engines.iter().any(|name| name == "doc catalog"),
+                "raw diagnostic lost doc catalog: {text}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn explicit_engines_keep_local_index_hits_from_other_hosts() {
+        let (_directory, searcher) =
+            with_local_index(vec![FakeEngine::build("mock", &["general"], 1, false)]);
+        let index = searcher.local_index.get().unwrap();
+        index
+            .add(&crate::localindex::Page {
+                url: "https://docs.company.example/asyncio",
+                title: "python asyncio guide",
+                body: "python asyncio event loop patterns",
+                lang: "en",
+                snippet: "",
+            })
+            .unwrap();
+        index.commit().unwrap();
+        let mut request = SearchRequest::new(query("python asyncio", &searcher.registry));
+        request.engines = vec!["local_index".into(), "mock".into()];
+        let response = searcher.search(request).await;
+        assert!(
+            response
+                .results
+                .iter()
+                .any(|result| result.url == "https://docs.company.example/asyncio"),
+            "explicit local_index lost its own hit: {:?}",
+            response.results
+        );
+    }
+
+    #[test]
+    fn factual_questions_dispatch_the_or_mode_wikipedia_engine() {
+        let searcher = searcher(vec![FakeEngine::build(
+            "wikipedia any words",
+            &["general"],
+            0,
+            false,
+        )]);
+        let expanded = |text: &str| {
+            let request = SearchRequest::new(query(text, &searcher.registry));
+            let understanding = QueryUnderstanding::analyze(text);
+            let mut engines: Vec<EngineHandle> = Vec::new();
+            searcher.expand_general_engines(&request, &understanding, &mut engines, &[]);
+            engines
+                .iter()
+                .any(|engine| engine.name() == "wikipedia any words")
+        };
+        assert!(expanded(
+            "How many videos on YouTube have received more than 31 million likes?"
+        ));
+        // A plain keyword query keeps the OR-mode fallback out.
+        assert!(!expanded("rust traits"));
+    }
+
+    #[test]
+    fn a_generic_entity_reply_keeps_the_or_mode_wikipedia_wait_alive() {
+        assert!(!wiki_reply_settles("wikipedia entities", true, true));
+        assert!(wiki_reply_settles("wikipedia any words", true, true));
+        assert!(wiki_reply_settles("wikipedia", true, true));
+        // Without the OR-mode fallback dispatched, the generic reply settles it.
+        assert!(wiki_reply_settles("wikipedia entities", true, false));
+        assert!(wiki_reply_settles("wikipedia entities", false, true));
+        assert!(!wiki_reply_settles("bing", false, true));
+    }
+
+    #[test]
+    fn local_hits_keep_every_host_of_the_named_project() {
+        let hit = |url: &str, title: &str| Hit {
+            url: url.to_string(),
+            title: title.to_string(),
+            snippet: String::new(),
+            score: 1.0,
+            semantic: None,
+        };
+        let mut hits = vec![
+            hit("https://doc.rust-lang.org/std/vec/struct.Vec.html", "Vec"),
+            hit("https://www.rust-lang.org/learn", "Learn Rust"),
+            hit("https://fastapi.tiangolo.com/tutorial/", "Tutorial"),
+        ];
+        retain_queried_local_hits("rust traits", &mut hits);
+        assert_eq!(
+            hits.iter().map(|hit| hit.url.as_str()).collect::<Vec<_>>(),
+            [
+                "https://doc.rust-lang.org/std/vec/struct.Vec.html",
+                "https://www.rust-lang.org/learn"
+            ]
+        );
+    }
+
+    #[test]
+    fn local_hits_follow_the_project_and_the_release_a_query_names() {
+        let hit = |url: &str, title: &str| Hit {
+            url: url.to_string(),
+            title: title.to_string(),
+            snippet: String::new(),
+            score: 1.0,
+            semantic: None,
+        };
+        let mut hits = vec![
+            hit("https://doc.rust-lang.org/std/vec/struct.Vec.html", "Vec"),
+            hit("https://fastapi.tiangolo.com/tutorial/", "Tutorial"),
+        ];
+        retain_queried_local_hits("rust traits", &mut hits);
+        assert_eq!(hits.len(), 1);
+        assert!(hits[0].url.starts_with("https://doc.rust-lang.org/"));
+
+        // A superseded release must not answer a newer release-notes query.
+        let mut hits = vec![
+            hit(
+                "https://docs.python.org/3/whatsnew/3.13.html",
+                "What's new in 3.13",
+            ),
+            hit(
+                "https://docs.python.org/3/whatsnew/3.14.html",
+                "What's new in 3.14",
+            ),
+        ];
+        retain_queried_local_hits("python 3.14 release notes", &mut hits);
+        assert_eq!(hits.len(), 1);
+        assert!(hits[0].url.contains("3.14"));
+
+        // A query naming no project and no release keeps everything.
+        let mut hits = vec![hit("https://docs.example/needle", "Needle")];
+        retain_queried_local_hits("needle", &mut hits);
+        assert_eq!(hits.len(), 1);
     }
 
     #[tokio::test]
@@ -5736,6 +8195,190 @@ mod orchestration_tests {
     }
 
     #[tokio::test]
+    async fn local_references_use_builtins_without_dispatching_registered_engines() {
+        let fake = FakeEngine::build("doc catalog", &["general"], 1, false);
+        let mut searcher = searcher(vec![fake.clone()]);
+        let settings = &mut Arc::make_mut(&mut searcher.settings).search;
+        settings.mode = Some(SearchMode::LocalOnly);
+        settings.local_references = true;
+        settings.timeout_limit = 10.0;
+        for (text, expected) in [
+            ("rfc 9110", "rfc-editor.org/rfc/rfc9110"),
+            ("kubernetes pods", "kubernetes.io/"),
+        ] {
+            let mut request = SearchRequest::new(query(text, &searcher.registry));
+            request.mode = Some(SearchMode::Hybrid);
+            request.include_raw_content = true;
+            let response = searcher.search(request).await;
+            assert_eq!(response.engines, ["local_references"]);
+            assert!(
+                response
+                    .results
+                    .iter()
+                    .any(|hit| hit.url.contains(expected))
+            );
+            for hit in response.results {
+                assert_eq!(hit.source_family.as_deref(), Some("local"));
+                assert!(hit.raw_content.is_none());
+                assert!(hit.raw_content_error.is_some());
+            }
+        }
+        assert!(fake.queries.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn local_references_respect_selection_domains_and_pages() {
+        let (_dir, mut searcher) = with_local_index(vec![]);
+        let request = || SearchRequest::new(query("rfc 9110", &searcher.registry));
+        assert_eq!(searcher.search(request()).await.engines, ["local_index"]);
+        let search = &mut Arc::make_mut(&mut searcher.settings).search;
+        search.local_references = true;
+        search.timeout_limit = 10.0;
+        let mut explicit = request();
+        explicit.engines = vec!["local_index".into()];
+        assert_eq!(searcher.search(explicit).await.engines, ["local_index"]);
+        let mut disabled = request();
+        disabled.disabled_engines = vec!["LOCAL_REFERENCES".into()];
+        assert_eq!(searcher.search(disabled).await.engines, ["local_index"]);
+        let mut pinned = request();
+        pinned.engines = vec!["local_references".into()];
+        pinned.strict_engines = true;
+        assert_eq!(searcher.search(pinned.clone()).await.results.len(), 1);
+        let mut second = pinned.clone();
+        second.pageno = 2;
+        assert!(searcher.search(second).await.results.is_empty());
+        let mut filtered = pinned.clone();
+        filtered.include_domains = vec!["example.org".into()];
+        assert!(searcher.search(filtered).await.results.is_empty());
+        let mut docs = SearchRequest::new(query(
+            "!local_references kubernetes pods",
+            &searcher.registry,
+        ));
+        docs.exclude_domains = vec!["kubernetes.io".into()];
+        assert!(searcher.search(docs).await.results.is_empty());
+        pinned.exclude_domains = vec!["rfc-editor.org".into()];
+        assert!(searcher.search(pinned).await.results.is_empty());
+    }
+
+    #[tokio::test]
+    async fn local_only_makes_zero_embedding_or_rerank_requests() {
+        let embed_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let rerank_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let ec = Arc::clone(&embed_calls);
+        let rc = Arc::clone(&rerank_calls);
+        let app = axum::Router::new()
+            .route(
+                "/v1/embeddings",
+                axum::routing::post(move |axum::Json(body): axum::Json<serde_json::Value>| {
+                    let ec = Arc::clone(&ec);
+                    async move {
+                        ec.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        let n = body
+                            .get("input")
+                            .and_then(|v| v.as_array())
+                            .map_or(1, Vec::len);
+                        let data: Vec<serde_json::Value> = (0..n)
+                            .map(|i| serde_json::json!({ "index": i, "embedding": [1.0, 0.0] }))
+                            .collect();
+                        axum::Json(serde_json::json!({ "data": data }))
+                    }
+                }),
+            )
+            .route(
+                "/v1/rerank",
+                axum::routing::post(move |axum::Json(body): axum::Json<serde_json::Value>| {
+                    let rc = Arc::clone(&rc);
+                    async move {
+                        rc.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        let n = body
+                            .get("documents")
+                            .and_then(|v| v.as_array())
+                            .map_or(0, Vec::len);
+                        let results: Vec<serde_json::Value> = (0..n)
+                            .map(|i| serde_json::json!({ "index": i, "relevance_score": 0.9 }))
+                            .collect();
+                        axum::Json(serde_json::json!({ "results": results }))
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let (directory, mut searcher) =
+            with_local_index(vec![FakeEngine::build("mock", &["general"], 0, false)]);
+        let index = searcher.local_index.get().unwrap();
+        index
+            .add(&crate::localindex::Page {
+                url: "https://docs.example/second",
+                title: "Second needle",
+                body: "Another needle page for local-only isolation.",
+                lang: "en",
+                snippet: "",
+            })
+            .unwrap();
+        index.commit().unwrap();
+        let mut encoder = crate::localindex::vector::VectorEncoder::new();
+        // Fingerprints must match the stored documents, or the Hybrid pass
+        // rejects the sidecar vectors as stale.
+        let fingerprint = |title: &str, snippet: &str, body: &str| {
+            crate::localindex::vector::input_fingerprint(
+                &crate::localindex::vector::embedding_input(title, snippet, body),
+            )
+        };
+        encoder
+            .push(
+                "https://docs.example/needle",
+                fingerprint("Needle", "", "The needle reference page."),
+                &[1.0, 0.0],
+            )
+            .unwrap();
+        encoder
+            .push(
+                "https://docs.example/second",
+                fingerprint(
+                    "Second needle",
+                    "",
+                    "Another needle page for local-only isolation.",
+                ),
+                &[0.0, 1.0],
+            )
+            .unwrap();
+        std::fs::write(
+            directory.path().join("vectors.bin"),
+            encoder.finish().unwrap(),
+        )
+        .unwrap();
+        assert!(index.has_vectors(), "vector sidecar must be active");
+
+        let search_cfg = &mut Arc::make_mut(&mut searcher.settings).search;
+        search_cfg.local_index_merge = true;
+        search_cfg.embedding_url = format!("http://{address}");
+        search_cfg.rerank_url = format!("http://{address}");
+        search_cfg.embedding_weight = 2.5;
+        search_cfg.local_references = true;
+
+        let mut local_only = SearchRequest::new(query("needle", &searcher.registry));
+        local_only.mode = Some(SearchMode::LocalOnly);
+        let response = searcher.search(local_only).await;
+        assert!(response.error.is_none());
+        assert!(!response.results.is_empty());
+        assert_eq!(embed_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(rerank_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+        // Positive control: the exact same fixture calls both endpoints in Hybrid mode.
+        let mut hybrid = SearchRequest::new(query("needle", &searcher.registry));
+        hybrid.mode = Some(SearchMode::Hybrid);
+        let hybrid_resp = searcher.search(hybrid).await;
+        server.abort();
+        assert!(hybrid_resp.error.is_none());
+        assert!(embed_calls.load(std::sync::atomic::Ordering::SeqCst) >= 1);
+        assert!(rerank_calls.load(std::sync::atomic::Ordering::SeqCst) >= 1);
+    }
+
+    #[tokio::test]
     async fn a_single_local_index_hit_carries_the_embedding_cosine() {
         let (address, calls, server) = marker_embeddings("needle").await;
         let (_directory, mut searcher) = with_local_index(vec![]);
@@ -5795,6 +8438,176 @@ mod orchestration_tests {
         assert_eq!(hits[0].url, "https://docs.example/semantic");
         assert_eq!(hits[0].semantic, Some(1.0));
         assert_eq!(hits[1].semantic, Some(0.0));
+    }
+
+    /// Saves a temp vector file and points the searcher at it, as production
+    /// startup does through `search.catalog_vectors_path`.
+    fn with_catalog_vectors(
+        entries: &[(String, Vec<f32>)],
+        address: std::net::SocketAddr,
+    ) -> Searcher {
+        let directory = tempfile::tempdir().unwrap();
+        crate::localindex::VectorStore::save_atomic(directory.path(), entries).unwrap();
+        let mut searcher = searcher(vec![]);
+        let settings = Arc::make_mut(&mut searcher.settings);
+        settings.search.embedding_url = format!("http://{address}");
+        settings.search.catalog_vectors_path = directory
+            .path()
+            .join(crate::localindex::vector::VECTORS_FILE)
+            .display()
+            .to_string();
+        searcher.reload_indexes_with(|_| Ok(None));
+        searcher
+            .catalog_vectors
+            .read()
+            .unwrap()
+            .as_ref()
+            .expect("catalog vectors loaded");
+        std::mem::forget(directory);
+        searcher
+    }
+
+    #[tokio::test]
+    async fn dense_catalog_hits_find_the_named_projects_page() {
+        // The mock embeds every query as [1, 0]; the off-project entry stays
+        // just similar enough to clear the cosine floor and must be gated out.
+        let (address, _calls, server) = marker_embeddings("unused marker").await;
+        let entries = vec![
+            (
+                "https://doc.rust-lang.org/book/ch10-00-generics.html".to_string(),
+                vec![1.0, 0.0],
+            ),
+            (
+                "https://www.postgresql.org/docs/current/sql-select.html".to_string(),
+                vec![0.94, 0.342],
+            ),
+        ];
+        let searcher = with_catalog_vectors(&entries, address);
+        let hits = searcher
+            .search_catalog_vectors(
+                "Rust トレイト ジェネリクス",
+                Instant::now() + Duration::from_secs(5),
+            )
+            .await;
+        server.abort();
+        assert_eq!(hits.len(), 1);
+        match &hits[0] {
+            EngineItem::Result(result) => {
+                assert_eq!(
+                    result.url,
+                    "https://doc.rust-lang.org/book/ch10-00-generics.html"
+                );
+                assert!(result.title.contains("Generic Types"));
+                assert!(result.content.contains("official documentation"));
+            }
+            other => panic!("expected a result item, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn dense_catalog_scan_filters_by_host_before_the_top_k_cut() {
+        // 30 off-project pages outrank the named project's own page, so a global
+        // top-k scan never reaches it; the host filter must apply while ranking.
+        let (address, _calls, server) = marker_embeddings("unused marker").await;
+        let mut entries: Vec<(String, Vec<f32>)> = (0..30)
+            .map(|index| (format!("https://noise{index}.example/docs"), vec![1.0, 0.0]))
+            .collect();
+        entries.push((
+            "https://doc.rust-lang.org/book/ch10-00-generics.html".to_string(),
+            vec![0.90, 0.435_890],
+        ));
+        let searcher = with_catalog_vectors(&entries, address);
+        let hits = searcher
+            .search_catalog_vectors(
+                "Rust トレイト ジェネリクス",
+                Instant::now() + Duration::from_secs(5),
+            )
+            .await;
+        server.abort();
+        assert_eq!(hits.len(), 1, "the named project's page must survive");
+        match &hits[0] {
+            EngineItem::Result(result) => assert_eq!(
+                result.url,
+                "https://doc.rust-lang.org/book/ch10-00-generics.html"
+            ),
+            other => panic!("expected a result item, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn general_queries_stay_free_of_dense_catalog_pollution() {
+        let (address, _calls, server) = marker_embeddings("unused marker").await;
+        let entries = vec![
+            (
+                "https://docs.python.org/3/tutorial/datastructures.html".to_string(),
+                vec![0.86, 0.51],
+            ),
+            (
+                "https://docs.docker.com/get-started/".to_string(),
+                vec![0.0, 1.0],
+            ),
+        ];
+        let searcher = with_catalog_vectors(&entries, address);
+        let hits = searcher
+            .search_catalog_vectors(
+                "京都の観光スポット",
+                Instant::now() + Duration::from_secs(5),
+            )
+            .await;
+        server.abort();
+        assert!(hits.is_empty(), "no programming docs for a travel query");
+        assert_eq!(
+            _calls.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "general queries must not contact the embeddings endpoint"
+        );
+    }
+
+    #[tokio::test]
+    async fn disabled_doc_catalog_skips_dense_catalog_retrieval() {
+        let (address, calls, server) = marker_embeddings("unused marker").await;
+        let entries = vec![(
+            "https://doc.rust-lang.org/book/ch10-00-generics.html".to_string(),
+            vec![1.0, 0.0],
+        )];
+        let directory = tempfile::tempdir().unwrap();
+        crate::localindex::VectorStore::save_atomic(directory.path(), &entries).unwrap();
+        let catalog_engine = FakeEngine::build("doc catalog", &["general"], 0, false);
+        let mut searcher = searcher(vec![catalog_engine]);
+        let settings = Arc::make_mut(&mut searcher.settings);
+        settings.search.embedding_url = format!("http://{address}");
+        settings.search.catalog_vectors_path = directory
+            .path()
+            .join(crate::localindex::vector::VECTORS_FILE)
+            .display()
+            .to_string();
+        searcher.reload_indexes_with(|_| Ok(None));
+
+        let mut request =
+            SearchRequest::new(query("Rust トレイト ジェネリクス", &searcher.registry));
+        request.disabled_engines.push("doc catalog".to_string());
+        let response = searcher.search(request).await;
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert!(
+            response
+                .results
+                .iter()
+                .all(|item| item.url != "https://doc.rust-lang.org/book/ch10-00-generics.html")
+        );
+
+        // Without the exclusion, the registered `doc catalog` engine admits dense hits.
+        let mut enabled_request =
+            SearchRequest::new(query("Rust トレイト ジェネリクス", &searcher.registry));
+        enabled_request.timeout_limit = Some(10.0);
+        let enabled_response = searcher.search(enabled_request).await;
+        server.abort();
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(
+            enabled_response
+                .results
+                .iter()
+                .any(|item| item.url == "https://doc.rust-lang.org/book/ch10-00-generics.html")
+        );
     }
 
     #[tokio::test]
@@ -5890,6 +8703,133 @@ mod orchestration_tests {
         );
         assert_eq!(response.engines, ["remote", "local_index"]);
         assert_eq!(response.results[0].url, "https://docs.example/semantic");
+    }
+
+    fn merged_candidates(scores: &[f64]) -> Vec<SearchResult> {
+        scores
+            .iter()
+            .enumerate()
+            .map(|(index, &score)| SearchResult {
+                score,
+                score_breakdown: Some(crate::results::ScoreBreakdown {
+                    position: score,
+                    relevance: 0.0,
+                    agreement: 0.0,
+                    text_match: 0.0,
+                    freshness: 0.0,
+                    spam_penalty: 0.0,
+                    page_factor: 1.0,
+                    authority: 0.0,
+                    language: 0.0,
+                    embedding: 0.0,
+                    site_promotion: 0.0,
+                }),
+                ..SearchResult::new(format!("https://example.org/{index}"), index.to_string())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn flat_merged_relevance_preserves_order() {
+        let mut results = merged_candidates(&[1.2, 1.1, 1.0]);
+        apply_merged_rerank(&mut results, &[0.820, 0.822, 0.821], 2.5, true);
+        let order: Vec<_> = results.iter().map(|result| result.title.as_str()).collect();
+        assert_eq!(order, ["0", "1", "2"]);
+    }
+
+    #[test]
+    fn clear_merged_relevance_promotes_the_semantic_winner() {
+        let mut results = merged_candidates(&[3.0, 1.5, 1.0]);
+        apply_merged_rerank(&mut results, &[0.10, 0.92, 0.15], 2.5, false);
+        assert_eq!(results[0].title, "1");
+    }
+
+    #[test]
+    fn weak_spread_protects_a_short_query_leader_and_its_explanation() {
+        let mut results = merged_candidates(&[3.0, 1.5, 1.0, 0.9, 0.8, 0.7, 0.6, 0.5]);
+        let mut relevance = [0.0198; 8];
+        relevance[0] = 0.0;
+        relevance[1] = 0.0396;
+        apply_merged_rerank(&mut results, &relevance, 2.5, false);
+        assert_eq!(results[0].title, "0");
+        assert!((results[0].score - results[1].score - 0.01).abs() < 1e-9);
+        for result in results {
+            assert!((result.score_breakdown.unwrap().total() - result.score).abs() < 1e-9);
+        }
+    }
+
+    #[tokio::test]
+    async fn english_prose_merges_a_distilled_companion_without_repeating_the_engine() {
+        let text = "how to configure ssh proxyjump bastion host in ssh_config";
+        let distilled = distill_nl_query(text).unwrap();
+        let url = "https://man.openbsd.org/ssh_config";
+        // Four primary hits prevent the low-recall retry from satisfying this test.
+        let mut bing = FakeEngine::build("bing", &["general"], 4, false);
+        Arc::get_mut(&mut bing).unwrap().query_result = Some((distilled.clone(), url));
+        let naver = FakeEngine::build("naver", &["general"], 1, false);
+        let searcher = searcher(vec![bing.clone(), naver.clone()]);
+        let response = searcher
+            .search(SearchRequest::new(query(text, &searcher.registry)))
+            .await;
+
+        let queries = bing.queries.lock().unwrap();
+        assert_eq!(queries.len(), 2);
+        assert!(queries.iter().any(|q| q.query_text() == text));
+        assert!(queries.iter().any(|q| q.query_text() == distilled));
+        assert_eq!(naver.queries.lock().unwrap().len(), 1);
+        assert_eq!(response.engines.len(), 2);
+        assert_eq!(response.engines.iter().filter(|e| *e == "bing").count(), 1);
+        assert!(
+            response
+                .results
+                .iter()
+                .any(|result| result.url.starts_with("https://example.com/bing/"))
+        );
+        assert!(response.results.iter().any(|result| result.url == url));
+    }
+
+    #[tokio::test]
+    async fn distilled_prose_only_reuses_fynd_without_keenable() {
+        for text in [
+            "how to configure ssh proxyjump bastion host in ssh_config",
+            "Pythonで複数の画像を一つのファイルに保存したい",
+        ] {
+            for keenable_up in [true, false] {
+                let fynd = FakeEngine::build("fynd", &["general"], 1, false);
+                let mut engines: Vec<EngineHandle> = vec![fynd.clone()];
+                if keenable_up {
+                    engines.push(FakeEngine::build("keenable", &["general"], 1, false));
+                }
+                let mut searcher = searcher(engines);
+                Arc::make_mut(&mut searcher.settings)
+                    .search
+                    .site_scoped_retry = false;
+                let request = SearchRequest::new(query(text, &searcher.registry));
+                searcher.search(request).await;
+                let queries = fynd.queries.lock().unwrap();
+                assert_eq!(queries.len(), if keenable_up { 1 } else { 2 }, "{text}");
+                assert!(queries.iter().any(|q| q.query_text() == text));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn distilled_catalog_retry_is_independent_of_web_hit_count() {
+        let text = "how to compare two separate lists of books by title";
+        let distilled = distill_nl_query(text).unwrap();
+        for catalog_hits in [0, 1] {
+            let catalog = FakeEngine::build("doc catalog", &["general"], catalog_hits, false);
+            let web = FakeEngine::build("duckduckgo", &["general"], 4, false);
+            let searcher = searcher(vec![catalog.clone(), web.clone()]);
+            let request = SearchRequest::new(query(text, &searcher.registry));
+            searcher.search(request).await;
+            assert_eq!(web.queries.lock().unwrap().len(), 1);
+            let queries = catalog.queries.lock().unwrap();
+            assert_eq!(queries.len(), if catalog_hits == 0 { 2 } else { 1 });
+            if catalog_hits == 0 {
+                assert_eq!(queries[1].query_text(), distilled);
+            }
+        }
     }
 
     fn rerank_hit(url: &str, score: f32, semantic: Option<f32>) -> Hit {
@@ -6554,7 +9494,7 @@ mod orchestration_tests {
 
     #[tokio::test]
     async fn site_retry_preserves_first_pass_at_the_absolute_deadline() {
-        let mut engine = FakeEngine::build("rust", &["general"], 1, false);
+        let mut engine = FakeEngine::build("bing", &["general"], 1, false);
         let fake = Arc::get_mut(&mut engine).unwrap();
         fake.result_origin = "https://doc.rust-lang.org";
         fake.delay = Some(Duration::from_millis(65));
@@ -6576,8 +9516,49 @@ mod orchestration_tests {
     }
 
     #[tokio::test]
+    async fn site_retry_skips_when_a_first_party_page_leads() {
+        let engine = FakeEngine::build("bing", &["general"], 0, false);
+        let mut searcher = searcher(vec![engine.clone()]);
+        Arc::make_mut(&mut searcher.settings)
+            .search
+            .site_scoped_retry = true;
+        let request = SearchRequest::new(query("rust traits", &searcher.registry));
+        for (host, count, expected) in [
+            ("doc.rust-lang.org", 2, 0),
+            ("doc.rust-lang.org", 1, 0),
+            ("notdoc.rust-lang.org", 2, 1),
+        ] {
+            let mut hit = SearchResult::new(format!("https://{host}/book"), "book");
+            hit.engines = (0..count).map(|i| i.to_string()).collect();
+            searcher
+                .site_scoped_retry(&request, vec![hit], Instant::now() + Duration::from_secs(2))
+                .await;
+            assert_eq!(engine.queries.lock().unwrap().len(), expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn site_retry_needs_a_site_capable_engine() {
+        let engine = FakeEngine::build("selected", &["general"], 1, false);
+        let mut searcher = searcher(vec![engine.clone()]);
+        Arc::make_mut(&mut searcher.settings)
+            .search
+            .site_scoped_retry = true;
+        let request = SearchRequest::new(query("rust traits", &searcher.registry));
+        let results = searcher
+            .site_scoped_retry(
+                &request,
+                Vec::new(),
+                Instant::now() + Duration::from_secs(10),
+            )
+            .await;
+        assert!(results.is_empty());
+        assert!(engine.queries.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
     async fn site_retry_preserves_query_options() {
-        let selected = FakeEngine::build("selected", &["general"], 0, true);
+        let selected = FakeEngine::build("bing", &["general"], 0, true);
         let mut searcher = searcher(vec![selected.clone()]);
         Arc::make_mut(&mut searcher.settings)
             .search
@@ -6608,13 +9589,40 @@ mod orchestration_tests {
     }
 
     #[tokio::test]
-    async fn site_retry_does_not_expand_explicit_source_queries() {
-        let selected = FakeEngine::build("selected", &["general"], 0, true);
+    async fn site_retry_distills_a_japanese_prose_question() {
+        let selected = FakeEngine::build("bing", &["general"], 0, true);
         let mut searcher = searcher(vec![selected.clone()]);
         Arc::make_mut(&mut searcher.settings)
             .search
             .site_scoped_retry = true;
-        let request = SearchRequest::new(query("!selected rust traits", &searcher.registry));
+        let text = "Rustで非同期処理のエラーハンドリングをどうやって設計するのが良いですか？";
+        let request = SearchRequest::new(query(text, &searcher.registry));
+        searcher
+            .site_scoped_retry(
+                &request,
+                Vec::new(),
+                Instant::now() + Duration::from_secs(10),
+            )
+            .await;
+        let queries = selected.queries.lock().unwrap();
+        assert_eq!(queries.len(), 1);
+        let retried = queries[0].query_text();
+        // The prose question is reduced to keywords inside the named site.
+        assert_ne!(retried, format!("site:doc.rust-lang.org {text}"));
+        assert!(
+            retried.starts_with("site:doc.rust-lang.org rust"),
+            "{retried}"
+        );
+    }
+
+    #[tokio::test]
+    async fn site_retry_does_not_expand_explicit_source_queries() {
+        let selected = FakeEngine::build("bing", &["general"], 0, true);
+        let mut searcher = searcher(vec![selected.clone()]);
+        Arc::make_mut(&mut searcher.settings)
+            .search
+            .site_scoped_retry = true;
+        let request = SearchRequest::new(query("!bing rust traits", &searcher.registry));
         searcher
             .site_scoped_retry(
                 &request,
@@ -6627,7 +9635,7 @@ mod orchestration_tests {
 
     #[tokio::test]
     async fn site_retry_ranks_by_original_terms_within_the_named_site() {
-        let mut engine = FakeEngine::build("rust", &["general"], 0, false);
+        let mut engine = FakeEngine::build("bing", &["general"], 0, false);
         Arc::get_mut(&mut engine).unwrap().result_urls = vec![
             "https://doc.rust-lang.org/book",
             "https://notdoc.rust-lang.org/rust/traits",
@@ -6659,7 +9667,7 @@ mod orchestration_tests {
 
     #[tokio::test]
     async fn site_retry_resorts_results_after_a_duplicate_only_boost() {
-        let mut engine = FakeEngine::build("rust", &["general"], 1, false);
+        let mut engine = FakeEngine::build("bing", &["general"], 1, false);
         Arc::get_mut(&mut engine).unwrap().result_origin = "https://doc.rust-lang.org";
         let mut searcher = searcher(vec![engine]);
         Arc::make_mut(&mut searcher.settings)
@@ -6672,7 +9680,7 @@ mod orchestration_tests {
         };
         let first = result("https://example.org/reference", 10.0);
         let second = result("https://example.net/reference", 9.0);
-        let duplicate = result("https://doc.rust-lang.org/rust/0", 2.0);
+        let duplicate = result("https://doc.rust-lang.org/bing/0", 2.0);
         let results = searcher
             .site_scoped_retry(
                 &request,
@@ -6682,14 +9690,14 @@ mod orchestration_tests {
             .await;
 
         assert_eq!(results.len(), 3);
-        assert_eq!(results[1].url, "https://doc.rust-lang.org/rust/0");
+        assert_eq!(results[1].url, "https://doc.rust-lang.org/bing/0");
         assert_eq!(results[1].score, 9.5);
         assert_eq!(results[2].score, 9.0);
     }
 
     #[tokio::test]
     async fn site_retry_discounts_new_results_below_a_nonpositive_reference() {
-        let mut engine = FakeEngine::build("rust", &["general"], 3, false);
+        let mut engine = FakeEngine::build("bing", &["general"], 3, false);
         Arc::get_mut(&mut engine).unwrap().result_origin = "https://doc.rust-lang.org";
         let mut searcher = searcher(vec![engine]);
         Arc::make_mut(&mut searcher.settings)
@@ -6970,6 +9978,582 @@ mod orchestration_tests {
             "the slow engine's results are kept: the target was not reached"
         );
     }
+    #[test]
+    fn host_probe_cap_preserves_navigation_and_never_extends_a_wait() {
+        assert_eq!(host_probe_wait(true, true, 0), HOST_CANON_WAIT);
+        assert_eq!(host_probe_wait(false, false, 0), Duration::ZERO);
+        assert_eq!(host_probe_wait(false, false, u64::MAX), HOST_CANON_WAIT);
+        assert_eq!(host_probe_wait(false, true, 160), Duration::from_millis(90));
+        assert_eq!(host_probe_wait(false, true, 15), Duration::from_millis(15));
+    }
+
+    #[tokio::test]
+    async fn mdn_alone_cannot_cancel_pending_web_when_single_pages_are_enabled() {
+        let mut searcher = searcher(vec![
+            delayed("mdn", &["general"], 10, 0),
+            delayed("wikipedia", &["general"], 0, 5),
+            delayed("keenable", &["general"], 1, 180),
+        ]);
+        let settings = &mut Arc::make_mut(&mut searcher.settings).search;
+        settings.accept_single_web_page = true;
+        settings.early_stop_grace = 0.025;
+        settings.staged_min_results = 8;
+        let request = SearchRequest::new(query("needle", &searcher.registry));
+        let response = searcher.search(request).await;
+        assert!(!timed_out(&response, "keenable"));
+        assert!(
+            response
+                .results
+                .iter()
+                .any(|r| r.engines.iter().any(|e| e == "keenable"))
+        );
+    }
+
+    #[tokio::test]
+    async fn single_web_page_requires_opt_in_and_enough_eligible_urls() {
+        for (text, enabled, count, target, exclude, stop) in [
+            ("needle", false, 10, 8, false, false),
+            ("needle", true, 10, 8, false, true),
+            ("needle", true, 9, 8, false, false),
+            ("needle", true, 10, 11, false, false),
+            ("needle", true, 10, 8, true, false),
+            ("needle official site", true, 10, 8, false, false),
+            ("rust wikipedia", true, 10, 8, false, false),
+            ("How many people live in Spain?", true, 10, 8, false, false),
+            ("protein folding paper", true, 10, 8, false, false),
+            (
+                "ネットワーク設定の調べ方について",
+                true,
+                10,
+                8,
+                false,
+                false,
+            ),
+        ] {
+            let engines: Vec<EngineHandle> = vec![
+                delayed("keenable", &["general"], count, 0),
+                delayed("mwmbl", &["general"], 1, 180),
+                delayed("arxiv", &["science"], 0, 0),
+                delayed("crossref", &["science"], 0, 0),
+                delayed("wikipedia", &["general"], 0, 0),
+            ];
+            let mut searcher = searcher(engines.clone());
+            let settings = &mut Arc::make_mut(&mut searcher.settings).search;
+            settings.accept_single_web_page = enabled;
+            settings.early_stop_grace = 0.025;
+            settings.staged_min_results = target;
+            let mut request = SearchRequest::new(query(text, &searcher.registry));
+            if exclude {
+                request.exclude_domains.push("example.com".into());
+            }
+            let replies = searcher
+                .run_parallel_bounded(
+                    &engines,
+                    &request,
+                    Instant::now() + Duration::from_secs(3),
+                    &|_| {},
+                    Eligibility::default(),
+                )
+                .await;
+            assert_eq!(
+                matches!(replies[1].items, Err(FailureKind::Timeout)),
+                stop,
+                "{text} enabled={enabled} count={count} target={target} exclude={exclude}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn soft_limit_reserves_time_only_for_outstanding_general_web() {
+        for (web_delay, wiki_delay, explicit, web_ok, wiki_ok) in [
+            (180, 140, None, true, false),
+            (10, 140, None, true, false),
+            (10, 140, Some(0.4), true, true),
+            (600, 10, None, false, true),
+        ] {
+            let engines: Vec<EngineHandle> = vec![
+                delayed("keenable", &["general"], 1, web_delay),
+                delayed("wikipedia", &["general"], 1, wiki_delay),
+            ];
+            let mut searcher = searcher(engines.clone());
+            let settings = &mut Arc::make_mut(&mut searcher.settings).search;
+            settings.web_soft_limit_ms = 60;
+            settings.staged_min_results = 8;
+            let mut request = SearchRequest::new(query("needle", &searcher.registry));
+            request.timeout_limit = explicit;
+            let start = Instant::now();
+            let hard = start + Duration::from_millis(400);
+            assert_eq!(web_soft_deadline(&request, start, hard, u64::MAX), hard);
+            let replies = searcher
+                .run_parallel_bounded(&engines, &request, hard, &|_| {}, Eligibility::default())
+                .await;
+            assert_eq!(replies[0].items.is_ok(), web_ok);
+            assert_eq!(replies[1].items.is_ok(), wiki_ok);
+        }
+    }
+
+    #[tokio::test]
+    async fn routed_empty_recovery_and_grace_bounds() {
+        struct FixedEngine {
+            meta: EngineMeta,
+            delay_ms: u64,
+            mode: u8, // 0 = empty ok, 1 = answer only, 2 = arxiv result, 3 = error
+        }
+        impl Engine for FixedEngine {
+            fn meta(&self) -> &EngineMeta {
+                &self.meta
+            }
+            fn build_request(
+                &self,
+                _query: &Query,
+                _pageno: u32,
+            ) -> Result<EngineRequest, EngineError> {
+                Ok(EngineRequest::get("https://example.invalid/"))
+            }
+            fn parse(
+                &self,
+                _response: &EngineResponse,
+                _query: &Query,
+            ) -> Result<Vec<EngineItem>, EngineError> {
+                Ok(vec![])
+            }
+            fn is_offline(&self) -> bool {
+                true
+            }
+            fn search_offline(
+                &self,
+                _query: &Query,
+                _pageno: u32,
+            ) -> Result<Vec<EngineItem>, EngineError> {
+                if self.delay_ms > 0 {
+                    std::thread::sleep(Duration::from_millis(self.delay_ms));
+                }
+                match self.mode {
+                    0 => Ok(vec![]),
+                    1 => Ok(vec![EngineItem::Answer("42".into())]),
+                    2 => Ok(vec![EngineItem::result(SearchResult::new(
+                        "https://arxiv.org/abs/1810.04805",
+                        "BERT",
+                    ))]),
+                    _ => Err(EngineError::Parse("failed".into())),
+                }
+            }
+        }
+        let make = |name: &str, cats: &[&str], delay_ms: u64, mode: u8| -> EngineHandle {
+            let config = crate::settings::EngineConfig::new(name, "fake", name, cats);
+            let mut meta = EngineMeta::from_config(
+                &config,
+                crate::engine::EngineDefaults {
+                    categories: &["general"],
+                    shortcut: "fk",
+                    ..Default::default()
+                },
+            );
+            meta.categories = cats.iter().map(|s| (*s).into()).collect();
+            meta.timeout = Duration::from_secs(3);
+            Arc::new(FixedEngine {
+                meta,
+                delay_ms,
+                mode,
+            })
+        };
+
+        // 1. Empty primary with web_soft_limit_ms recovers routed arxiv past soft limit.
+        let mut s1 = searcher(vec![
+            make("keenable", &["general"], 10, 3),
+            make("arxiv", &["science"], 140, 2),
+        ]);
+        let cfg1 = &mut Arc::make_mut(&mut s1.settings).search;
+        cfg1.web_soft_limit_ms = 80;
+        cfg1.timeout_limit = 0.50;
+        let req1 = SearchRequest::new(query("bert arxiv", &s1.registry));
+        let res1 = s1.search(req1).await;
+        assert!(
+            res1.results
+                .iter()
+                .any(|r| r.url == "https://arxiv.org/abs/1810.04805"),
+            "routed arxiv should rescue empty primary past soft limit"
+        );
+
+        // 2. Answer-only primary does not extend routed wait past web_soft_limit_ms.
+        let mut s2 = searcher(vec![
+            make("keenable", &["general"], 10, 1),
+            make("arxiv", &["science"], 220, 2),
+        ]);
+        let cfg2 = &mut Arc::make_mut(&mut s2.settings).search;
+        cfg2.web_soft_limit_ms = 80;
+        cfg2.timeout_limit = 0.50;
+        let t0 = Instant::now();
+        let req2 = SearchRequest::new(query("bert arxiv", &s2.registry));
+        let res2 = s2.search(req2).await;
+        assert!(!res2.answers.is_empty());
+        assert!(
+            t0.elapsed() < Duration::from_millis(180),
+            "answer-only primary should not wait past soft limit: {:?}",
+            t0.elapsed()
+        );
+
+        // 3. Under default settings (web_soft_limit_ms = 0), hung routed specialist is
+        // capped by ROUTED_SIDE_GRACE rather than waiting the full 3.0s timeout_limit.
+        let mut s3 = searcher(vec![
+            make("keenable", &["general"], 10, 0),
+            make("arxiv", &["science"], 2000, 2),
+        ]);
+        let cfg3 = &mut Arc::make_mut(&mut s3.settings).search;
+        cfg3.web_soft_limit_ms = 0;
+        cfg3.timeout_limit = 3.0;
+        let t1 = Instant::now();
+        let req3 = SearchRequest::new(query("bert arxiv", &s3.registry));
+        let _ = s3.search(req3).await;
+        assert!(
+            t1.elapsed() < Duration::from_millis(1200),
+            "hung routed specialist must respect ROUTED_SIDE_GRACE: {:?}",
+            t1.elapsed()
+        );
+    }
+
+    #[tokio::test]
+    async fn drained_grace_respects_pending_articles_and_only_shortens_waits() {
+        for (text, cap, count, delay, timed_out) in [
+            ("needle", 5, 10, 40, true),
+            ("needle", 5, 6, 40, false),
+            ("needle", 80, 10, 40, false),
+            ("needle", u64::MAX, 10, 180, true),
+            ("needle official website", 5, 10, 40, false),
+            ("How many people live in Spain?", 5, 10, 180, false),
+            ("needle wikipedia", 5, 10, 180, false),
+        ] {
+            let engines: Vec<EngineHandle> = vec![
+                delayed("keenable", &["general"], count, 0),
+                delayed("wikipedia", &["general"], 1, delay),
+                delayed("doc catalog", &["general"], 2, 0),
+            ];
+            let mut searcher = searcher(engines.clone());
+            let settings = &mut Arc::make_mut(&mut searcher.settings).search;
+            settings.early_stop_grace = 0.4;
+            settings.staged_min_results = 8;
+            settings.web_drained_grace_ms = cap;
+            let request = SearchRequest::new(query(text, &searcher.registry));
+            let replies = searcher
+                .run_parallel_bounded(
+                    &engines,
+                    &request,
+                    Instant::now() + Duration::from_secs(2),
+                    &|_| {},
+                    Eligibility::default(),
+                )
+                .await;
+            assert_eq!(
+                matches!(replies[1].items, Err(FailureKind::Timeout)),
+                timed_out,
+                "{text} with cap {cap} and {count} web results"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn drained_grace_waits_for_the_last_wiki_fallback() {
+        for (text, fallback_count, expect_timeout) in [
+            ("How many people live in Spain?", 1, false),
+            ("needle wikipedia", 0, true),
+        ] {
+            let engines: Vec<EngineHandle> = vec![
+                delayed("keenable", &["general"], 10, 0),
+                delayed("wikipedia", &["general"], 0, 5),
+                delayed(
+                    "wikipedia any words",
+                    &["general"],
+                    fallback_count,
+                    if fallback_count == 0 { 15 } else { 160 },
+                ),
+                delayed("mdn", &["general"], 1, 110),
+            ];
+            let mut searcher = searcher(engines.clone());
+            let settings = &mut Arc::make_mut(&mut searcher.settings).search;
+            settings.early_stop_grace = 0.4;
+            settings.staged_min_results = 8;
+            settings.web_drained_grace_ms = 5;
+            let request = SearchRequest::new(query(text, &searcher.registry));
+            let replies = searcher
+                .run_parallel_bounded(
+                    &engines,
+                    &request,
+                    Instant::now() + Duration::from_secs(2),
+                    &|_| {},
+                    Eligibility::default(),
+                )
+                .await;
+            assert!(replies[2].items.is_ok(), "{text}");
+            assert_eq!(
+                matches!(replies[3].items, Err(FailureKind::Timeout)),
+                expect_timeout,
+                "{text}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn late_web_quorum_shortens_only_the_remaining_grace() {
+        let engines: Vec<EngineHandle> = vec![
+            delayed("doc catalog", &["general"], 6, 0),
+            delayed("bing", &["general"], 4, 0),
+            delayed("naver", &["general"], 6, 120),
+            delayed("late", &["general"], 1, 850),
+        ];
+        let mut searcher = searcher(engines);
+        let settings = &mut Arc::make_mut(&mut searcher.settings).search;
+        settings.early_stop_grace = 1.2;
+        settings.staged_min_results = 10;
+        let request = SearchRequest::new(query("needle", &searcher.registry));
+        let response = searcher.search(request).await;
+        assert!(timed_out(&response, "late"));
+        assert!(!timed_out(&response, "naver"));
+        assert_eq!(response.results.len(), 16);
+    }
+
+    #[tokio::test]
+    async fn late_catalog_shortens_web_grace_except_for_official_sites() {
+        for (text, shortened) in [("needle", true), ("needle official site", false)] {
+            let engines: Vec<EngineHandle> = vec![
+                delayed("bing", &["general"], 6, 0),
+                delayed("naver", &["general"], 6, 0),
+                delayed("doc catalog", &["general"], 1, 20),
+                delayed("late", &["general"], 1, 85),
+            ];
+            let mut searcher = searcher(engines.clone());
+            let settings = &mut Arc::make_mut(&mut searcher.settings).search;
+            settings.early_stop_grace = 1.2;
+            settings.staged_min_results = 10;
+            let request = SearchRequest::new(query(text, &searcher.registry));
+            let replies = searcher
+                .run_parallel_bounded(
+                    &engines,
+                    &request,
+                    Instant::now() + Duration::from_secs(3),
+                    &|_| {},
+                    Eligibility::default(),
+                )
+                .await;
+            assert_eq!(
+                matches!(replies[3].items, Err(FailureKind::Timeout)),
+                shortened,
+                "{text}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn single_web_engine_with_catalog_does_not_cut_off_second_web_engine() {
+        let engines: Vec<EngineHandle> = vec![
+            delayed("doc catalog", &["general"], 5, 0),
+            delayed("fynd", &["general"], 5, 0),
+            delayed("keenable", &["general"], 5, 180),
+        ];
+        let mut searcher = searcher(engines.clone());
+        let settings = &mut Arc::make_mut(&mut searcher.settings).search;
+        settings.early_stop_grace = 0.5;
+        settings.staged_min_results = 10;
+        let request = SearchRequest::new(query("needle", &searcher.registry));
+        let replies = searcher
+            .run_parallel_bounded(
+                &engines,
+                &request,
+                Instant::now() + Duration::from_secs(3),
+                &|_| {},
+                Eligibility::default(),
+            )
+            .await;
+        assert!(
+            replies[2].items.is_ok(),
+            "second web engine must not be cancelled before web quorum"
+        );
+    }
+
+    #[tokio::test]
+    async fn empty_web_reply_does_not_shorten_grace() {
+        let engines: Vec<EngineHandle> = vec![
+            delayed("doc catalog", &["general"], 6, 0),
+            delayed("bing", &["general"], 4, 0),
+            delayed("naver", &["general"], 0, 50),
+            delayed("late", &["general"], 1, 550),
+        ];
+        let mut searcher = searcher(engines);
+        let settings = &mut Arc::make_mut(&mut searcher.settings).search;
+        settings.early_stop_grace = 1.2;
+        settings.staged_min_results = 10;
+        let request = SearchRequest::new(query("needle", &searcher.registry));
+        let response = searcher.search(request).await;
+        assert!(!timed_out(&response, "late"));
+        assert_eq!(response.results.len(), 11);
+    }
+
+    #[tokio::test]
+    async fn answered_web_pool_trims_non_web_stragglers() {
+        let engines: Vec<EngineHandle> = vec![
+            delayed("specialist", &["general"], 6, 0),
+            delayed("bing", &["general"], 6, 0),
+            delayed("late", &["general"], 1, 550),
+        ];
+        let mut searcher = searcher(engines);
+        let settings = &mut Arc::make_mut(&mut searcher.settings).search;
+        settings.early_stop_grace = 1.2;
+        settings.staged_min_results = 10;
+        let request = SearchRequest::new(query("needle", &searcher.registry));
+        let response = searcher.search(request).await;
+        assert!(timed_out(&response, "late"));
+        assert_eq!(response.results.len(), 12);
+    }
+
+    #[tokio::test]
+    async fn pending_wikipedia_keeps_the_longer_tail_on_wiki_queries() {
+        for (text, answered) in [("rust wikipedia", true), ("rust language", false)] {
+            let engines: Vec<EngineHandle> = vec![
+                delayed("bing", &["general"], 6, 0),
+                delayed("naver", &["general"], 6, 0),
+                delayed("doc catalog", &["general"], 1, 0),
+                delayed("wikipedia", &["general"], 1, 150),
+                delayed("late", &["general"], 1, 900),
+            ];
+            let mut searcher = searcher(engines.clone());
+            let settings = &mut Arc::make_mut(&mut searcher.settings).search;
+            settings.early_stop_grace = 1.2;
+            settings.staged_min_results = 10;
+            let request = SearchRequest::new(query(text, &searcher.registry));
+            let replies = searcher
+                .run_parallel_bounded(
+                    &engines,
+                    &request,
+                    Instant::now() + Duration::from_secs(3),
+                    &|_| {},
+                    Eligibility::default(),
+                )
+                .await;
+            assert_eq!(replies[3].items.is_ok(), answered, "{text}");
+            assert!(replies[4].items.is_err(), "{text}");
+        }
+    }
+
+    #[tokio::test]
+    async fn factual_questions_keep_the_pending_wikipedia_tail() {
+        let engines: Vec<EngineHandle> = vec![
+            delayed("bing", &["general"], 6, 0),
+            delayed("naver", &["general"], 6, 0),
+            delayed("wikipedia", &["general"], 1, 180),
+            delayed("late", &["general"], 1, 900),
+        ];
+        for (text, answered) in [
+            (
+                "How many YouTube videos have surpassed 7 billion views?",
+                true,
+            ),
+            ("youtube video view statistics", false),
+        ] {
+            let mut searcher = searcher(engines.clone());
+            let settings = &mut Arc::make_mut(&mut searcher.settings).search;
+            settings.early_stop_grace = 1.2;
+            settings.staged_min_results = 10;
+            let request = SearchRequest::new(query(text, &searcher.registry));
+            let replies = searcher
+                .run_parallel_bounded(
+                    &engines,
+                    &request,
+                    Instant::now() + Duration::from_secs(3),
+                    &|_| {},
+                    Eligibility::default(),
+                )
+                .await;
+            assert_eq!(replies[2].items.is_ok(), answered, "{text}");
+            assert!(replies[3].items.is_err(), "{text}");
+        }
+    }
+
+    #[tokio::test]
+    async fn fallback_counts_eligible_primary_web_hits_and_keeps_dispatch_order() {
+        let engines: Vec<EngineHandle> = vec![
+            delayed("naver", &["general"], 1, 850),
+            delayed("bing", &["general"], 6, 0),
+        ];
+        let mut searcher = searcher(engines.clone());
+        let settings = &mut Arc::make_mut(&mut searcher.settings).search;
+        settings.early_stop_grace = 1.2;
+        settings.staged_min_results = 10;
+        let request = SearchRequest::new(query("needle", &searcher.registry));
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let primary: EngineHandle = delayed("brave", &["general"], 6, 0);
+        let outcome = searcher
+            .run_engine_catching(&primary, &request, deadline)
+            .await;
+        let mut prior = Eligibility::default();
+        assert!(!prior.observe(&outcome, &request, 10, true));
+        let replies = searcher
+            .run_parallel_bounded(&engines, &request, deadline, &|_| {}, prior)
+            .await;
+        assert_eq!(replies[0].engine, "naver");
+        assert!(matches!(replies[0].items, Err(FailureKind::Timeout)));
+        assert_eq!(replies[1].engine, "bing");
+        assert_eq!(replies[1].items.as_ref().unwrap().len(), 6);
+    }
+
+    #[tokio::test]
+    async fn zero_grace_keeps_late_results_after_web_quorum() {
+        let engines: Vec<EngineHandle> = vec![
+            delayed("bing", &["general"], 6, 0),
+            delayed("naver", &["general"], 6, 0),
+            delayed("late", &["general"], 1, 500),
+        ];
+        let mut searcher = searcher(engines);
+        Arc::make_mut(&mut searcher.settings)
+            .search
+            .early_stop_grace = 0.0;
+        let request = SearchRequest::new(query("needle", &searcher.registry));
+        let response = searcher.search(request).await;
+        assert!(!timed_out(&response, "late"));
+        assert_eq!(response.results.len(), 13);
+    }
+
+    #[tokio::test]
+    async fn web_quorum_preserves_pending_science_sources() {
+        let engines: Vec<EngineHandle> = vec![
+            delayed("bing", &["general"], 6, 0),
+            delayed("naver", &["general"], 6, 0),
+            delayed("crossref", &["science"], 1, 90),
+            delayed("arxiv", &["science"], 1, 550),
+        ];
+        let mut searcher = searcher(engines);
+        let settings = &mut Arc::make_mut(&mut searcher.settings).search;
+        settings.early_stop_grace = 1.2;
+        settings.staged_min_results = 10;
+        let request = SearchRequest::new(query("protein folding paper", &searcher.registry));
+        let response = searcher.search(request).await;
+        assert!(!timed_out(&response, "arxiv"));
+        assert_eq!(response.results.len(), 14);
+    }
+
+    #[tokio::test]
+    async fn excluded_web_hits_do_not_suppress_fallback() {
+        let mut engines: Vec<EngineHandle> = [
+            "keenable",
+            "bing",
+            "yahoo japan",
+            "seznam",
+            "naver",
+            "mwmbl",
+            "duckduckgo",
+        ]
+        .into_iter()
+        .map(|name| FakeEngine::build(name, &["general"], 2, false) as EngineHandle)
+        .collect();
+        let mut backup = FakeEngine::build("brave", &["general"], 1, false);
+        Arc::get_mut(&mut backup).unwrap().result_origin = "https://allowed.test";
+        engines.push(backup);
+        let searcher = searcher(engines);
+        let mut request = SearchRequest::new(query("needle", &searcher.registry));
+        request.exclude_domains = vec!["example.com".into()];
+        let response = searcher.search(request).await;
+        assert_eq!(response.results.len(), 1);
+        assert!(response.results[0].url.starts_with("https://allowed.test/"));
+    }
+
     #[tokio::test]
     async fn more_answers_do_not_extend_parallel_grace() {
         // Keep second < grace < late < second + grace with wide margins for busy CI runners.
@@ -7465,6 +11049,27 @@ mod orchestration_tests {
             )))
             .await;
         assert!(!response.engines.contains(&"open_meteo".to_string()));
+    }
+
+    #[tokio::test]
+    async fn google_news_preserves_locale_after_stripping_japanese_news_cue() {
+        let gnews = FakeEngine::build("google news", &["news"], 1, false);
+        let web = FakeEngine::build("mwmbl", &["general"], 1, false);
+        let searcher = searcher(vec![gnews.clone(), web]);
+
+        let response = searcher
+            .search(SearchRequest::new(query(
+                "OpenAI ニュース",
+                &searcher.registry,
+            )))
+            .await;
+        assert!(response.engines.contains(&"google news".to_string()));
+        {
+            let queries = gnews.queries.lock().unwrap();
+            let sent = &queries[0];
+            assert_eq!(sent.query_text(), "OpenAI");
+            assert_eq!(sent.locale, "ja");
+        }
     }
 
     #[tokio::test]
@@ -8072,6 +11677,316 @@ mod orchestration_tests {
         assert_eq!(entry.error_type, "circuit open");
         assert!(entry.suspended, "a skipped engine is reported as suspended");
     }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn soft_budget_timeouts_do_not_trip_circuit_breaker() {
+        let slow = delayed("wikipedia", &["general"], 1, 200);
+        let handle: EngineHandle = slow.clone();
+        let mut s = searcher(vec![slow]);
+        Arc::make_mut(&mut s.settings).search.circuit = crate::settings::CircuitSettings {
+            window: 2,
+            minimum_samples: 2,
+            failure_ratio: 0.5,
+            ..crate::settings::CircuitSettings::default()
+        };
+        let req = SearchRequest::new(query("rust ownership", &s.registry));
+        for _ in 0..3 {
+            let outcome = s
+                .run_engine_catching_with(
+                    &handle,
+                    &req,
+                    Instant::now() + Duration::from_millis(25),
+                    true,
+                )
+                .await;
+            assert!(matches!(outcome.items, Err(FailureKind::Timeout)));
+            assert!(!outcome.suspended);
+        }
+        // Circuit remains closed for a subsequent query with full budget.
+        let ok = s
+            .run_engine_catching_with(
+                &handle,
+                &req,
+                Instant::now() + Duration::from_millis(500),
+                false,
+            )
+            .await;
+        assert!(ok.items.is_ok(), "unexpected failure: {:?}", ok.items);
+
+        // An earlier intrinsic engine timeout (< soft deadline) still trips the breaker.
+        let mut intrinsic = FakeEngine::build("intrinsic", &["general"], 1, false);
+        Arc::get_mut(&mut intrinsic).unwrap().delay = Some(Duration::from_millis(200));
+        Arc::get_mut(&mut intrinsic).unwrap().meta.timeout = Duration::from_millis(20);
+        let ih: EngineHandle = intrinsic.clone();
+        let mut s2 = searcher(vec![intrinsic]);
+        Arc::make_mut(&mut s2.settings).search.circuit = crate::settings::CircuitSettings {
+            window: 2,
+            minimum_samples: 2,
+            failure_ratio: 0.5,
+            open_seconds: 60,
+            ..crate::settings::CircuitSettings::default()
+        };
+        let req2 = SearchRequest::new(query("rust ownership", &s2.registry));
+        for _ in 0..2 {
+            let outcome = s2
+                .run_engine_catching_with(
+                    &ih,
+                    &req2,
+                    Instant::now() + Duration::from_millis(500),
+                    true,
+                )
+                .await;
+            assert!(matches!(outcome.items, Err(FailureKind::Timeout)));
+        }
+        let skipped = s2
+            .run_engine_catching_with(
+                &ih,
+                &req2,
+                Instant::now() + Duration::from_millis(500),
+                false,
+            )
+            .await;
+        assert!(
+            skipped.suspended,
+            "intrinsic timeout must still trip the circuit breaker"
+        );
+
+        // A half-open trial cancelled by the soft deadline releases its permit cleanly.
+        let trial_slow = delayed("trial_wiki", &["general"], 1, 200);
+        let th: EngineHandle = trial_slow.clone();
+        let mut s3 = searcher(vec![trial_slow]);
+        Arc::make_mut(&mut s3.settings).search.circuit = crate::settings::CircuitSettings {
+            window: 2,
+            minimum_samples: 2,
+            failure_ratio: 0.5,
+            open_seconds: 1,
+            ..crate::settings::CircuitSettings::default()
+        };
+        s3.states
+            .record_failure("trial_wiki", FailureKind::Timeout, &s3.settings.search);
+        s3.states
+            .record_failure("trial_wiki", FailureKind::Timeout, &s3.settings.search);
+        tokio::time::sleep(Duration::from_millis(1050)).await;
+        let req3 = SearchRequest::new(query("rust ownership", &s3.registry));
+        let soft_trial = s3
+            .run_engine_catching_with(&th, &req3, Instant::now() + Duration::from_millis(25), true)
+            .await;
+        assert!(matches!(soft_trial.items, Err(FailureKind::Timeout)));
+        let recovered = s3
+            .run_engine_catching_with(
+                &th,
+                &req3,
+                Instant::now() + Duration::from_millis(500),
+                false,
+            )
+            .await;
+        assert!(
+            recovered.items.is_ok(),
+            "released half-open trial permit must allow immediate recovery"
+        );
+    }
+
+    #[test]
+    fn partition_web_tiers_suppresses_free_exa_mcp_when_paid_exaapi_is_enabled() {
+        let paid = FakeEngine::build("exaapi", &["general"], 0, false);
+        let free = FakeEngine::build("exa mcp", &["general"], 0, false);
+        let bing = FakeEngine::build("bing", &["general"], 0, false);
+        let searcher = searcher(vec![paid.clone(), free.clone(), bing.clone()]);
+        let understanding = crate::query::QueryUnderstanding::analyze("rust async");
+        let (wave1, wave2) =
+            searcher.partition_web_tiers(vec![paid, free, bing], &understanding, true);
+        assert!(wave1.iter().any(|e| e.name() == "exaapi"));
+        assert!(!wave1.iter().any(|e| e.name() == "exa mcp"));
+        assert!(!wave2.iter().any(|e| e.name() == "exa mcp"));
+    }
+
+    #[test]
+    fn partition_web_tiers_places_reliable_engines_in_wave1_ahead_of_captcha_scrapers() {
+        let names = [
+            "exa mcp",
+            "keenable",
+            "bing",
+            "yahoo japan",
+            "seznam",
+            "naver",
+            "mwmbl",
+            "duckduckgo",
+            "brave",
+            "yahoo",
+            "qwant",
+            "mojeek",
+        ];
+        let handles: Vec<EngineHandle> = names
+            .iter()
+            .map(|name| FakeEngine::build(name, &["general"], 0, false) as EngineHandle)
+            .collect();
+        let searcher = searcher(handles.clone());
+        let understanding = crate::query::QueryUnderstanding::analyze("rust async");
+        let (wave1, wave2) = searcher.partition_web_tiers(handles, &understanding, true);
+        let w1: Vec<&str> = wave1.iter().map(|e| e.name()).collect();
+        assert!(w1.contains(&"keenable"), "wave1={w1:?}");
+        assert!(w1.contains(&"mwmbl"), "wave1={w1:?}");
+        assert!(!w1.contains(&"qwant"), "wave1={w1:?}");
+        assert!(!w1.contains(&"mojeek"), "wave1={w1:?}");
+        assert!(!wave2.is_empty());
+    }
+
+    #[test]
+    fn partition_web_tiers_places_fynd_in_wave1_ahead_of_backup_engines() {
+        let handles: Vec<EngineHandle> = [
+            "qwant",
+            "mojeek",
+            "quark",
+            "swisscows",
+            "yandex",
+            "keenable",
+            "bing",
+            "fynd",
+        ]
+        .into_iter()
+        .map(|name| FakeEngine::build(name, &["general"], 0, false) as EngineHandle)
+        .collect();
+        let searcher = searcher(handles.clone());
+        for text in ["rust async", "非同期処理の方法", "비동기 처리 방법"] {
+            let understanding = crate::query::QueryUnderstanding::analyze(text);
+            let (wave1, wave2) =
+                searcher.partition_web_tiers(handles.clone(), &understanding, true);
+            assert!(wave1.iter().any(|e| e.name() == "fynd"), "{text}");
+            assert!(!wave2.iter().any(|e| e.name() == "fynd"), "{text}");
+        }
+    }
+
+    #[tokio::test]
+    async fn translate_query_supports_plamo_and_openai_and_respects_local_only() {
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let rerank_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let rerank_seen_en = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let plamo_calls = Arc::clone(&calls);
+        let chat_calls = Arc::clone(&calls);
+        let rerank_count = Arc::clone(&rerank_calls);
+        let rerank_flag = Arc::clone(&rerank_seen_en);
+        let app = axum::Router::new()
+            .route(
+                "/completion",
+                axum::routing::post(move || {
+                    plamo_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    async {
+                        axum::Json(serde_json::json!({
+                            "content": "Rust reference counted smart pointer"
+                        }))
+                    }
+                }),
+            )
+            .route(
+                "/v1/chat/completions",
+                axum::routing::post(move || {
+                    chat_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    async {
+                        axum::Json(serde_json::json!({
+                            "choices": [{"message": {"content": "Python HTML parser standard library"}}]
+                        }))
+                    }
+                }),
+            )
+            .route(
+                "/v1/rerank",
+                axum::routing::post(move |axum::Json(body): axum::Json<serde_json::Value>| {
+                    let rerank_count = Arc::clone(&rerank_count);
+                    let rerank_flag = Arc::clone(&rerank_flag);
+                    async move {
+                        rerank_count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        let q = body.get("query").and_then(|v| v.as_str()).unwrap_or("");
+                        if q.contains("Rust reference counted smart pointer") {
+                            rerank_flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                        }
+                        let docs = body
+                            .get("documents")
+                            .and_then(|v| v.as_array())
+                            .map_or(0, Vec::len);
+                        let results: Vec<serde_json::Value> = (0..docs)
+                            .map(|i| {
+                                serde_json::json!({
+                                    "index": i,
+                                    "relevance_score": 1.0 - (i as f64) * 0.1
+                                })
+                            })
+                            .collect();
+                        axum::Json(serde_json::json!({ "results": results }))
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let (_dir, mut searcher) = with_local_index(vec![
+            FakeEngine::build("keenable", &["general"], 2, false),
+            FakeEngine::build("bing", &["general"], 2, false),
+        ]);
+        {
+            let search = &mut Arc::make_mut(&mut searcher.settings).search;
+            search.local_index_merge = true;
+            search.translate_url = format!("http://{address}");
+            search.translate_model = "plamo-3-translate".into();
+            search.translate_timeout_ms = 500;
+            search.rerank_url = format!("http://{address}");
+            search.rerank_model = "bge-reranker-v2-m3".into();
+        }
+        // LocalOnly must never contact the translator or reranker endpoint.
+        let mut local_req = SearchRequest::new(query(
+            "Rustで一つの値を複数の持ち主で共有し解放したい",
+            &searcher.registry,
+        ));
+        local_req.mode = Some(SearchMode::LocalOnly);
+        let _ = searcher.search(local_req).await;
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(rerank_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert!(!rerank_seen_en.load(std::sync::atomic::Ordering::SeqCst));
+
+        // End-to-end Hybrid search invokes PLaMo translation and passes it to rerank.
+        let mut hybrid_req = SearchRequest::new(query(
+            "Rustで一つの値を複数の持ち主で共有し解放したい",
+            &searcher.registry,
+        ));
+        hybrid_req.mode = Some(SearchMode::Hybrid);
+        let _ = searcher.search(hybrid_req).await;
+        assert!(calls.load(std::sync::atomic::Ordering::SeqCst) >= 1);
+        assert!(rerank_calls.load(std::sync::atomic::Ordering::SeqCst) >= 1);
+        assert!(rerank_seen_en.load(std::sync::atomic::Ordering::SeqCst));
+
+        // Non-PLaMo models use OpenAI `/v1/chat/completions`.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        Arc::make_mut(&mut searcher.settings).search.translate_model = "qwen-translate".into();
+        let chat = searcher
+            .translate_query_to_english("Pythonの標準機能でHTMLのタグを読み取りたい", deadline)
+            .await;
+        assert_eq!(chat.as_deref(), Some("Python HTML parser standard library"));
+        server.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn explicit_wiki_query_bounds_hung_wikipedia_engine() {
+        let mut s = searcher(vec![
+            FakeEngine::build("keenable", &["general"], 10, false),
+            delayed("wikipedia", &["general"], 2, 3_500),
+        ]);
+        {
+            let search = &mut Arc::make_mut(&mut s.settings).search;
+            search.timeout_limit = 3.0;
+            search.early_stop_grace = 0.05;
+            search.accept_single_web_page = true;
+        }
+        let started = Instant::now();
+        let response = s
+            .search(SearchRequest::new(query("rust wikipedia", &s.registry)))
+            .await;
+        let elapsed = started.elapsed();
+        assert!(!response.results.is_empty());
+        assert!(
+            elapsed >= Duration::from_millis(700) && elapsed < Duration::from_millis(1_500),
+            "expected bounded explicit wiki grace (~800ms), got {elapsed:?}"
+        );
+    }
 }
 #[cfg(test)]
 mod tests {
@@ -8293,6 +12208,13 @@ mod tests {
             Some(key.clone()),
             response_cache_key(&short_req, SearchMode::Hybrid, false)
         );
+        // Explicit Hybrid reports `search_mode`; it must not hit the implicit key.
+        let mut explicit_req = req.clone();
+        explicit_req.mode = Some(SearchMode::Hybrid);
+        assert_ne!(
+            Some(key.clone()),
+            response_cache_key(&explicit_req, SearchMode::Hybrid, false)
+        );
         let cache = ResponseCache::new(Duration::from_secs(60));
         assert!(cache.get(&key).is_none());
         let mut resp = SearchResponse::new(&req.query);
@@ -8310,6 +12232,18 @@ mod tests {
     }
 
     #[test]
+    fn distill_nl_query_recognizes_japanese_goals_and_descriptions() {
+        for text in [
+            "Pythonで複数の画像を一つのファイルに保存したい",
+            "Pythonで日付と時刻に加えて地域ごとの時差を表す型",
+        ] {
+            let distilled = distill_nl_query(text).expect("Japanese prose");
+            assert!(distilled.contains("python"));
+            assert_ne!(distilled, text);
+        }
+    }
+
+    #[test]
     fn distill_nl_query_extracts_keywords_and_cross_lingual_aliases() {
         assert_eq!(distill_nl_query("rust tokio"), None);
         let en = distill_nl_query("how to read parquet files with duckdb in python efficiently")
@@ -8323,6 +12257,64 @@ mod tests {
         .expect("long JA NL question");
         assert!(ja.contains("rust"));
         assert!(ja.contains("async") || ja.contains("error"));
+
+        let ja_es = distill_nl_query(
+            "Elasticsearchで全文検索のインデックス構造やフィールド型を定義するマッピング設定を知りたい",
+        )
+        .expect("JA prose with tech terms");
+        assert!(ja_es.contains("elasticsearch"));
+        assert!(ja_es.contains("index"));
+        assert!(!ja_es.contains("知りたい"));
+
+        let ja_sym =
+            distill_nl_query("C++と.NETのメモリ管理やポインタの安全性について詳しい解説を知りたい")
+                .expect("JA prose with symbol language names");
+        assert!(ja_sym.split_whitespace().any(|t| t == "c++"), "{ja_sym}");
+        assert!(ja_sym.split_whitespace().any(|t| t == ".net"), "{ja_sym}");
+    }
+
+    #[test]
+    fn distill_nl_query_keeps_original_term_order() {
+        let distilled = distill_nl_query("rust tokio async stream buffer errors handling timeout")
+            .expect("ordered keywords");
+        assert!(
+            distilled.split_whitespace().take(2).eq(["rust", "tokio"]),
+            "{distilled}"
+        );
+        assert!(
+            distilled.contains("rust") && distilled.contains("tokio"),
+            "{distilled}"
+        );
+    }
+
+    #[test]
+    fn search_operators_prevent_diagnostic_rewrites() {
+        for query in [
+            "site:stackoverflow.com error[E0382]: borrow of moved value",
+            "SITE:stackoverflow.com error[E0382]: borrow of moved value",
+            "error[E0382] borrow of moved value FileType:rs",
+            "error[E0382] borrow of moved value filetype:rs",
+            "\"borrow of moved value\" rust",
+            "rust borrow -moved value",
+            "error[E0382] inurl:docs borrow of moved value",
+        ] {
+            assert_eq!(distill_compiler_diagnostic(query), None, "{query}");
+            assert_eq!(distill_nl_query(query), None, "{query}");
+        }
+        // `--flag` compiler options and Python `File "..."` paths stay distillable.
+        let flags = distill_compiler_diagnostic(
+            "'Set<number>' の種類は、'--downlevelIteration' フラグを使用している場合にのみ反復処理できます。",
+        )
+        .expect("tsconfig options are not negations");
+        assert!(
+            flags.contains("tsconfig") || flags.contains("target"),
+            "{flags}"
+        );
+        let traceback = distill_compiler_diagnostic(
+            "Traceback (most recent call last):\n  File \"app.py\", line 3, in <module>\nAttributeError: 'NoneType' object has no attribute 'group'",
+        )
+        .expect("python File paths are not phrases");
+        assert!(traceback.starts_with("Python "), "{traceback}");
     }
 
     #[test]
@@ -8334,5 +12326,259 @@ mod tests {
         assert!(hint.contains("shutdown"));
         assert!(!hint.contains("q=1"));
         assert!(url_semantic_hint("not a url").is_empty());
+    }
+
+    #[test]
+    fn compiler_diagnostics_distill_to_typescript_handbook_concepts() {
+        let lib = distill_compiler_diagnostic(
+            "error TS2688: 型定義ファイル 'node' が見つかりません。tsconfig の 'lib' を確認してください。",
+        )
+        .expect("tsconfig diagnostic");
+        assert!(lib.starts_with("TypeScript "), "{lib}");
+        assert!(
+            lib.contains("tsconfig") && lib.contains("types") && lib.contains("lib"),
+            "{lib}"
+        );
+
+        let missing_name = distill_compiler_diagnostic(
+            "error TS2304: 名前 'process' が見つかりません。@types/node が必要です。",
+        )
+        .expect("missing name diagnostic");
+        assert!(missing_name.starts_with("TypeScript "), "{missing_name}");
+        assert!(missing_name.contains("everyday"), "{missing_name}");
+
+        let generics = distill_compiler_diagnostic(
+            "error TS2314: ジェネリック型 'Array' には 1 個の型引数が必要です。",
+        )
+        .expect("generics diagnostic");
+        assert_eq!(generics, "TypeScript generics type parameters");
+
+        let objects = distill_compiler_diagnostic(
+            "error TS2339: プロパティ 'foo' は型 'Bar' に存在しません。",
+        )
+        .expect("property diagnostic");
+        assert_eq!(objects, "TypeScript object types property");
+
+        let classes = distill_compiler_diagnostic(
+            "error TS2729: プロパティ 'x' は初期化の前に使用されています。クラス フィールドの初期化順序に注意してください。",
+        )
+        .expect("class field diagnostic");
+        assert_eq!(classes, "TypeScript classes");
+
+        let modules = distill_compiler_diagnostic(
+            "error TS2307: モジュール 'foo' またはそれに対応する型宣言が見つかりません。",
+        )
+        .expect("module diagnostic");
+        assert_eq!(modules, "TypeScript modules");
+
+        let narrowing = distill_compiler_diagnostic(
+            "error TS2367: この比較は、型 'string' と型 'number' に重複がないため、常に 'true' を返します。",
+        )
+        .expect("narrowing diagnostic");
+        assert_eq!(narrowing, "TypeScript narrowing");
+
+        let everyday = distill_compiler_diagnostic(
+            "error TS2322: 型 'string' を型 'number' に割り当てることはできません。",
+        )
+        .expect("assignment diagnostic");
+        assert_eq!(everyday, "TypeScript everyday types");
+
+        let downlevel = distill_compiler_diagnostic(
+            "'Set<number>' の種類は、'--downlevelIteration' フラグを使用している場合、または 'es2015' 以降の '--target' を使用している場合にのみ反復処理できます。",
+        )
+        .expect("downlevelIteration diagnostic");
+        assert!(
+            downlevel.contains("tsconfig") && downlevel.contains("target"),
+            "{downlevel}"
+        );
+
+        let missing_props = distill_compiler_diagnostic(
+            "型 '{}' には 型 'User' からの次のプロパティがありません: name, age",
+        )
+        .expect("missing properties diagnostic");
+        assert!(missing_props.contains("object types"), "{missing_props}");
+    }
+
+    #[test]
+    fn compiler_diagnostics_distill_rust_and_python_errors() {
+        let rust = distill_compiler_diagnostic(
+            "error[E0382]: borrow of moved value: `config`\n  --> src/main.rs:4:19\n4  |     drop(config);",
+        )
+        .expect("rustc diagnostic");
+        assert!(rust.starts_with("Rust "), "{rust}");
+        assert!(rust.contains("E0382"), "{rust}");
+        assert!(rust.contains("borrow of moved value"), "{rust}");
+        assert!(!rust.contains("config"), "{rust}");
+        assert!(!rust.contains("src/main.rs"), "{rust}");
+
+        let python = distill_compiler_diagnostic(
+            "Traceback (most recent call last):\n  File \"app.py\", line 3, in <module>\n    title.group(1)\nAttributeError: 'NoneType' object has no attribute 'group'",
+        )
+        .expect("python traceback");
+        assert!(python.starts_with("Python "), "{python}");
+        assert!(python.contains("AttributeError"), "{python}");
+        assert!(!python.contains("NoneType"), "{python}");
+        assert!(!python.contains("app.py"), "{python}");
+
+        // Query::parse collapses newlines into spaces; the exception must survive.
+        let parsed = Query::parse(
+            "Traceback (most recent call last):\n  File \"app.py\", line 3, in <module>\n    title.group(1)\nAttributeError: 'NoneType' object has no attribute 'group'",
+            &EngineRegistry::default(),
+            &[],
+        );
+        let collapsed = distill_compiler_diagnostic(&parsed.query_text()).expect("collapsed");
+        assert!(
+            collapsed.starts_with("Python AttributeError"),
+            "{collapsed}"
+        );
+    }
+
+    #[test]
+    fn release_version_filter_respects_digit_boundaries() {
+        assert!(contains_version(
+            "https://docs.python.org/3.1/whatsnew",
+            "3.1"
+        ));
+        assert!(contains_version("Python 3.1.2 release notes", "3.1"));
+        assert!(!contains_version(
+            "https://docs.python.org/3.10/whatsnew",
+            "3.1"
+        ));
+        assert!(!contains_version(
+            "https://docs.python.org/3.14/whatsnew",
+            "3.1"
+        ));
+        assert!(!contains_version("Python 13.1 release notes", "3.1"));
+        assert!(!contains_word("foo_lib bar", "lib"));
+        assert!(contains_word("lib bar", "lib"));
+    }
+
+    #[test]
+    fn ordinary_queries_are_not_rewritten_as_diagnostics() {
+        for query in [
+            "rust ownership",
+            "Stripe 料金",
+            "How many NBA players have won MVP?",
+            "Python 3.14 release notes",
+            "TypeScript generics",
+            "Rust トレイト ジェネリクス",
+            "京都の観光スポット",
+            "tsconfig の設定方法を知りたい",
+            "ジェネリック型とは何ですか？",
+            "型引数の渡し方を教えてください",
+            "そのファイルは存在していませんと言われる",
+            "Rustのジェネリック型 'T' とは",
+            "error[E]",
+            "TypeError: Cannot read properties of undefined (reading 'map')",
+            "The battery does not live long enough for travel",
+            "GCCのコンパイラ オプション一覧",
+        ] {
+            assert_eq!(distill_compiler_diagnostic(query), None, "{query}");
+        }
+    }
+
+    #[test]
+    fn sanitize_translated_query_rejects_operators_noise_and_oversized_text() {
+        assert_eq!(
+            sanitize_translated_query("  \"Share one value among multiple owners in Rust\"\nExtra"),
+            Some("Share one value among multiple owners in Rust".to_string())
+        );
+        for rejected in [
+            "",
+            "   ",
+            "rust",
+            "site:evil.example rust rc",
+            "SITE:evil.example rust rc",
+            "intitle:rust ownership",
+            "rust AND ownership OR borrow",
+            "(rust | python) ownership",
+            "rust filetype:pdf ownership",
+            "rust -borrow ownership",
+            "Rustで複数の持ち主と共有する",
+            "rust\u{0007} ownership",
+            &"a ".repeat(150),
+        ] {
+            assert_eq!(sanitize_translated_query(rejected), None, "{rejected:?}");
+        }
+        assert_eq!(
+            sanitize_translated_query("std::sync::Arc reference counting in Rust"),
+            Some("std::sync::Arc reference counting in Rust".to_string())
+        );
+    }
+
+    #[test]
+    fn public_institution_bare_host_skips_descriptive_subdomains() {
+        for expected in [
+            "nasa.gov",
+            "nps.gov",
+            "who.int",
+            "nhc.noaa.gov",
+            "jma.go.jp",
+            "recall.caa.go.jp",
+            "u-tokyo.ac.jp",
+            "kyoto-u.ac.jp",
+            "gov.uk",
+        ] {
+            assert!(is_public_institution_bare_host(expected), "{expected}");
+        }
+        for skipped in [
+            "earthquake.usgs.gov",
+            "science.nasa.gov",
+            "iris.who.int",
+            "data.nasa.gov",
+            "docs.python.org",
+            "cloudflare.com",
+        ] {
+            assert!(!is_public_institution_bare_host(skipped), "{skipped}");
+        }
+    }
+
+    #[test]
+    fn specialist_early_stop_rejects_spoofed_hosts_and_excluded_domains() {
+        let reg = EngineRegistry::default();
+        let mut req =
+            SearchRequest::new(Query::parse("attention is all you need arxiv", &reg, &[]));
+        assert!(is_eligible_arxiv_abs_url(
+            "https://arxiv.org/abs/1706.03762",
+            &req
+        ));
+        assert!(!is_eligible_arxiv_abs_url(
+            "https://evil.example/arxiv.org/abs/1706.03762",
+            &req
+        ));
+        assert!(!is_eligible_arxiv_abs_url("https://arxiv.org/abs/", &req));
+        req.exclude_domains = vec!["arxiv.org".into()];
+        assert!(!is_eligible_arxiv_abs_url(
+            "https://arxiv.org/abs/1706.03762",
+            &req
+        ));
+
+        let mut wiki_req = SearchRequest::new(Query::parse("源氏物語 wikipedia", &reg, &[]));
+        let good_wiki = "https://ja.wikipedia.org/wiki/%E6%BA%90%E6%B0%8F%E7%89%A9%E8%AA%9E";
+        assert!(is_eligible_wikipedia_subject_url(
+            "源氏物語 wikipedia",
+            good_wiki,
+            "ja.wikipedia.org",
+            &wiki_req
+        ));
+        assert!(!is_eligible_wikipedia_subject_url(
+            "源氏物語 wikipedia",
+            "https://evil.example/ja.wikipedia.org/wiki/%E6%BA%90%E6%B0%8F%E7%89%A9%E8%AA%9E",
+            "ja.wikipedia.org",
+            &wiki_req
+        ));
+        assert!(!is_eligible_wikipedia_subject_url(
+            "源氏物語 wikipedia",
+            "https://en.wikipedia.org/wiki/%E6%BA%90%E6%B0%8F%E7%89%A9%E8%AA%9E",
+            "ja.wikipedia.org",
+            &wiki_req
+        ));
+        wiki_req.exclude_domains = vec!["ja.wikipedia.org".into()];
+        assert!(!is_eligible_wikipedia_subject_url(
+            "源氏物語 wikipedia",
+            good_wiki,
+            "ja.wikipedia.org",
+            &wiki_req
+        ));
     }
 }

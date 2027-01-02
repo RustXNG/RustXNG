@@ -703,6 +703,7 @@ async fn lookup_inner(
             && language.bytes().all(|c| c.is_ascii_alphabetic())
             && language != "en"
             && path_is_root(url)
+            && !host_matches_language_cctld(url, &language)
         {
             probe = Some((index, format!("{}/{}", url.trim_end_matches("/"), language)));
         }
@@ -738,6 +739,29 @@ fn path_is_root(url: &str) -> bool {
                 && parsed.password().is_none()
         })
         .unwrap_or(false)
+}
+
+/// Whether the site's country TLD already matches the requested language.
+fn host_matches_language_cctld(url: &str, language: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(url) else {
+        return false;
+    };
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    let suffix = match language.to_ascii_lowercase().as_str() {
+        "ja" => ".jp",
+        "ko" => ".kr",
+        "de" => ".de",
+        "fr" => ".fr",
+        "it" => ".it",
+        "es" => ".es",
+        "ru" => ".ru",
+        "zh" => return host.ends_with(".cn") || host.ends_with(".tw"),
+        _ => return false,
+    };
+    host.ends_with(suffix)
 }
 
 /// Whether the URL answers 200 within the timeout.
@@ -786,6 +810,10 @@ mod tests {
         assert!(!path_is_root("https://example.org/#fragment"));
         assert!(!path_is_root("https://user@example.org/"));
         assert!(!path_is_root("https://example.org/docs"));
+        assert!(host_matches_language_cctld("https://www.boj.or.jp/", "ja"));
+        assert!(host_matches_language_cctld("https://www.korea.kr/", "ko"));
+        assert!(!host_matches_language_cctld("https://www.sony.com/", "ja"));
+        assert!(!host_matches_language_cctld("https://www.boj.or.jp/", "ko"));
     }
 
     #[test]

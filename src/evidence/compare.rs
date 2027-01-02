@@ -75,8 +75,8 @@ const MIN_CLAIM_CHARS: usize = 8;
 const MAX_CLAIM_CHARS: usize = 500;
 /// Minimum shared content terms for two claims to share a topic.
 const MIN_SHARED_TERMS: usize = 2;
-/// Minimum Jaccard similarity of the term sets to share a topic.
-const TOPIC_JACCARD: f64 = 0.2;
+/// Minimum Jaccard similarity as an exact fraction.
+const TOPIC_JACCARD: (usize, usize) = (1, 5);
 /// Excerpts kept per topic.
 const MAX_EXCERPTS: usize = 6;
 /// Conflicts kept per topic.
@@ -92,6 +92,51 @@ struct Claim {
     numbers: BTreeMap<String, BTreeSet<String>>,
     dates: BTreeMap<String, BTreeSet<String>>,
     polarity: Polarity,
+}
+
+fn intern_terms(claims: &[Claim]) -> Vec<Vec<u64>> {
+    let mut ids = HashMap::new();
+    claims
+        .iter()
+        .map(|claim| {
+            // Claims and their distinct terms have stable iteration order.
+            let mut term_ids: Vec<_> = claim
+                .terms
+                .iter()
+                .map(|term| {
+                    let next = ids.len() as u64;
+                    *ids.entry(term.as_str()).or_insert(next)
+                })
+                .collect();
+            term_ids.sort_unstable();
+            term_ids
+        })
+        .collect()
+}
+
+fn shares_topic(a: &[u64], b: &[u64]) -> bool {
+    if a.len().min(b.len()) < MIN_SHARED_TERMS {
+        return false;
+    }
+    // shared / (total - shared) >= p / q iff shared * (p + q) >= total * p.
+    let (p, q) = TOPIC_JACCARD;
+    let required = MIN_SHARED_TERMS.max(((a.len() + b.len()) * p).div_ceil(p + q));
+    let (mut i, mut j, mut shared) = (0, 0, 0);
+    while shared + (a.len() - i).min(b.len() - j) >= required {
+        match a[i].cmp(&b[j]) {
+            std::cmp::Ordering::Less => i += 1,
+            std::cmp::Ordering::Greater => j += 1,
+            std::cmp::Ordering::Equal => {
+                shared += 1;
+                if shared == required {
+                    return true;
+                }
+                i += 1;
+                j += 1;
+            }
+        }
+    }
+    false
 }
 
 /// Groups claims into topics across sources and detects deterministic
@@ -176,15 +221,11 @@ pub fn compare_and_detect_conflicts(
     }
 
     // Topic grouping: union claims with strong term overlap.
+    let term_ids = intern_terms(&claims);
     let mut uf = UnionFind::new(claims.len());
-    for i in 0..claims.len() {
-        for j in (i + 1)..claims.len() {
-            let shared = claims[i].terms.intersection(&claims[j].terms).count();
-            if shared < MIN_SHARED_TERMS {
-                continue;
-            }
-            let union = claims[i].terms.len() + claims[j].terms.len() - shared;
-            if shared as f64 / union as f64 >= TOPIC_JACCARD {
+    for (i, left) in term_ids.iter().enumerate() {
+        for (j, right) in term_ids.iter().enumerate().skip(i + 1) {
+            if shares_topic(left, right) {
                 uf.union(i, j);
             }
         }
@@ -361,7 +402,7 @@ fn numeric_mentions(text: &str) -> BTreeMap<String, BTreeSet<String>> {
         // A leading sign belongs to the number but never to a date or
         // version it is attached to, so the exclusion check uses the first
         // digit.
-        let core = m.as_str().trim_start_matches(['-', '−', '+']);
+        let core = m.as_str().trim_start_matches(['-', '−', '－', '+']);
         let core_start = m.start() + (m.as_str().len() - core.len());
         if excluded
             .iter()
@@ -401,6 +442,7 @@ fn canonical_number(raw: &str) -> String {
         Some('-') => ("-", &raw[1..]),
         // U+2212, the typographic minus many pages use.
         Some('−') => ("-", &raw['−'.len_utf8()..]),
+        Some('－') => ("-", &raw['－'.len_utf8()..]),
         Some('+') => ("", &raw[1..]),
         _ => ("", raw),
     };
@@ -433,7 +475,8 @@ fn unit_before(before: &str) -> Option<String> {
     let last = trimmed.chars().last()?;
     match last {
         '$' => Some("usd".to_string()),
-        '¥' => Some("jpy".to_string()),
+        '¥' | '￥' => Some("jpy".to_string()),
+        '₩' => Some("krw".to_string()),
         '€' => Some("eur".to_string()),
         _ => None,
     }
@@ -442,6 +485,11 @@ fn unit_before(before: &str) -> Option<String> {
 fn normalize_unit(raw: &str) -> String {
     match raw.trim().to_lowercase().as_str() {
         "円" => "jpy".to_string(),
+        "원" => "krw".to_string(),
+        "ドル" => "usd".to_string(),
+        "ユーロ" => "eur".to_string(),
+        "ミリ秒" | "밀리초" => "ms".to_string(),
+        "％" => "%".to_string(),
         other => other.to_string(),
     }
 }
@@ -482,6 +530,7 @@ fn first_date_discrepancy<'a>(
 
 /// Lifecycle role of a date: the nearest role keyword in the ~32 chars
 /// before it, canonicalized (`published` -> `released`); empty when none.
+/// ASCII keywords match only at word boundaries; CJK keywords match anywhere.
 fn date_role(before: &str) -> String {
     let window: String = before
         .chars()
@@ -492,12 +541,24 @@ fn date_role(before: &str) -> String {
         .rev()
         .collect();
     let lower = window.to_lowercase();
+    let bytes = lower.as_bytes();
     let mut best: Option<(usize, &str)> = None;
     for &(marker, role) in DATE_ROLE_MARKERS {
-        if let Some(pos) = lower.rfind(marker) {
-            if best.is_none_or(|(best_pos, _)| pos >= best_pos) {
-                best = Some((pos, role));
+        // Scan leftward past invalid hits, so "restarted" after a valid
+        // "started" does not shadow the boundary-valid occurrence.
+        let mut search_end = lower.len();
+        while let Some(pos) = lower[..search_end].rfind(marker) {
+            let end = pos + marker.len();
+            let bounded = !marker.is_ascii()
+                || (pos == 0 || !bytes[pos - 1].is_ascii_alphanumeric())
+                    && (end == bytes.len() || !bytes[end].is_ascii_alphanumeric());
+            if bounded {
+                if best.is_none_or(|(best_pos, _)| pos >= best_pos) {
+                    best = Some((pos, role));
+                }
+                break;
             }
+            search_end = pos;
         }
     }
     best.map_or(String::new(), |(_, role)| role.to_string())
@@ -518,16 +579,40 @@ const DATE_ROLE_MARKERS: &[(&str, &str)] = &[
     ("revised", "updated"),
     ("created", "created"),
     ("founded", "created"),
+    ("introduced", "created"),
+    ("established", "created"),
+    ("started", "created"),
+    ("began", "created"),
+    ("adopted", "created"),
+    ("enacted", "created"),
+    ("originated", "created"),
+    ("invented", "created"),
+    ("designed", "created"),
     ("リリース", "released"),
     ("公開", "released"),
     ("更新", "updated"),
+    ("導入", "created"),
+    ("設立", "created"),
+    ("創設", "created"),
+    ("制定", "created"),
+    ("開始", "created"),
+    ("출시", "released"),
+    ("공개", "released"),
+    ("업데이트", "updated"),
+    ("도입", "created"),
+    ("설립", "created"),
+    ("제정", "created"),
 ];
 
-/// Year matches that are not part of a longer digit run such as `200000`.
+/// Excludes longer digit runs and quantities such as `2000円`.
 fn year_mentions(text: &str) -> impl Iterator<Item = regex::Match<'_>> {
     year_regex().find_iter(text).filter(|m| {
-        !text[..m.start()].ends_with(char::is_numeric)
-            && !text[m.end()..].starts_with(char::is_numeric)
+        let before = &text[..m.start()];
+        let after = &text[m.end()..];
+        !before.ends_with(char::is_numeric)
+            && !after.starts_with(char::is_numeric)
+            && unit_before(before).is_none()
+            && unit_after(after).is_none_or(|unit| unit == "年")
     })
 }
 
@@ -544,8 +629,8 @@ fn polarity(text: &str, terms: &BTreeSet<String>) -> Polarity {
     for marker in EN_NEGATION_MARKERS {
         mark_window(&lower, terms, marker, 0, 48, &mut negated);
     }
-    // Japanese markers negate the terms around them.
-    for marker in JA_NEGATION_MARKERS {
+    // Japanese and Korean markers negate the terms around them.
+    for marker in JA_NEGATION_MARKERS.iter().chain(KO_NEGATION_MARKERS) {
         let back = 24;
         let forward = marker.chars().count() + 8;
         mark_window(&lower, terms, marker, back, forward, &mut negated);
@@ -611,6 +696,8 @@ const JA_NEGATION_MARKERS: &[&str] = &[
     "含まれていない",
 ];
 
+const KO_NEGATION_MARKERS: &[&str] = &["미지원", "지원하지 않", "불가능", "사용할 수 없"];
+
 fn version_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| Regex::new(r"\d+\.\d+\.\d+").expect("static regex"))
@@ -618,7 +705,7 @@ fn version_regex() -> &'static Regex {
 
 fn number_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"[-−+]?\d[\d,]*(?:\.\d+)?").expect("static regex"))
+    RE.get_or_init(|| Regex::new(r"[-−－+]?\d[\d,]*(?:\.\d+)?").expect("static regex"))
 }
 
 fn date_regex() -> &'static Regex {
@@ -635,7 +722,7 @@ fn unit_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
         Regex::new(
-            r"(?i)^\s*(million|billion|trillion|ms|gb|mb|tb|kb|usd|eur|jpy|km|kg|cm|秒|分|時間|週間|か月|日|年|人|個|倍|兆|億|万|円|%)",
+            r"(?i)^\s*(million|billion|trillion|ms|gb|mb|tb|kb|usd|eur|jpy|krw|km|kg|cm|ミリ秒|밀리초|ドル|ユーロ|秒|分|時間|週間|か月|日|年|人|個|倍|兆|億|万|円|원|%|％)",
         )
         .expect("static regex")
     })
@@ -665,6 +752,93 @@ mod tests {
         }
         let independence = evaluate_independence(docs);
         compare_and_detect_conflicts(docs, &paragraphs, &independence).1
+    }
+
+    #[test]
+    fn topic_scan_matches_set_intersection_at_and_around_cutoffs() {
+        let a = BTreeSet::from([1, 3, 5, 7, 9, 11]);
+        let left: Vec<u64> = a.iter().copied().collect();
+        for start in 0..=12 {
+            for len in 0..=12 {
+                let b: BTreeSet<_> = (start..start + len).collect();
+                let right: Vec<_> = b.iter().copied().collect();
+                let shared = a.intersection(&b).count();
+                let expected =
+                    shared >= MIN_SHARED_TERMS && shared as f64 / a.union(&b).count() as f64 >= 0.2;
+                assert_eq!(shares_topic(&left, &right), expected, "{a:?} vs {b:?}");
+                assert_eq!(shares_topic(&right, &left), expected, "{b:?} vs {a:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn fullwidth_minus_and_percent_preserve_numeric_conflict() {
+        let docs = [
+            doc(
+                "a",
+                "https://a-docs.com/x",
+                "平均気温は－5％です\nMountain station observations.",
+            ),
+            doc(
+                "b",
+                "https://b-forum.net/x",
+                "平均気温は5%です\nRegional forecast bulletin.",
+            ),
+        ];
+        let conflicts = conflicts_of(&docs);
+        assert_eq!(conflicts.len(), 1, "{conflicts:?}");
+        assert_eq!(conflicts[0].conflict_kind, ConflictKind::NumericDiscrepancy);
+        assert!(conflicts[0].summary.contains("-5"));
+    }
+
+    #[test]
+    fn currency_and_duration_aliases_share_numeric_units() {
+        for (left, right, expected) in [
+            ("Latency is 12 ms", "Latency is 25ミリ秒", "ms"),
+            ("Latency is 12 ms", "Latency is 25밀리초", "ms"),
+            ("Price is ￥1,000", "Price is 2000円", "jpy"),
+            ("Price is ₩5,000", "Price is 9000원", "krw"),
+            ("Price is $12", "Price is 25ドル", "usd"),
+            ("Price is €12", "Price is 25ユーロ", "eur"),
+        ] {
+            let a = numeric_mentions(left);
+            let b = numeric_mentions(right);
+            let (unit, _, _) = first_numeric_discrepancy(&a, &b).expect("different amounts");
+            assert_eq!(unit, expected);
+        }
+        assert_eq!(numeric_mentions("₩2000"), numeric_mentions("2000 KRW"));
+        assert_eq!(unit_after("秒").as_deref(), Some("秒"));
+        assert!(date_tokens("Price is 2000円").is_empty());
+        assert!(date_tokens("公開 2000年")["released"].contains("2000"));
+    }
+
+    #[test]
+    fn korean_negation_conflicts_with_positive_support() {
+        let docs = [
+            doc(
+                "a",
+                "https://a-docs.com/x",
+                "Widget feature 미지원\nCompatibility matrix for desktop clients.",
+            ),
+            doc(
+                "b",
+                "https://b-forum.net/x",
+                "Widget feature 지원\nMobile application release notes.",
+            ),
+        ];
+        let conflicts = conflicts_of(&docs);
+        assert_eq!(conflicts.len(), 1, "{conflicts:?}");
+        assert_eq!(conflicts[0].conflict_kind, ConflictKind::PolarityConflict);
+    }
+
+    #[test]
+    fn korean_dates_distinguish_release_from_update() {
+        let released = date_tokens("Widget 출시 2021");
+        let published = date_tokens("Widget 공개 2024");
+        let updated = date_tokens("Widget 업데이트 2025");
+        assert!(first_date_discrepancy(&released, &published).is_some());
+        assert!(first_date_discrepancy(&released, &updated).is_none());
+        assert!(updated["updated"].contains("2025"));
     }
 
     #[test]
@@ -778,6 +952,97 @@ mod tests {
                 "b",
                 "https://b-history.net/x",
                 "Product X was updated in 2025 for everyone. Editors at the tech desk noted the product X announcement arrived late.",
+            ),
+        ];
+        let conflicts = conflicts_of(&docs);
+        assert!(
+            !conflicts
+                .iter()
+                .any(|c| c.conflict_kind == ConflictKind::DateDiscrepancy),
+            "{conflicts:?}"
+        );
+    }
+
+    #[test]
+    fn prefixed_role_words_do_not_match_their_markers() {
+        // The earlier boundary-valid "started" beats the later "restarted".
+        assert_eq!(date_role("started in 2019, restarted in "), "created");
+        for (a, b) in [
+            (
+                "The product X was restarted in 2022.",
+                "The product X was created in 2020.",
+            ),
+            (
+                "The product X was redesigned in 2024.",
+                "The product X was designed in 2020.",
+            ),
+        ] {
+            assert!(
+                first_date_discrepancy(&date_tokens(a), &date_tokens(b)).is_none(),
+                "{a} / {b}"
+            );
+        }
+        let docs = [
+            doc(
+                "a",
+                "https://a-history.com/x",
+                "The product X was restarted in 2022 for the project. The product X team described the rollout as a milestone.",
+            ),
+            doc(
+                "b",
+                "https://b-history.net/x",
+                "The product X was created in 2020 for the project. The product X team described the rollout as a milestone.",
+            ),
+        ];
+        let conflicts = conflicts_of(&docs);
+        assert!(
+            !conflicts
+                .iter()
+                .any(|c| c.conflict_kind == ConflictKind::DateDiscrepancy),
+            "{conflicts:?}"
+        );
+    }
+
+    #[test]
+    fn introduced_dates_conflict_only_within_the_created_role() {
+        let introduced_2021 = date_tokens("The claim protocol was introduced in 2021.");
+        let introduced_2019 = date_tokens("The claim protocol was introduced in 2019.");
+        let (role, dates_a, dates_b) = first_date_discrepancy(&introduced_2021, &introduced_2019)
+            .expect("same role, different year");
+        assert_eq!(role, "created");
+        assert!(dates_a.contains("2021") && dates_b.contains("2019"));
+
+        let updated_2021 = date_tokens("The claim protocol was updated in 2021.");
+        assert!(first_date_discrepancy(&introduced_2019, &updated_2021).is_none());
+
+        let docs = [
+            doc(
+                "a",
+                "https://a-history.com/x",
+                "The claim protocol was introduced in 2021. The protocol was later revised twice and remains in wide use across queue implementations.",
+            ),
+            doc(
+                "b",
+                "https://b-history.net/x",
+                "The claim protocol was introduced in 2019. The paper also describes the renewal deadline and the crash recovery path in detail.",
+            ),
+        ];
+        let conflicts = conflicts_of(&docs);
+        assert_eq!(conflicts.len(), 1, "{conflicts:?}");
+        assert_eq!(conflicts[0].conflict_kind, ConflictKind::DateDiscrepancy);
+        assert!(conflicts[0].summary.contains("2021"));
+        assert!(conflicts[0].summary.contains("2019"));
+
+        let docs = [
+            doc(
+                "a",
+                "https://a-history.com/x",
+                "The claim protocol was introduced in 2019 for the project. The claim protocol team described the rollout as a milestone.",
+            ),
+            doc(
+                "b",
+                "https://b-history.net/x",
+                "The claim protocol was updated in 2021 for the project. The claim protocol team described the rollout as a milestone.",
             ),
         ];
         let conflicts = conflicts_of(&docs);

@@ -539,6 +539,10 @@ async fn run(args: Args) -> ExitCode {
             std::process::exit(0);
         });
     });
+    // Decompress the doc catalog now so the first search does not pay for it.
+    tokio::task::spawn_blocking(|| {
+        let _ = rustxng::engines::doc_catalog::matching_project_hosts("");
+    });
     serve(
         listener,
         app,

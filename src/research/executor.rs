@@ -707,7 +707,7 @@ impl<'a> Run<'a> {
             let candidate = &candidates[index];
             candidate.boundary.is_none() || {
                 let text = candidate.content.to_lowercase();
-                terms.iter().any(|term| planner::mentions(&text, term))
+                terms.iter().any(|term| planner::covers(&text, term))
             }
         });
     }
@@ -974,10 +974,33 @@ fn url_relevance(url: &str, terms: &[String]) -> usize {
     if ASSETS.contains(&extension.to_ascii_lowercase().as_str()) {
         return 0;
     }
-    terms
+    let (direct, rest): (Vec<&String>, Vec<&String>) = terms
         .iter()
-        .filter(|term| planner::mentions(&target, term))
-        .count()
+        .partition(|term| planner::mentions(&target, term));
+    // One concept scores once, however many languages the terms spell it in.
+    let mut counted: Vec<&str> = direct
+        .iter()
+        .filter(|term| !term.is_ascii())
+        .flat_map(|term| planner::english_aliases(term))
+        .collect();
+    let mut hits = direct.len();
+    for term in rest {
+        if term.is_ascii()
+            || !planner::covers(&target, term)
+            || direct
+                .iter()
+                .any(|other| other.is_ascii() && planner::shares_concept_with(term, other))
+        {
+            continue;
+        }
+        let aliases = planner::english_aliases(term);
+        if aliases.iter().all(|alias| counted.contains(alias)) {
+            continue;
+        }
+        counted.extend(aliases);
+        hits += 1;
+    }
+    hits
 }
 
 enum PipelineStep {
@@ -1428,6 +1451,35 @@ mod tests {
         );
         assert_eq!(relevance("https://ownership.test/other"), 0);
         assert_eq!(relevance("https://a.test/ownership.png"), 0);
+    }
+
+    #[test]
+    fn url_relevance_matches_cjk_terms_to_english_paths() {
+        let score = |terms: &[&str], url| {
+            let terms: Vec<String> = terms.iter().map(ToString::to_string).collect();
+            url_relevance(url, &terms)
+        };
+        let book = "https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html";
+        let page = "https://a.test/rust/ownership.html";
+        assert_eq!(score(&["rust", "所有権"], book), 1);
+        assert_eq!(score(&["rust", "所有権"], page), 2);
+        assert_eq!(score(&["rust", "소유권을"], page), 2);
+    }
+
+    #[test]
+    fn url_relevance_counts_each_concept_once() {
+        let score = |terms: &[&str], url| {
+            let terms: Vec<String> = terms.iter().map(ToString::to_string).collect();
+            url_relevance(url, &terms)
+        };
+        let page = "https://a.test/ownership.html";
+        assert_eq!(score(&["ownership", "所有権"], page), 1);
+        assert_eq!(score(&["所有権", "ownership"], page), 1);
+        assert_eq!(score(&["所有権", "소유권"], page), 1);
+        assert_eq!(
+            score(&["非同期", "非同期処理"], "https://a.test/async.html"),
+            1
+        );
     }
 
     #[test]

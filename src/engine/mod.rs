@@ -200,6 +200,8 @@ pub enum FailureKind {
     Parse,
     /// The response parsed, but looks fabricated or unrelated (see \`quality\`).
     Suspicious,
+    /// Repeated titles matching the query, still rejected by the quality filter.
+    RepeatedTitles,
     /// The engine kept answering with nothing and is resting for a while.
     Resting,
     Other,
@@ -216,6 +218,7 @@ impl FailureKind {
             Self::Http => "http error",
             Self::Parse => "parsing error",
             Self::Suspicious => "suspicious response",
+            Self::RepeatedTitles => "repeated titles",
             Self::Resting => "resting",
             Self::Other => "unexpected error",
         }

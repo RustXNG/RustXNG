@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::evidence::{
     EvidenceParagraph, MAX_DOCUMENT_CHARS, Sentence, SourceDocument, SourceTimestamps, char_prefix,
-    content_terms, split_sentences,
+    content_terms, evidence_terms, push_cjk_bigrams, split_sentences,
 };
 
 /// Query chars turned into search terms.
@@ -115,22 +115,54 @@ fn locate_quotes_with_sources(
     if terms.is_empty() || max_quotes == 0 {
         return Vec::new();
     }
+    let concept_groups = cross_lingual_concept_groups(query, &terms);
+    let ascii_needles = ascii_prefilter_needles(&terms, &concept_groups);
     // Best sentence of each paragraph: (score, paragraph index, sentence, terms).
     let mut candidates = Vec::new();
     for (paragraph_index, paragraph) in paragraphs.iter().enumerate() {
-        let mut best: Option<(Sentence<'_>, Vec<&String>)> = None;
+        let mut best: Option<(f64, Sentence<'_>, Vec<String>)> = None;
         for sentence in split_sentences(&paragraph.text) {
+            // No needles means no ASCII term or alias, so ASCII text cannot match.
+            if let Some(needles) = &ascii_needles
+                && sentence.text.is_ascii()
+                && (needles.is_empty()
+                    || !crate::content::ascii_span_has_any_needle(
+                        sentence.text.as_bytes(),
+                        needles,
+                    ))
+            {
+                continue;
+            }
             let lower = sentence.text.to_lowercase();
-            let matched: Vec<&String> = terms
+            let mut matched: Vec<String> = terms
                 .iter()
                 .filter(|term| crate::results::rank::matches_term(&lower, term.as_str()))
+                .cloned()
                 .collect();
-            if matched.len() > best.as_ref().map_or(0, |(_, terms)| terms.len()) {
-                best = Some((sentence, matched));
+            let direct_hits = matched.len();
+            // Count at most one alias per concept group so synonym lists
+            // (e.g. `array`/`arrays`) never inflate a single match.
+            let mut concept_hits = 0usize;
+            for group in &concept_groups {
+                if let Some(&alias) = group
+                    .iter()
+                    .find(|alias| crate::results::rank::matches_term(&lower, alias))
+                {
+                    concept_hits += 1;
+                    matched.push(alias.to_string());
+                }
+            }
+            if direct_hits == 0 && concept_hits == 0 {
+                continue;
+            }
+            // Direct query terms outrank cross-lingual alias matches.
+            let score =
+                ((direct_hits as f64 + 0.75 * concept_hits as f64) / terms.len() as f64).min(1.0);
+            if best.as_ref().is_none_or(|(top, ..)| score > *top) {
+                best = Some((score, sentence, matched));
             }
         }
-        if let Some((sentence, matched)) = best {
-            let score = matched.len() as f64 / terms.len() as f64;
+        if let Some((score, sentence, matched)) = best {
             candidates.push((score, paragraph_index, sentence, matched));
         }
     }
@@ -166,7 +198,7 @@ fn locate_quotes_with_sources(
             char_start,
             char_end,
             score,
-            matched_terms: matched.into_iter().cloned().collect(),
+            matched_terms: matched,
             verified,
             timestamps: timestamps_by_source
                 .get(&paragraph.source_id)
@@ -175,6 +207,34 @@ fn locate_quotes_with_sources(
         });
     }
     quotes
+}
+
+/// Derives needles every ASCII sentence must hit to match; `None` disables.
+///
+/// Non-ASCII terms are ignored as they never occur in ASCII text. Phrases and
+/// sets past the 32-bit hit mask take the unfiltered path.
+fn ascii_prefilter_needles<'a>(
+    terms: &'a [String],
+    concept_groups: &[Vec<&'static str>],
+) -> Option<Vec<&'a [u8]>> {
+    let candidates = terms
+        .iter()
+        .map(String::as_str)
+        .chain(concept_groups.iter().flatten().copied())
+        .filter(|term| term.is_ascii());
+    let mut needles: Vec<&[u8]> = Vec::new();
+    for term in candidates {
+        if term.bytes().any(|b| b.is_ascii_whitespace()) {
+            return None;
+        }
+        let (root, spelled) = crate::results::rank::term_prefilter_needles(term);
+        for needle in std::iter::once(root).chain(spelled) {
+            if !needle.is_empty() && !needles.contains(&needle.as_bytes()) {
+                needles.push(needle.as_bytes());
+            }
+        }
+    }
+    (needles.len() <= 32).then_some(needles)
 }
 
 /// Checks whether `quote` matches `source_text` at char offsets `[char_start, char_end)`.
@@ -326,8 +386,10 @@ pub fn verify_inline_citations(
     for sentence in split_sentences(report_text) {
         let claim = char_prefix(sentence.text, MAX_CITED_CHARS);
         let mut terms: Option<BTreeSet<String>> = None;
-        // Repeated citations in one sentence reuse the same source scan.
-        let mut matches_by_source: HashMap<usize, Vec<String>> = HashMap::new();
+        // Repeated citations in one sentence reuse the same source scan:
+        // (direct matches, distinct concept alias matches, total concept groups in claim).
+        let mut matches_by_source: HashMap<usize, (Vec<String>, Vec<String>, usize)> =
+            HashMap::new();
         for capture in citation_regex().captures_iter(sentence.text) {
             if checks.len() >= MAX_CITATIONS {
                 return checks;
@@ -338,21 +400,64 @@ pub fn verify_inline_citations(
             let mut supported = false;
             if let Some(source) = source {
                 let terms = terms.get_or_insert_with(|| content_terms(claim));
-                matched_terms = matches_by_source
+                let (direct_matched, concept_matched, total_concepts) = matches_by_source
                     .entry(index)
                     .or_insert_with(|| {
                         let text = lowered.entry(index).or_insert_with(|| {
                             char_prefix(&source.text, MAX_DOCUMENT_CHARS).to_lowercase()
                         });
-                        terms
+                        let direct: Vec<String> = terms
                             .iter()
                             .filter(|term| crate::results::rank::matches_term(text, term.as_str()))
                             .cloned()
-                            .collect()
+                            .collect();
+                        if claim.is_ascii() {
+                            return (direct, Vec::new(), 0);
+                        }
+                        let existing: Vec<String> = terms.iter().cloned().collect();
+                        let groups = cross_lingual_concept_groups(claim, &existing);
+                        let total = groups.len();
+                        let matched: Vec<String> = groups
+                            .into_iter()
+                            .filter_map(|group| {
+                                group
+                                    .into_iter()
+                                    .find(|alias| crate::results::rank::matches_term(text, alias))
+                                    .map(str::to_string)
+                            })
+                            .collect();
+                        (direct, matched, total)
                     })
                     .clone();
-                let ratio = matched_terms.len() as f64 / terms.len().max(1) as f64;
-                supported = !matched_terms.is_empty() && (terms.len() <= 2 || ratio >= 0.5);
+                let direct_ratio = direct_matched.len() as f64 / terms.len().max(1) as f64;
+                let direct_supported =
+                    !direct_matched.is_empty() && (terms.len() <= 2 || direct_ratio >= 0.5);
+                if direct_supported || concept_matched.is_empty() {
+                    matched_terms = direct_matched;
+                    supported = direct_supported;
+                } else {
+                    // CJK claim citing an English primary source: require
+                    // distinct concept coverage plus ASCII anchor agreement.
+                    let ascii_claim_terms: Vec<&String> =
+                        terms.iter().filter(|t| t.is_ascii()).collect();
+                    let ascii_hits = ascii_claim_terms
+                        .iter()
+                        .filter(|t| direct_matched.iter().any(|m| m == **t))
+                        .count();
+                    let ascii_ok = ascii_claim_terms.is_empty()
+                        || (ascii_hits > 0 && ascii_hits * 2 >= ascii_claim_terms.len());
+                    let distinct_signals = ascii_hits + concept_matched.len();
+                    let concept_coverage_ok =
+                        total_concepts <= 1 || concept_matched.len() * 2 >= total_concepts;
+                    let mut combined = direct_matched;
+                    for alias in concept_matched {
+                        if !combined.iter().any(|t| t == &alias) {
+                            combined.push(alias);
+                        }
+                    }
+                    supported = ascii_ok && distinct_signals >= 2 && concept_coverage_ok;
+                    matched_terms = combined;
+                }
             }
             checks.push(CitationCheck {
                 citation: capture[0].to_string(),
@@ -374,28 +479,64 @@ fn citation_regex() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"\[(\d{1,6})\]").expect("static regex"))
 }
 
-/// Query terms: ASCII words of >= 2 chars (minus stop words) plus CJK/Hangul
-/// bigrams, lowercased, sorted and deduplicated.
+/// Collects language names, non-stop words and CJK/Hangul bigrams.
 fn query_terms(query: &str) -> Vec<String> {
     let lower = char_prefix(query, MAX_QUERY_CHARS).to_lowercase();
-    let mut set: BTreeSet<String> = BTreeSet::new();
-    for word in lower.split(|c: char| !c.is_alphanumeric()) {
-        if word.chars().count() >= 2 && !QUERY_STOP_WORDS.binary_search(&word).is_ok() {
-            set.insert(word.to_string());
+    evidence_terms(&lower, |plain, terms| {
+        for word in plain.split(|c: char| !c.is_alphanumeric()) {
+            if word.chars().count() >= 2 && QUERY_STOP_WORDS.binary_search(&word).is_err() {
+                terms.insert(word.to_string());
+            }
         }
-    }
-    push_cjk_bigrams(&lower, &mut set);
-    set.into_iter().collect()
+    })
+    .into_iter()
+    .collect()
 }
 
-/// Inserts non-ASCII alphanumeric bigrams per contiguous non-ASCII segment.
-fn push_cjk_bigrams(text: &str, out: &mut BTreeSet<String>) {
-    for segment in text.split(|c: char| c.is_ascii() || !c.is_alphanumeric()) {
-        let chars: Vec<char> = segment.chars().collect();
-        for window in chars.windows(2) {
-            out.insert(window.iter().collect());
+/// English alias groups for each CJK/Hangul concept present in `query`.
+/// Empty for pure-ASCII queries so monolingual scoring stays unchanged.
+fn cross_lingual_concept_groups(query: &str, existing: &[String]) -> Vec<Vec<&'static str>> {
+    const MAX_GROUPS: usize = 16;
+    if query.is_ascii() {
+        return Vec::new();
+    }
+    let lower = char_prefix(query, MAX_QUERY_CHARS).to_lowercase();
+    let mut groups = Vec::new();
+    for group in crate::query::CONCEPTS
+        .iter()
+        .chain(crate::query::TECH_CONCEPTS.iter())
+    {
+        if !group
+            .iter()
+            .any(|term| !term.is_ascii() && lower.contains(term))
+        {
+            continue;
+        }
+        // Skip the whole concept group if the query/claim already spells one
+        // of its English aliases so direct and inflected forms never double-count.
+        if group.iter().any(|&alias| {
+            alias.is_ascii()
+                && alias.len() >= 2
+                && existing.iter().any(|term| {
+                    crate::results::rank::matches_term(term, alias)
+                        || crate::results::rank::matches_term(alias, term)
+                })
+        }) {
+            continue;
+        }
+        let aliases: Vec<&'static str> = group
+            .iter()
+            .copied()
+            .filter(|alias| alias.is_ascii() && alias.len() >= 2)
+            .collect();
+        if !aliases.is_empty() {
+            groups.push(aliases);
+            if groups.len() >= MAX_GROUPS {
+                break;
+            }
         }
     }
+    groups
 }
 
 /// Lowercases and keeps only alphanumeric chars, returning the normalized
@@ -643,5 +784,255 @@ mod tests {
         assert!(!checks[0].supported, "unexpected match: {:?}", checks[0]);
         assert!(checks[1].matched_terms.iter().any(|t| t == "lifetime"));
         assert!(checks[1].supported);
+    }
+
+    #[test]
+    fn locate_quotes_grounds_japanese_queries_against_english_sources() {
+        let source = doc(
+            "s1",
+            "https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html",
+            "Unrelated navigation text.\n\nOwnership ensures memory safety without a garbage collector.",
+        );
+        let paragraphs = crate::evidence::extract_paragraphs(&source);
+        let timestamps = HashMap::from([("s1".to_string(), source.timestamps.clone())]);
+        let sources_by_id = HashMap::from([("s1", source.text.as_str())]);
+
+        let quotes = locate_quotes_in_sources(
+            "所有権とメモリ安全",
+            &paragraphs,
+            &timestamps,
+            &sources_by_id,
+            2,
+        );
+        assert_eq!(quotes.len(), 1, "{quotes:?}");
+        assert!(quotes[0].verified);
+        assert_eq!(
+            quotes[0].quote,
+            "Ownership ensures memory safety without a garbage collector."
+        );
+        assert!(quotes[0].matched_terms.iter().any(|t| t == "ownership"));
+    }
+
+    #[test]
+    fn verify_inline_citations_supports_japanese_claims_citing_english_sources() {
+        let sources = vec![
+            doc(
+                "s1",
+                "https://doc.rust-lang.org/book/",
+                "Rust guarantees memory safety through ownership and borrowing.",
+            ),
+            doc(
+                "s2",
+                "https://cooking.example/",
+                "Boil salted water and cook spaghetti for eight minutes.",
+            ),
+            doc(
+                "s3",
+                "https://realestate.example/",
+                "Property ownership rules for residential buildings.",
+            ),
+            doc(
+                "s4",
+                "https://db.example/",
+                "PostgreSQL database and databases administration manual.",
+            ),
+            doc("s5", "https://minimal.example/", "Database."),
+        ];
+        let report = "Rustは所有権によりメモリ安全を実現します [1]。\
+                      Rustの所有権はパスタ料理です [2]。\
+                      所有権はメモリ安全を保証します [3]。\
+                      Rustのデータベース設計です [4]。\
+                      Rust database（データベース）は暗号化されています [5]。";
+        let checks = verify_inline_citations(report, &sources);
+        assert_eq!(checks.len(), 5, "{checks:?}");
+        assert!(
+            checks[0].supported,
+            "expected cross-lingual support: {:?}",
+            checks[0]
+        );
+        assert!(checks[0].matched_terms.iter().any(|t| t == "ownership"));
+        assert!(
+            !checks[1].supported,
+            "unrelated source must stay unsupported: {:?}",
+            checks[1]
+        );
+        assert!(
+            !checks[2].supported,
+            "single stray alias must not verify a multi-concept Japanese claim: {:?}",
+            checks[2]
+        );
+        assert!(
+            !checks[3].supported,
+            "missing ASCII anchor (Rust) must stay unsupported despite database/databases: {:?}",
+            checks[3]
+        );
+        assert!(
+            !checks[4].supported,
+            "direct database + alias databases must not double-count against Database.: {:?}",
+            checks[4]
+        );
+    }
+
+    #[test]
+    fn locate_quotes_counts_at_most_one_alias_per_concept_group() {
+        let source = doc(
+            "s1",
+            "https://example.com/",
+            "Working with array types.\n\n配列の解説です。",
+        );
+        let paragraphs = crate::evidence::extract_paragraphs(&source);
+        let timestamps = HashMap::from([("s1".to_string(), source.timestamps.clone())]);
+        let sources_by_id = HashMap::from([("s1", source.text.as_str())]);
+
+        let quotes = locate_quotes_in_sources("配列", &paragraphs, &timestamps, &sources_by_id, 2);
+        assert_eq!(quotes.len(), 2, "{quotes:?}");
+        // Direct Japanese match must strictly outrank the English alias match.
+        assert_eq!(quotes[0].quote, "配列の解説です。");
+        assert!(quotes[0].score > quotes[1].score, "{quotes:?}");
+    }
+
+    fn quote_texts(query: &str, text: &str) -> Vec<String> {
+        let source = doc("s1", "https://example.com/", text);
+        let paragraphs = crate::evidence::extract_paragraphs(&source);
+        locate_quotes(query, &paragraphs, &HashMap::new(), 5)
+            .into_iter()
+            .map(|quote| quote.quote)
+            .collect()
+    }
+
+    fn needles_for(query: &str) -> Option<Vec<Vec<u8>>> {
+        let terms = query_terms(query);
+        let groups = cross_lingual_concept_groups(query, &terms);
+        ascii_prefilter_needles(&terms, &groups)
+            .map(|needles| needles.into_iter().map(<[u8]>::to_vec).collect())
+    }
+
+    #[test]
+    fn prefilter_keeps_inflections_and_alternate_spellings() {
+        assert_eq!(
+            quote_texts("queries", "Cooking pasta.\n\nThe QUERY planner runs."),
+            ["The QUERY planner runs."]
+        );
+
+        let terms = query_terms("C++");
+        let needles = ascii_prefilter_needles(&terms, &[]).expect("prefilter");
+        for sentence in ["Modern CPP templates.", "Modern C++ templates."] {
+            assert!(crate::content::ascii_span_has_any_needle(
+                sentence.as_bytes(),
+                &needles
+            ));
+            assert!(crate::results::rank::matches_term(
+                &sentence.to_lowercase(),
+                "c++"
+            ));
+        }
+    }
+
+    #[test]
+    fn symbol_languages_require_ascii_boundaries() {
+        assert_eq!(query_terms("(C++) C# F# .NET"), [".net", "c#", "c++", "f#"]);
+        assert_eq!(query_terms("C++の"), ["c++"]);
+        assert_eq!(query_terms(".NET net"), [".net", "net"]);
+        let terms = query_terms("a.net example.net abc++ C#5 F#x .NETwork");
+        for symbol in [".net", "c++", "c#", "f#"] {
+            assert!(!terms.iter().any(|term| term == symbol), "{terms:?}");
+        }
+    }
+
+    #[test]
+    fn locate_quotes_matches_symbol_languages_and_spelled_out_aliases() {
+        for (query, symbol, alias, literal, spelled) in [
+            (
+                "C++ smart pointers",
+                "c++",
+                "cpp",
+                "C++ unique_ptr manages memory.",
+                "Modern cpp smart pointers prevent leaks.",
+            ),
+            (
+                ".NET async",
+                ".net",
+                "dotnet",
+                ".NET supports async streams.",
+                "dotnet async streams work cleanly.",
+            ),
+        ] {
+            assert_eq!(
+                needles_for(symbol),
+                Some(vec![symbol.as_bytes().to_vec(), alias.as_bytes().to_vec()])
+            );
+            let text = format!("{literal}\n\n{spelled}");
+            let source = doc("s1", "https://example.com/", &text);
+            let paragraphs = crate::evidence::extract_paragraphs(&source);
+            let quotes = locate_quotes(query, &paragraphs, &HashMap::new(), 2);
+            assert_eq!(quotes.len(), 2, "{quotes:?}");
+            for expected in [literal, spelled] {
+                assert!(
+                    quotes.iter().any(|quote| {
+                        quote.verified
+                            && quote.quote == expected
+                            && quote.matched_terms.iter().any(|term| term == symbol)
+                    }),
+                    "{quotes:?}"
+                );
+            }
+        }
+        assert!(quote_texts(".NET", "Visit example.net today.").is_empty());
+    }
+
+    #[test]
+    fn citations_match_symbol_aliases_but_reject_domain_suffixes() {
+        let sources = [
+            doc("s1", "https://a.example/", "cpp uses RAII for cleanup."),
+            doc("s2", "https://b.example/", "Visit example.net."),
+        ];
+        let checks = verify_inline_citations("C++ uses RAII for cleanup [1]. .NET [2].", &sources);
+        assert_eq!(checks.len(), 2);
+        assert!(checks[0].supported);
+        assert!(checks[0].matched_terms.iter().any(|term| term == "c++"));
+        assert_eq!(checks[1].sentence, ".NET [2].");
+        assert!(!checks[1].supported);
+        assert!(checks[1].matched_terms.is_empty());
+    }
+
+    #[test]
+    fn prefilter_keeps_cross_lingual_aliases() {
+        assert_eq!(needles_for("所有権"), Some(vec![b"ownership".to_vec()]));
+        assert_eq!(
+            quote_texts(
+                "所有権",
+                "Boil salted water. Ownership guarantees memory safety. Then serve."
+            ),
+            ["Ownership guarantees memory safety."]
+        );
+    }
+
+    #[test]
+    fn prefilter_without_ascii_needles_only_skips_ascii_sentences() {
+        assert_eq!(needles_for("東京の天気"), Some(Vec::new()));
+        assert_eq!(
+            quote_texts(
+                "東京の天気",
+                "Unrelated English text.\n\n東京の天気は晴れです。"
+            ),
+            ["東京の天気は晴れです。"]
+        );
+        assert!(quote_texts("東京の天気", "Unrelated English text. More of it.").is_empty());
+    }
+
+    #[test]
+    fn prefilter_is_bypassed_for_phrases_and_oversized_term_sets() {
+        assert_eq!(needles_for("リバースプロキシ"), None);
+        assert_eq!(
+            quote_texts(
+                "リバースプロキシ",
+                "Boil salted water. Nginx works as a reverse proxy."
+            ),
+            ["Nginx works as a reverse proxy."]
+        );
+
+        let many: Vec<String> = (0..33).map(|i| format!("term{i}")).collect();
+        assert!(ascii_prefilter_needles(&many[..32], &[]).is_some());
+        assert!(ascii_prefilter_needles(&many, &[]).is_none());
     }
 }

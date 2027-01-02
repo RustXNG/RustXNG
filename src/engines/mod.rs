@@ -70,6 +70,7 @@ pub mod egov_laws;
 pub mod elasticsearch;
 pub mod emojipedia;
 pub mod europepmc;
+pub mod exa_mcp;
 pub mod exaapi;
 pub mod fdroid;
 pub mod findfiles;
@@ -507,6 +508,7 @@ pub fn build(config: &EngineConfig) -> Result<EngineHandle, String> {
         "chatnoir" => chatnoir::Chatnoir::from_config(config)?,
         "deepl" => deepl::Deepl::from_config(config)?,
         "spotify" => spotify::Spotify::from_config(config)?,
+        "exa_mcp" => exa_mcp::ExaMcp::from_config(config)?,
         "exaapi" => exaapi::ExaApi::from_config(config)?,
         "tavily" => tavily::Tavily::from_config(config)?,
         "serper" => serper::Serper::from_config(config)?,

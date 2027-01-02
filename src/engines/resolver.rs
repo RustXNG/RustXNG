@@ -416,11 +416,102 @@ fn push(
     }
 }
 
+/// Recognizes explicit JavaScript built-in reference lookups.
+fn js_builtin(query: &str) -> Option<&'static str> {
+    const BUILTINS: &[&str] = &[
+        "Array",
+        "ArrayBuffer",
+        "BigInt",
+        "Boolean",
+        "DataView",
+        "Date",
+        "Error",
+        "Intl",
+        "JSON",
+        "Map",
+        "Math",
+        "Number",
+        "Object",
+        "Promise",
+        "Proxy",
+        "Reflect",
+        "RegExp",
+        "Set",
+        "String",
+        "Symbol",
+        "WeakMap",
+        "WeakSet",
+    ];
+    if query.len() > 160 {
+        return None;
+    }
+    let mut words = query.split_whitespace();
+    let lang = words.next()?;
+    if !lang.eq_ignore_ascii_case("javascript") && !lang.eq_ignore_ascii_case("js") {
+        return None;
+    }
+    let mut builtin = None;
+    let mut reference = false;
+    for token in words {
+        if let Some(&name) = BUILTINS
+            .iter()
+            .find(|name| token.eq_ignore_ascii_case(name))
+        {
+            if builtin.replace(name).is_some() {
+                return None;
+            }
+        } else if matches!(
+            token.to_ascii_lowercase().as_str(),
+            "methods"
+                | "method"
+                | "reference"
+                | "docs"
+                | "mdn"
+                | "api"
+                | "메서드"
+                | "메소드"
+                | "문서"
+                | "참조"
+                | "メソッド"
+                | "リファレンス"
+                | "一覧"
+        ) {
+            reference = true;
+        } else {
+            let alias = match token {
+                "배열" | "配列" => "Array",
+                "문자열" | "文字列" => "String",
+                "객체" | "オブジェクト" => "Object",
+                _ => return None,
+            };
+            if !query
+                .split_whitespace()
+                .any(|word| word.eq_ignore_ascii_case(alias))
+            {
+                return None;
+            }
+        }
+    }
+    builtin.filter(|name| reference || query.split_whitespace().any(|token| token == *name))
+}
+
 /// Resolve every identifier the query names to its canonical page.
 pub fn resolve_identifiers(query: &str) -> Vec<SearchResult> {
     let mut hits: Vec<Hit> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
 
+    if let Some(name) = js_builtin(query) {
+        push(
+            &mut hits,
+            &mut seen,
+            0,
+            format!(
+                "https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/{name}"
+            ),
+            format!("{name} - JavaScript | MDN"),
+            format!("JavaScript reference for the {name} built-in."),
+        );
+    }
     for m in CVE.find_iter(query) {
         let id = m.as_str().to_ascii_uppercase();
         push(
@@ -768,6 +859,35 @@ mod tests {
             .into_iter()
             .map(|result| result.url)
             .collect()
+    }
+
+    #[test]
+    fn js_references_require_one_explicit_unambiguous_builtin() {
+        for (q, name) in [
+            ("JS WeakMap methods", "WeakMap"),
+            ("javascript 배열 array 메서드", "Array"),
+            ("JavaScript String 文字列", "String"),
+        ] {
+            assert_eq!(
+                urls(q),
+                [format!(
+                    "https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/{name}"
+                )]
+            );
+        }
+        for q in [
+            "JS",
+            "JS Map vs Object",
+            "JS array sort",
+            "js error",
+            "JS object",
+            "js Array.pop",
+            "JS Array 문자열",
+            "json docs",
+            "JavaScript object constructor prototype",
+        ] {
+            assert_eq!(js_builtin(q), None, "{q}");
+        }
     }
 
     #[test]

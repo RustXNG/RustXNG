@@ -80,6 +80,7 @@ const GENERIC: &[&str] = &[
     "an",
     "and",
     "api",
+    "command",
     "doc",
     "documentation",
     "example",
@@ -116,6 +117,8 @@ const DOCUMENTATION_CJK: &[&str] = &[
     "日本語",
     "チュートリアル",
     "문서",
+    "입문",
+    "튜토리얼",
 ];
 const GENERIC_CJK: &[&str] = &[
     "公式",
@@ -155,39 +158,62 @@ const GENERIC_CJK: &[&str] = &[
 const CJK_TERMS: &[(&str, &[&str])] = &[
     ("ごみ", &["garbage", "cleanup"]),
     ("アクセス", &["access"]),
+    ("アニメーション", &["animation", "animate"]),
     ("イテレータ", &["iterator"]),
     ("イベント", &["event"]),
     ("イメージ", &["image"]),
     ("インデックス", &["indexing"]),
+    ("インライン", &["inline", "display"]),
     ("エラー", &["error"]),
+    ("エージェント", &["agent"]),
     ("カラム", &["column"]),
     ("カーネル", &["kernel"]),
+    ("ガバナンス", &["governance"]),
+    ("キット", &["kit"]),
     ("キャッシュ", &["cache", "caching"]),
+    ("キーフレーム", &["keyframe", "animation"]),
     ("クエリ", &["query"]),
     ("クラス", &["class"]),
     ("クラスタ", &["cluster"]),
     ("クロージャ", &["closure"]),
+    ("コピー", &["copy", "copie", "clone"]),
+    ("コマンドライン", &["command", "line", "cli", "argument"]),
     ("コミット", &["commit"]),
     ("コンパイラ", &["compiler"]),
     ("コンパイル", &["compile", "compiler"]),
+    ("サンドボックス", &["sandbox", "sandboxe"]),
     ("サーバー", &["server"]),
+    ("シャドウ", &["shadow"]),
     ("スキーマ", &["schema"]),
+    ("スクロール", &["scroll", "view"]),
+    ("スタイルシート", &["stylesheet", "xslt", "css"]),
     ("ストレージ", &["storage"]),
     ("スレッド", &["thread"]),
+    ("ゼロ", &["zero", "nonzero"]),
     ("ソート", &["sort"]),
     ("タグ", &["tag"]),
+    ("タスク", &["task", "future", "asyncio"]),
     ("チュートリアル", &["tutorial"]),
     ("テスト", &["test", "testing"]),
     ("テーブル", &["table"]),
     ("ディレクティブ", &["directive"]),
+    ("デスクトップ", &["desktop"]),
+    ("デバッガ", &["debugger", "debug", "pdb"]),
+    ("デバッグ", &["debug", "debugger", "pdb"]),
     ("トランザクション", &["transaction"]),
     ("ノード", &["node"]),
     ("ハッシュ", &["hash"]),
     ("ハンドブック", &["handbook"]),
+    ("バイト列", &["byte"]),
+    ("パス", &["path"]),
     ("パッケージ", &["package"]),
+    ("パニック", &["panic", "unwind"]),
     ("ビルド", &["build", "builder"]),
     ("ファイル", &["file"]),
+    ("ブランチ", &["branch"]),
+    ("ブロック", &["block", "display"]),
     ("プロキシ", &["proxy"]),
+    ("プロセス", &["process"]),
     ("ボリューム", &["volume"]),
     ("ポインタ", &["pointer"]),
     ("ポート", &["port"]),
@@ -196,79 +222,162 @@ const CJK_TERMS: &[(&str, &[&str])] = &[
     ("ミドルウェア", &["middleware"]),
     ("メソッド", &["method"]),
     ("メモリ", &["memory"]),
+    ("メール", &["email", "mail", "mime"]),
     ("モジュール", &["module"]),
     ("ライフタイム", &["lifetime"]),
+    ("ライブラリ", &["library", "crate"]),
+    ("ラゲール", &["laguerre"]),
     ("ラベル", &["label"]),
     ("ランタイム", &["runtime"]),
     ("リスト", &["list"]),
+    ("リポジトリ", &["repo", "repository"]),
     ("ルーティング", &["routing", "route"]),
     ("ルール", &["policy", "rule"]),
     ("ログ", &["log", "logging"]),
     ("ロック", &["lock"]),
+    ("ワークスペース", &["workspace"]),
+    ("一部分", &["slice", "substring"]),
     ("並び替え", &["sort"]),
     ("並列", &["concurrency", "parallel"]),
+    ("丸み", &["radius", "round"]),
+    ("乱数", &["random", "rng"]),
+    ("乱数生成器", &["random", "generator", "randomstate"]),
+    ("位置", &["position", "geometry"]),
+    ("余り", &["remainder", "mod"]),
+    ("余弦", &["cosine", "cos"]),
+    ("余白", &["margin", "padding", "box"]),
     ("作成", &["create"]),
     ("例外", &["exception"]),
+    ("倍精度", &["f64", "binary64", "double"]),
     ("停止", &["shutdown", "stop"]),
+    ("入れ替え", &["rotate", "rotation"]),
     ("全文検索", &["textsearch", "search"]),
+    ("共有", &["share", "shared", "sync"]),
+    ("出力", &["output", "export", "generate"]),
     ("分割", &["split"]),
+    ("切り出", &["slice", "view"]),
     ("列挙型", &["enum"]),
+    ("利用者", &["user"]),
     ("制限", &["limit", "restrict"]),
     ("削除", &["delete", "drop", "remove", "clear"]),
+    ("割り算", &["division", "divide", "div"]),
+    ("匿名", &["anonymous", "do"]),
+    ("十進数字", &["decimal", "isdecimal"]),
+    ("単体", &["unit"]),
+    ("単精度", &["f32", "binary32", "single"]),
+    ("印", &["marker", "trait"]),
+    ("参照", &["reference", "ref", "borrow"]),
     ("反復子", &["iterator"]),
+    ("取り消し", &["cancel", "cancelled", "cancellederror"]),
     ("取得", &["get", "fetch"]),
     ("受信", &["receive", "input"]),
     ("古い", &["old", "stale"]),
+    ("同期", &["sync", "synchronous"]),
     ("向き", &["dir", "direction"]),
+    ("呼び出", &["call", "invoke"]),
+    ("商", &["quotient"]),
+    ("四角形", &["rect", "rectangle"]),
+    ("図形", &["shape", "svg"]),
     ("型", &["type"]),
     ("型ヒント", &["type"]),
+    ("変換", &["transform", "convert", "xslt", "generate"]),
+    ("変数", &["variable"]),
     ("変更", &["alter", "modify", "update"]),
+    ("変更不可", &["immutable", "interior"]),
+    ("多項式", &["polynomial", "poly", "poly1d"]),
+    ("安全", &["safe", "safety"]),
+    ("定数", &["constant", "const"]),
+    ("定義", &["define", "definition"]),
+    ("実行", &["execute", "run", "exec"]),
+    ("対話", &["interactive"]),
+    ("導入", &["install", "setup"]),
     ("属性", &["attribute"]),
+    ("差", &["difference", "diff"]),
+    ("引数", &["argument", "arg"]),
     ("役割", &["role"]),
     ("待って", &["wait", "graceful"]),
     ("待つ", &["wait", "graceful"]),
+    ("従来", &["legacy", "classic"]),
+    ("復元", &["restore", "restored"]),
+    ("所有権", &["ownership", "owner"]),
+    ("手作業", &["manual"]),
     ("手続き", &["procedure"]),
+    ("拡張機能", &["extension"]),
     ("接続", &["connection", "network", "context"]),
     ("描画", &["render", "paint", "reveal"]),
+    ("整数", &["integer", "int"]),
     ("文字", &["text", "string", "char"]),
     ("文字列", &["string"]),
+    ("文字配列", &["char", "chararray", "string"]),
     ("方向", &["dir", "direction"]),
     ("日付", &["date", "datetime"]),
     ("日時", &["time", "date"]),
     ("時刻", &["time", "date"]),
+    ("時間切れ", &["timeout", "timeouterror"]),
     ("暗号", &["crypto", "encrypt"]),
     ("更新", &["update"]),
+    ("書き換え", &["mutable", "mutability", "mutate", "modify"]),
+    ("最小二乗", &["least", "square", "fit", "lstsq"]),
+    ("枠線", &["border", "box"]),
+    ("検査", &["test", "testing"]),
     ("検索", &["search"]),
+    ("構築", &["setup", "build", "bootstrap"]),
     ("構造体", &["struct"]),
     ("権限", &["permission", "policy", "access"]),
     ("止め", &["stop", "shutdown"]),
+    ("正弦", &["sine", "sin"]),
+    ("正接", &["tangent", "tan"]),
     ("比較", &["compare", "diff"]),
+    ("浮動小数点", &["float", "floating", "f32", "f64"]),
     ("消える", &["clear", "prune", "gc"]),
     ("消す", &["clear", "prune", "gc"]),
     ("清掃", &["garbage", "cleanup"]),
     ("状態", &["state", "status"]),
+    ("理由", &["reason", "detail"]),
     ("環境変数", &["env"]),
     ("画面", &["page", "screen"]),
+    ("番号", &["number", "numbering"]),
+    ("省略可能", &["optional", "partial", "utility"]),
     ("確認", &["check", "verify"]),
+    ("符号なし", &["unsigned", "u8", "u16", "u32", "u64"]),
+    ("符号付き", &["signed", "i8", "i16", "i32", "i64"]),
+    ("箇条書き", &["list", "marker"]),
     ("索引", &["indexing", "index"]),
     ("終了", &["shutdown", "stop"]),
+    ("組み込み型", &["utility", "builtin"]),
+    ("組織", &["org", "organization"]),
     ("結合", &["join", "merge", "concat"]),
+    ("統合", &["integration"]),
+    ("繰り返し", &["iterator", "iter", "loop"]),
+    ("脆弱性", &["vulnerability", "scout", "cve"]),
     ("自動", &["auto", "automatic"]),
     ("表示", &["show", "display"]),
+    ("複製", &["copy", "copie", "clone", "duplicate"]),
     ("要素", &["element"]),
     ("規則", &["policy", "rule"]),
+    ("親", &["parent", "root", "node"]),
+    ("解放", &["drop", "free", "release"]),
+    ("言語モデル", &["model", "llm"]),
+    ("記号", &["marker", "symbol"]),
     ("設定", &["config"]),
     ("許可", &["permission", "policy", "access"]),
     ("証明書", &["certificate", "tls"]),
     ("認証", &["auth", "authentication"]),
+    ("認証局", &["ca", "authority"]),
     ("辞書", &["dictionarie"]),
     ("送信", &["send", "output"]),
     ("通信", &["connection", "network", "context"]),
     ("通知", &["notification"]),
+    ("連結", &["chain", "join", "concat"]),
+    ("違い", &["diff", "compare"]),
     ("遷移", &["transition", "reveal"]),
+    ("配列", &["array"]),
     ("配置", &["deploy"]),
+    ("開始", &["start", "create", "run"]),
     ("関数", &["function"]),
     ("集合", &["set"]),
+    ("電子証明書", &["certificate", "tls"]),
+    ("非同期", &["async", "asyncio", "asynchronous"]),
     ("非同期処理", &["async", "promise"]),
     ("검색", &["search"]),
     ("검증", &["check", "verify"]),
@@ -477,6 +586,8 @@ struct Project {
     end: u32,
     group: u16,
     prefix: Box<str>,
+    // Distinct URL hosts, in row order, for host-based query routing.
+    hosts: Box<[Box<str>]>,
     // Depth, path length and first matching row for each language.
     entries: [Option<(usize, usize, u32)>; 2],
 }
@@ -897,9 +1008,16 @@ fn path_depth(url: &str) -> usize {
     url.trim_end_matches('/').matches('/').count()
 }
 
+/// Host of a catalog URL, without scheme, path, query or fragment.
+fn host_of(url: &str) -> &str {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    rest.split(['/', '?', '#']).next().unwrap_or_default()
+}
+
 /// Score shift for pages the query did not ask for, or asked for by kind.
 fn page_kind_bias(
     url: &str,
+    query_lower: &str,
     wants_tutorial: bool,
     wants_off_topic: bool,
     wants_glossary: bool,
@@ -911,6 +1029,11 @@ fn page_kind_bias(
             .windows(dir.len())
             .any(|window| window.eq_ignore_ascii_case(dir))
     };
+    let has_word = |cue: &str| {
+        query_lower
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|w| w == cue)
+    };
     let mut bias = 0.0;
     if !wants_off_topic && (has("/faq/") || has("/c-api/")) {
         bias -= OFF_TOPIC_PENALTY;
@@ -918,7 +1041,64 @@ fn page_kind_bias(
     if !wants_off_topic && !wants_glossary && has_ci(b"/glossary/") {
         bias -= GLOSSARY_PENALTY;
     }
+    if !wants_off_topic {
+        let docker_ai = has("docs.docker.com/ai/")
+            && ![
+                "ai", "agent", "agents", "model", "models", "mcp", "llm", "sandbox", "gordon",
+            ]
+            .iter()
+            .any(|cue| has_word(cue));
+        let laravel_side = has("laravel.com/")
+            && [
+                "/php/docs/",
+                "/go/docs/",
+                "/rust/docs/",
+                "/cloud/docs/",
+                "/forge/docs/",
+                "/inertia/docs/",
+            ]
+            .iter()
+            .any(|p| has(p))
+            && !["php", "go", "rust", "cloud", "forge", "inertia"]
+                .iter()
+                .any(|cue| has_word(cue));
+        let pytorch_notes = has("docs.pytorch.org/docs/stable/notes/")
+            && !["note", "notes", "randomness", "reproducibility"]
+                .iter()
+                .any(|cue| has_word(cue));
+        let mdn_in_alignment = has("developer.mozilla.org/")
+            && has("/CSS/Guides/Box_alignment/In_")
+            && !has_word("alignment");
+        if docker_ai || laravel_side || pytorch_notes || mdn_in_alignment {
+            bias -= OFF_TOPIC_PENALTY;
+        }
+        if has("git-scm.com/book/ja/v2/ch00/") && !has_word("book") {
+            bias -= 0.24;
+        }
+        if has("doc.rust-lang.org/std/")
+            && has("Error.html")
+            && !["error", "errors", "err", "エラー", "例外"]
+                .iter()
+                .any(|cue| query_lower.contains(cue))
+        {
+            bias -= 0.14;
+        }
+        if has("doc.rust-lang.org/std/intrinsics/")
+            && !has_word("intrinsics")
+            && !has_word("intrinsic")
+        {
+            bias -= 0.25;
+        }
+        if has("docs.docker.com/reference/cli/docker/container/") {
+            bias += 0.06;
+        }
+    }
     if wants_tutorial && (has("/tutorial/") || has("/guide/")) {
+        bias += TUTORIAL_LIFT;
+    }
+    if (query_lower.contains("how to") || query_lower.contains("how-to"))
+        && (has("/how-to/") || has("/howto/"))
+    {
         bias += TUTORIAL_LIFT;
     }
     bias
@@ -1537,6 +1717,36 @@ fn url_path_tokens_into(url: &str, out: &mut Tokens) {
     }
 }
 
+/// Emits lowercase subtokens for CamelCase identifiers in `text`.
+fn camel_subtokens_into(text: &str, out: &mut Tokens) {
+    for word in text.split(|c: char| !c.is_ascii_alphanumeric()) {
+        let bytes = word.as_bytes();
+        if bytes.len() < 4 || !bytes[1..].iter().any(u8::is_ascii_uppercase) {
+            continue;
+        }
+        let mut start = 0;
+        for i in 1..bytes.len() {
+            let split = (!bytes[i - 1].is_ascii_uppercase() && bytes[i].is_ascii_uppercase())
+                || (bytes[i - 1].is_ascii_uppercase()
+                    && bytes[i].is_ascii_uppercase()
+                    && bytes.get(i + 1).is_some_and(u8::is_ascii_lowercase));
+            if split {
+                let sub = &word[start..i];
+                if sub.len() >= 2 {
+                    tokens_into(sub, out);
+                }
+                start = i;
+            }
+        }
+        if start > 0 {
+            let sub = &word[start..];
+            if sub.len() >= 2 {
+                tokens_into(sub, out);
+            }
+        }
+    }
+}
+
 fn read_rows(
     mut reader: impl BufRead,
     mut visit: impl FnMut(u32, Record<'_>) -> io::Result<()>,
@@ -1559,6 +1769,7 @@ fn read_rows(
         tokens_into(title, &mut tokens);
         let title_count = tokens.spans.len();
         let title_end = tokens.bytes.len() as u32;
+        camel_subtokens_into(title, &mut tokens);
         tokens_into(keywords, &mut tokens);
         // Only index ASCII URL-path tokens on non-Japanese rows so localized copies
         // do not inflate document frequency for English-only searches.
@@ -1586,6 +1797,35 @@ fn read_rows(
 }
 
 type EntryKey = (u8, u8, usize, usize, u32);
+
+/// Marketing or event path segments that never make a project entry point.
+const BAD_PATH_SEGMENTS: &[&[u8]] = &[
+    b"faq",
+    b"c-api",
+    b"conf",
+    b"blog",
+    b"events",
+    b"showcase",
+    b"pricing",
+    b"careers",
+    b"about",
+    b"changelog",
+    b"security",
+    b"telemetry",
+    b"enterprise",
+    b"contact",
+];
+
+/// Doc landing suffixes that rank like directory roots.
+const DOC_LANDING_SUFFIXES: &[&[u8]] = &[
+    b"/docs",
+    b"/doc",
+    b"/guide",
+    b"/manual",
+    b"/reference",
+    b"/book",
+    b"/handbook",
+];
 
 #[inline(always)]
 fn contains_ascii_ci(haystack: &[u8], needle: &[u8]) -> bool {
@@ -1638,10 +1878,14 @@ fn entry_key(url: &str, row: u32) -> EntryKey {
             slashes += 1;
             if at < query_end {
                 let rest = &bytes[at + 1..query_end];
-                if (rest.len() >= 4 && rest[..4].eq_ignore_ascii_case(b"faq/"))
-                    || (rest.len() >= 6 && rest[..6].eq_ignore_ascii_case(b"c-api/"))
-                {
-                    bad_segment = true;
+                for segment in BAD_PATH_SEGMENTS {
+                    if rest.len() >= segment.len()
+                        && rest[..segment.len()].eq_ignore_ascii_case(segment)
+                        && (rest.len() == segment.len() || rest[segment.len()] == b'/')
+                    {
+                        bad_segment = true;
+                        break;
+                    }
                 }
             }
         }
@@ -1659,7 +1903,10 @@ fn entry_key(url: &str, row: u32) -> EntryKey {
     let bad_kind = u8::from(bad_segment || bad_extension);
     let is_dir_or_index = ends_with_ascii_ci(without_query, b"/")
         || ends_with_ascii_ci(without_query, b"/index.html")
-        || ends_with_ascii_ci(without_query, b"/index.htm");
+        || ends_with_ascii_ci(without_query, b"/index.htm")
+        || DOC_LANDING_SUFFIXES
+            .iter()
+            .any(|suffix| ends_with_ascii_ci(without_query, suffix));
     let non_index = u8::from(!is_dir_or_index);
     let path = url.trim_end_matches("index.html").trim_end_matches('/');
     let removed = &bytes[path.len()..];
@@ -1786,6 +2033,7 @@ fn index<R: BufRead>(reader: impl Fn() -> R) -> io::Result<Catalog> {
     counts.chunks.reserve(1 << 17);
     let mut current = String::new();
     let mut prefix = String::new();
+    let mut hosts: Vec<String> = Vec::new();
     let mut entry_keys: Vec<[Option<EntryKey>; 2]> = Vec::new();
     let mut groups: FxHashMap<Box<str>, u16> = FxHashMap::default();
     // Sized once: regrowing load buffers leaves freed pages resident.
@@ -1800,6 +2048,7 @@ fn index<R: BufRead>(reader: impl Fn() -> R) -> io::Result<Catalog> {
         if row == 0 || current != record.names {
             if let Some(previous) = catalog.projects.last_mut() {
                 previous.prefix = prefix.as_str().into();
+                previous.hosts = hosts.iter().map(|h| h.as_str().into()).collect();
                 flush_blocks(
                     &mut catalog,
                     &mut pending,
@@ -1811,6 +2060,7 @@ fn index<R: BufRead>(reader: impl Fn() -> R) -> io::Result<Catalog> {
             }
             current.clear();
             current.push_str(record.names);
+            hosts.clear();
             let id = catalog.projects.len();
             for name in record.names.split(',') {
                 catalog.names.entry(name.into()).or_default().push(id);
@@ -1837,6 +2087,10 @@ fn index<R: BufRead>(reader: impl Fn() -> R) -> io::Result<Catalog> {
         let project_id = catalog.projects.len() - 1;
         let project = catalog.projects.last_mut().unwrap();
         project.end = row + 1;
+        let host = host_of(record.url);
+        if !hosts.iter().any(|seen| seen == host) {
+            hosts.push(host.to_string());
+        }
         if !record.url.starts_with(&prefix) {
             let mut common = prefix
                 .bytes()
@@ -1881,6 +2135,7 @@ fn index<R: BufRead>(reader: impl Fn() -> R) -> io::Result<Catalog> {
     })?;
     if let Some(last) = catalog.projects.last_mut() {
         last.prefix = prefix.as_str().into();
+        last.hosts = hosts.iter().map(|h| h.as_str().into()).collect();
         flush_blocks(
             &mut catalog,
             &mut pending,
@@ -2007,17 +2262,22 @@ impl Catalog {
         }
     }
 
-    /// Returns the project and section path, e.g. "python documentation: tutorial".
-    fn snippet(&self, row: &Row) -> String {
+    /// The alias the row's own address spells out, e.g. "rust-lang".
+    fn project_label(&self, row: &Row) -> &str {
+        // A group lists aliases; the one the address spells reads best.
         let names = &self.groups[usize::from(self.projects[row.project].group)];
         let lower = row.url.to_ascii_lowercase();
-        // A group lists aliases; the one the address spells reads best.
-        let label = names
+        names
             .split(',')
             .filter(|name| lower.contains(*name))
             .max_by_key(|name| name.len())
             .or_else(|| names.split(',').next())
-            .unwrap_or_default();
+            .unwrap_or_default()
+    }
+
+    /// Returns the project and section path, e.g. "python documentation: tutorial".
+    fn snippet(&self, row: &Row) -> String {
+        let label = self.project_label(row);
         let address = row.url.split(['?', '#']).next().unwrap_or_default();
         let address = address.split_once("://").map_or("", |(_, rest)| rest);
         let mut parts: Vec<&str> = address
@@ -2130,11 +2390,32 @@ impl Catalog {
         }
         let mut projects: FxHashSet<usize> = FxHashSet::default();
         let mut used = vec![false; words.len()];
+        let has_distro_download = words.iter().any(|w| {
+            matches!(
+                *w,
+                "debian"
+                    | "ubuntu"
+                    | "fedora"
+                    | "arch"
+                    | "alpine"
+                    | "centos"
+                    | "rhel"
+                    | "opensuse"
+                    | "nixos"
+                    | "gentoo"
+                    | "mint"
+            )
+        }) && words
+            .iter()
+            .any(|w| matches!(*w, "download" | "install" | "iso" | "ダウンロード"));
         // Longer names first: "react native" is not "react".
         for size in (1..=3).rev() {
             for start in 0..(words.len() + 1).saturating_sub(size) {
                 let span = start..start + size;
                 if used[span.clone()].contains(&true) {
+                    continue;
+                }
+                if size == 1 && words[start] == "linux" && has_distro_download {
                     continue;
                 }
                 let found = if size == 1 {
@@ -2145,6 +2426,20 @@ impl Catalog {
                 if let Some(found) = found {
                     projects.extend(found);
                     used[span].fill(true);
+                }
+            }
+        }
+        if projects.is_empty()
+            && words.contains(&"unix")
+            && words
+                .iter()
+                .any(|w| matches!(*w, "man" | "manual" | "command"))
+            && let Some(found) = self.names.get("man7")
+        {
+            projects.extend(found);
+            for (i, w) in words.iter().enumerate() {
+                if *w == "unix" {
+                    used[i] = true;
                 }
             }
         }
@@ -2324,13 +2619,16 @@ impl Catalog {
         projects: &FxHashSet<usize>,
         japanese: bool,
         reach: usize,
+        guide: bool,
     ) -> Option<Row> {
         let mut ranges: Vec<_> = projects
             .iter()
             .map(|&id| (self.projects[id].start, self.projects[id].end))
             .collect();
         ranges.sort_unstable();
-        let hits = if japanese {
+        let hits = if guide {
+            self.hits(b"introduction", &ranges).collect()
+        } else if japanese {
             let term = "チュートリアル";
             self.concept_hits(term.as_bytes(), &["tutorial"], &ranges, true)
         } else {
@@ -2339,7 +2637,13 @@ impl Catalog {
         let mut rows: Vec<u32> = hits
             .into_iter()
             .filter(|&(row, title)| {
-                title && (japanese || self.row_flags[row as usize] & JAPANESE == 0)
+                let local = self.row_flags[row as usize] & JAPANESE != 0;
+                title
+                    && (if guide {
+                        japanese == local
+                    } else {
+                        japanese || !local
+                    })
             })
             .map(|(row, _)| row)
             .take(POOL)
@@ -2352,7 +2656,7 @@ impl Catalog {
             let id = row as usize / BLOCK_ROWS;
             self.decode_block(id, self.row_end(row as usize), &mut block, &mut inflate);
             let found = self.row(row as usize, &block);
-            if page_kind_bias(&found.url, true, false, false) <= 0.0
+            if page_kind_bias(&found.url, "", true, false, false) <= 0.0
                 || path_depth(&found.url) > reach
             {
                 continue;
@@ -2416,7 +2720,12 @@ impl Catalog {
         best.map(|b| b.3)
     }
 
+    #[cfg(test)]
     fn search(&self, query: &str) -> Vec<Row> {
+        self.search_filtered(query, &[], &[])
+    }
+
+    fn search_filtered(&self, query: &str, include: &[String], exclude: &[String]) -> Vec<Row> {
         let cjk = query.chars().any(is_cjk);
         let japanese = is_japanese_script(query);
         let lower = query.to_lowercase();
@@ -2456,7 +2765,13 @@ impl Catalog {
                     .as_ref()
                     .map_or(usize::MAX, |e| path_depth(&e.url) + 1);
                 let tutorial = if wants_tutorial {
-                    self.tutorial_entry(&projects, japanese, reach)
+                    let guide = lower.contains("guide")
+                        || lower.contains("가이드")
+                        || lower.contains("ガイド");
+                    guide
+                        .then(|| self.tutorial_entry(&projects, japanese, reach, true))
+                        .flatten()
+                        .or_else(|| self.tutorial_entry(&projects, japanese, reach, false))
                 } else {
                     None
                 };
@@ -2465,7 +2780,13 @@ impl Catalog {
                 } else {
                     self.named_entry(&projects, &lower, japanese)
                 };
-                tutorial.or(named).or(entry).into_iter().collect()
+                tutorial
+                    .into_iter()
+                    .chain(named)
+                    .chain(entry)
+                    .find(|row| crate::results::domain_allowed(&row.url, include, exclude))
+                    .into_iter()
+                    .collect()
             } else {
                 Vec::new()
             };
@@ -2481,12 +2802,14 @@ impl Catalog {
         struct Contribution {
             row: u32,
             high_idf_title: bool,
+            translatable: bool,
             score: f64,
         }
         // (row, share * weight) pairs in term order; one sorted pass per term
         // replaces the per-row HashMap, keeping the same addition order.
         let mut contributions: Vec<Contribution> = Vec::new();
         let mut total = 0.0;
+        let mut translatable_total = 0.0;
         let mut has_translatable = false;
         let mut has_unhit_cjk = false;
         // Page names often join words: "create index" is sql-createindex.
@@ -2513,7 +2836,8 @@ impl Catalog {
                 override_merge(&hits, pair, &mut merged);
                 std::mem::swap(&mut hits, &mut merged);
             }
-            if term.is_ascii() || concept {
+            let is_translatable = term.is_ascii() || concept;
+            if is_translatable {
                 has_translatable = true;
             }
             if cjk
@@ -2537,6 +2861,9 @@ impl Catalog {
             let weight = if soft { weight * 0.15 } else { weight };
             if !soft {
                 total += weight;
+                if is_translatable {
+                    translatable_total += weight;
+                }
             }
             let high_idf = !soft && weight >= HIGH_IDF_WEIGHT;
             contributions.reserve(hits.len());
@@ -2545,6 +2872,7 @@ impl Catalog {
                 contributions.push(Contribution {
                     row,
                     high_idf_title: in_title && high_idf,
+                    translatable: is_translatable && !soft,
                     score: share * weight,
                 });
             }
@@ -2572,22 +2900,37 @@ impl Catalog {
             let row = contributions[i].row;
             let mut score = contributions[i].score;
             let mut matched_terms = 1usize;
+            let mut translatable_score = if contributions[i].translatable {
+                contributions[i].score
+            } else {
+                0.0
+            };
+            let mut translatable_hits = usize::from(contributions[i].translatable);
             let mut high_idf_title = contributions[i].high_idf_title;
             i += 1;
             while i < contributions.len() && contributions[i].row == row {
                 score += contributions[i].score;
                 matched_terms += 1;
+                if contributions[i].translatable {
+                    translatable_score += contributions[i].score;
+                    translatable_hits += 1;
+                }
                 high_idf_title |= contributions[i].high_idf_title;
                 i += 1;
             }
             let coverage = score / total;
+            let eff_coverage = if prose_cjk && translatable_total > 0.0 && translatable_hits >= 2 {
+                coverage.max(translatable_score / translatable_total)
+            } else {
+                coverage
+            };
             let min_coverage = if prose_cjk && (matched_terms >= 2 || high_idf_title) {
                 CJK_PROSE_MIN_COVERAGE
             } else {
                 MIN_COVERAGE
             };
             let flags = self.row_flags[row as usize];
-            if (coverage < min_coverage && anchored.binary_search(&row).is_err())
+            if (eff_coverage < min_coverage && anchored.binary_search(&row).is_err())
                 || (!japanese && flags & JAPANESE != 0)
             {
                 continue;
@@ -2599,7 +2942,16 @@ impl Catalog {
                 .iter()
                 .all(|rows| rows.binary_search(&((row << 1) | 1)).is_ok());
             let exact = if named { 0.1 } else { 0.0 };
-            candidates.push((coverage + 0.3 * precision.min(1.0) + local + exact, row));
+            // Reward multi-concept agreement on long CJK prose over short single-term titles.
+            let coord = if prose_cjk && translatable_hits >= 2 {
+                0.08 * (translatable_hits.min(5) as f64)
+            } else {
+                0.0
+            };
+            candidates.push((
+                eff_coverage + 0.3 * precision.min(1.0) + local + exact + coord,
+                row,
+            ));
         }
         // Only ties at the cutoff need URLs to decide which rows survive.
         if candidates.len() > POOL {
@@ -2636,18 +2988,23 @@ impl Catalog {
             }
             let row = self.row(row as usize, &block);
             ranked.push((
-                score + page_kind_bias(&row.url, wants_tutorial, wants_off_topic, wants_glossary),
+                score
+                    + page_kind_bias(
+                        &row.url,
+                        &lower,
+                        wants_tutorial,
+                        wants_off_topic,
+                        wants_glossary,
+                    ),
                 row,
             ));
         }
-        // Stemming indexes "Vectors" as "vector". Check literal titles only when
-        // every hit was decoded and the single topic leaves room for API names.
+        // Stemming indexes "Vectors" as "vector". Check literal titles when no
+        // decoded hit matches the single topic literally in its title.
         if let [term] = terms.as_slice()
             && !cjk
             && (5..=32).contains(&term.len())
             && term.is_ascii()
-            && ranked.len() < MAX_RESULTS
-            && ranked.len() == contributions.len()
             && !ranked.iter().any(|(_, row)| {
                 row.title
                     .split(|c: char| !c.is_alphanumeric())
@@ -2667,7 +3024,13 @@ impl Catalog {
                 );
                 let found = self.row(row, &block);
                 let score = 0.85
-                    + page_kind_bias(&found.url, wants_tutorial, wants_off_topic, wants_glossary);
+                    + page_kind_bias(
+                        &found.url,
+                        &lower,
+                        wants_tutorial,
+                        wants_off_topic,
+                        wants_glossary,
+                    );
                 ranked.push((score, found));
             }
         }
@@ -2678,6 +3041,7 @@ impl Catalog {
         });
         // Give downstream semantic rerankers more candidates on long CJK prose queries.
         let limit = if prose_cjk { 8 } else { MAX_RESULTS };
+        ranked.retain(|(_, row)| crate::results::domain_allowed(&row.url, include, exclude));
         ranked.truncate(limit);
         ranked.into_iter().map(|(_, row)| row).collect()
     }
@@ -2739,19 +3103,107 @@ impl Engine for DocCatalog {
     }
 
     fn search_offline(&self, query: &Query, _pageno: u32) -> Result<Vec<EngineItem>, EngineError> {
-        let catalog = catalog()
-            .ok_or_else(|| EngineError::Message("documentation catalog is unreadable".into()))?;
-        Ok(catalog
-            .search(&query.query_text())
-            .into_iter()
-            .map(|row| {
-                let snippet = catalog.snippet(&row);
-                ResultBuilder::new(row.url, row.title)
-                    .content(snippet)
-                    .build()
-            })
-            .collect())
+        lookup(&query.query_text(), &[], &[])
     }
+}
+
+pub(crate) fn lookup(
+    text: &str,
+    include: &[String],
+    exclude: &[String],
+) -> Result<Vec<EngineItem>, EngineError> {
+    let catalog = catalog()
+        .ok_or_else(|| EngineError::Message("documentation catalog is unreadable".into()))?;
+    Ok(catalog
+        .search_filtered(text, include, exclude)
+        .into_iter()
+        .map(|row| {
+            let snippet = catalog.snippet(&row);
+            ResultBuilder::new(row.url, row.title)
+                .content(snippet)
+                .build()
+        })
+        .collect())
+}
+
+/// URL-to-row index of the loaded catalog, decoded once on first lookup.
+static URL_ROWS: OnceLock<FxHashMap<Box<str>, u32>> = OnceLock::new();
+
+/// Decodes every row once so exact URL lookups are O(1) afterwards.
+fn url_rows() -> Option<&'static FxHashMap<Box<str>, u32>> {
+    let catalog = catalog()?;
+    Some(URL_ROWS.get_or_init(|| {
+        let mut rows = FxHashMap::default();
+        let mut block = Vec::new();
+        let mut inflate = flate2::Decompress::new(true);
+        let blocks = catalog.block_starts.len() - 1;
+        for id in 0..blocks {
+            catalog.decode_block(id, usize::MAX, &mut block, &mut inflate);
+            let end = catalog.row_flags.len().min((id + 1) * BLOCK_ROWS);
+            for row in id * BLOCK_ROWS..end {
+                let decoded = catalog.row(row, &block);
+                rows.insert(decoded.url.into(), row as u32);
+            }
+        }
+        rows
+    }))
+}
+
+/// Whether the catalog URL index is already decoded in memory.
+pub fn is_url_index_warm() -> bool {
+    URL_ROWS.get().is_some()
+}
+
+/// Whether the loaded catalog holds an exact row for [url].
+pub fn contains_url(url: &str) -> bool {
+    url_rows().is_some_and(|rows| rows.contains_key(url))
+}
+
+/// Builds the catalog and its URL index once, off any async worker thread,
+/// so the first dense catalog hit never decodes every gzip row inline.
+pub fn warm() {
+    if catalog().is_some() {
+        let _ = url_rows();
+    }
+}
+
+/// Title and project label of an exact catalog URL, for dense retrieval hits.
+pub fn lookup_by_url(url: &str) -> Option<(String, String)> {
+    let catalog = catalog()?;
+    let &row = url_rows()?.get(url)?;
+    let mut block = Vec::new();
+    let mut inflate = flate2::Decompress::new(true);
+    let row = row as usize;
+    catalog.decode_block(
+        row / BLOCK_ROWS,
+        catalog.row_end(row),
+        &mut block,
+        &mut inflate,
+    );
+    let decoded = catalog.row(row, &block);
+    let label = catalog.project_label(&decoded).to_string();
+    Some((decoded.title, label))
+}
+
+/// Canonical documentation hosts of the cataloged projects the query names.
+///
+/// Empty when the query names no cataloged project, so callers can gate
+/// programming-doc hits away from general non-tech queries.
+pub fn matching_project_hosts(query: &str) -> Vec<String> {
+    let Some(catalog) = catalog() else {
+        return Vec::new();
+    };
+    let lower = query.to_lowercase();
+    let routed = catalog.route(query, &lower, query.chars().any(is_cjk), |_| {});
+    let mut hosts: Vec<String> = routed
+        .projects
+        .iter()
+        .flat_map(|&id| catalog.projects[id].hosts.iter())
+        .map(|host| host.to_string())
+        .collect();
+    hosts.sort();
+    hosts.dedup();
+    hosts
 }
 
 #[cfg(test)]
@@ -3156,20 +3608,59 @@ other	en	https://other.test/vec	Vec
     #[test]
     fn page_kind_bias_is_neutral_without_a_matching_directory() {
         assert_eq!(
-            page_kind_bias("https://a.test/docs/x.html", true, false, false),
+            page_kind_bias("https://a.test/docs/x.html", "", true, false, false),
             0.0
         );
-        assert!(page_kind_bias("https://a.test/faq/x.html", false, false, false) < 0.0);
+        assert!(page_kind_bias("https://a.test/faq/x.html", "", false, false, false) < 0.0);
         assert_eq!(
-            page_kind_bias("https://a.test/faq/x.html", false, true, false),
+            page_kind_bias("https://a.test/faq/x.html", "", false, true, false),
             0.0
         );
-        assert!(page_kind_bias("https://a.test/Glossary/Flexbox", false, false, false) < 0.0);
+        assert!(page_kind_bias("https://a.test/Glossary/Flexbox", "", false, false, false) < 0.0);
         assert_eq!(
-            page_kind_bias("https://a.test/Glossary/Flexbox", false, false, true),
+            page_kind_bias("https://a.test/Glossary/Flexbox", "", false, false, true),
             0.0
         );
-        assert!(page_kind_bias("https://a.test/guide/x.html", true, false, false) > 0.0);
+        assert!(page_kind_bias("https://a.test/guide/x.html", "", true, false, false) > 0.0);
+        // Docker AI and Laravel side-product docs demote unless requested by word.
+        assert!(
+            page_kind_bias(
+                "https://docs.docker.com/ai/mcp/",
+                "docker container networking",
+                false,
+                false,
+                false
+            ) < 0.0
+        );
+        assert_eq!(
+            page_kind_bias(
+                "https://docs.docker.com/ai/mcp/",
+                "docker ai mcp server",
+                false,
+                false,
+                false
+            ),
+            0.0
+        );
+        assert!(
+            page_kind_bias(
+                "https://laravel.com/cloud/docs/deploy",
+                "laravel eloquent",
+                false,
+                false,
+                false
+            ) < 0.0
+        );
+        assert_eq!(
+            page_kind_bias(
+                "https://laravel.com/cloud/docs/deploy",
+                "laravel cloud deploy",
+                false,
+                false,
+                false
+            ),
+            0.0
+        );
     }
 
     #[test]
@@ -3193,6 +3684,30 @@ other	en	https://other.test/vec	Vec
             );
             assert!(is_valid_catalog_url(&row.url) && url::Url::parse(&row.url).is_ok());
             assert!(!row.title.is_empty());
+            if matches!(
+                host_of(&row.url),
+                "docs.pytorch.org"
+                    | "docs.pytest.org"
+                    | "scikit-learn.org"
+                    | "flask.palletsprojects.com"
+            ) {
+                assert!(
+                    !row.url.contains('?') && !row.url.contains('#'),
+                    "unexpected query/fragment in Sphinx catalog url: {}",
+                    row.url
+                );
+                assert!(
+                    !row.url.contains("genindex") && !row.url.contains("py-modindex"),
+                    "unexpected index page in Sphinx catalog url: {}",
+                    row.url
+                );
+                assert_ne!(
+                    row.title.trim().to_ascii_lowercase(),
+                    "<no title>",
+                    "unexpected placeholder title in Sphinx catalog url: {}",
+                    row.url
+                );
+            }
             // Partial inflation up to a row end must yield the same row.
             if i % 997 == 0 {
                 let mut partial = Vec::new();
@@ -3226,6 +3741,16 @@ acme\ten\thttps://docs.acme.test/ref/other/\tOther page\tother
             .map(|row| row.url)
             .collect();
         assert_eq!(found, ["https://docs.acme.test/ref/forms/models/"]);
+    }
+
+    #[test]
+    fn introductory_guide_can_select_the_catalogs_introduction() {
+        let urls = catalog_urls("vue 입문 가이드");
+        assert!(!catalog_urls("vue 입문").is_empty());
+        assert!(
+            urls.iter().any(|url| url.contains("/guide/introduction")),
+            "{urls:?}"
+        );
     }
 
     #[test]
@@ -3421,6 +3946,21 @@ acme\ten\thttps://docs.acme.test/docs/current/index.html\tDocumentation\t
             .map(|r| r.url)
             .collect();
         assert_eq!(found, ["https://docs.acme.test/docs/current/index.html"]);
+    }
+
+    #[test]
+    fn entry_point_prefers_docs_landing_over_conf_marketing() {
+        const DATA: &str = "\
+nextjs\ten\thttps://nextjs.org/conf\tNext.js Conf\t
+nextjs\ten\thttps://nextjs.org/docs\tDocs\t
+";
+        let found: Vec<String> = index(|| DATA.as_bytes())
+            .unwrap()
+            .search("nextjs official docs")
+            .into_iter()
+            .map(|r| r.url)
+            .collect();
+        assert_eq!(found, ["https://nextjs.org/docs"]);
     }
 
     #[test]
@@ -3700,5 +4240,84 @@ rust\ten\thttps://doc.rust-lang.org/std/fs/struct.OpenOptions.html\tOpenOptions\
                 .len(),
             8
         );
+    }
+
+    #[test]
+    fn lookup_by_url_finds_a_real_page_and_rejects_unknown_urls() {
+        let (title, project) =
+            lookup_by_url("https://doc.rust-lang.org/book/ch10-00-generics.html")
+                .expect("cataloged url");
+        assert_eq!(
+            title,
+            "10. Generic Types, Traits, and Lifetimes - ch10 00 generics"
+        );
+        assert_eq!(project, "rust-lang");
+        assert!(lookup_by_url("https://example.invalid/unknown.html").is_none());
+    }
+
+    #[test]
+    fn matching_project_hosts_follow_named_projects_only() {
+        assert_eq!(
+            matching_project_hosts("Rustで非同期処理"),
+            ["doc.rust-lang.org"]
+        );
+        let postgres = matching_project_hosts("PostgreSQLで関数");
+        assert!(postgres.contains(&"www.postgresql.org".to_string()));
+        assert!(postgres.contains(&"www.postgresql.jp".to_string()));
+        assert!(matching_project_hosts("厚生労働省 感染症").is_empty());
+    }
+
+    #[test]
+    fn howto_and_intrinsics_bias_and_camel_subtokens_behave_cleanly() {
+        assert!(
+            page_kind_bias(
+                "https://docs.pytest.org/en/stable/how-to/fixtures.html",
+                "pytest fixtures how to",
+                false,
+                false,
+                false,
+            ) > 0.0
+        );
+        assert_eq!(
+            page_kind_bias(
+                "https://docs.python.org/ja/3/howto/argparse.html",
+                "python 入門 公式",
+                true,
+                false,
+                false,
+            ),
+            0.0
+        );
+        assert!(
+            page_kind_bias(
+                "https://doc.rust-lang.org/std/intrinsics/fn.copy.html",
+                "rust copy slice",
+                false,
+                false,
+                false,
+            ) < 0.0
+        );
+        assert_eq!(
+            page_kind_bias(
+                "https://doc.rust-lang.org/std/intrinsics/fn.copy.html",
+                "rust intrinsics copy",
+                false,
+                false,
+                false,
+            ),
+            0.0
+        );
+        let mut out = Tokens::default();
+        camel_subtokens_into("NonZeroI8 SVGRectElement", &mut out);
+        let tokens: Vec<String> = out
+            .iter()
+            .map(|(_, word)| std::str::from_utf8(word).unwrap().to_owned())
+            .collect();
+        for expected in ["non", "zero", "svg", "rect", "element"] {
+            assert!(
+                tokens.iter().any(|t| t == expected),
+                "missing {expected} in {tokens:?}"
+            );
+        }
     }
 }

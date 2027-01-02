@@ -193,7 +193,12 @@ pub fn decode_entities(value: &str) -> String {
     while let Some(index) = rest.find('&') {
         output.push_str(&rest[..index]);
         let tail = &rest[index..];
-        if let Some(semicolon) = tail.find(';').filter(|end| *end <= 10) {
+        let semicolon = tail
+            .as_bytes()
+            .iter()
+            .take(11)
+            .position(|&byte| byte == b';');
+        if let Some(semicolon) = semicolon {
             let body = &tail[1..semicolon];
             let numeric =
                 if let Some(hex) = body.strip_prefix("#x").or_else(|| body.strip_prefix("#X")) {
@@ -586,6 +591,23 @@ pub struct RssItem {
     pub categories: Vec<String>,
 }
 
+const MAX_RSS_ITEMS: usize = 64;
+const MAX_RSS_FIELD_BYTES: usize = 64 * 1024;
+const MAX_RSS_CATEGORIES: usize = 32;
+
+/// Append up to `max_bytes` total UTF-8 bytes to `buf` without splitting a char.
+fn push_bounded(buf: &mut String, text: &str, max_bytes: usize) {
+    let remaining = max_bytes.saturating_sub(buf.len());
+    if remaining == 0 {
+        return;
+    }
+    let mut end = remaining.min(text.len());
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    buf.push_str(&text[..end]);
+}
+
 /// Parse the `<item>` elements of an RSS 2.0 feed.
 ///
 /// Upstream parses feeds with lxml/feedparser; only a structurally broken
@@ -626,28 +648,35 @@ pub fn parse_rss(xml: &str) -> Result<Vec<RssItem>, EngineError> {
             }
             quick_xml::events::Event::CData(text) => {
                 // CDATA sections carry raw HTML ("<br>") in many feeds.
-                if field.is_some() {
+                if field.is_some() && captured.len() < MAX_RSS_FIELD_BYTES {
                     let raw = text.into_inner().to_string();
-                    captured.push_str(&decode_entities(&raw));
+                    push_bounded(&mut captured, &decode_entities(&raw), MAX_RSS_FIELD_BYTES);
                 }
             }
             quick_xml::events::Event::Text(text) => {
-                if field.is_some() {
+                if field.is_some() && captured.len() < MAX_RSS_FIELD_BYTES {
                     // Feeds use HTML entities (&nbsp;, &#8217;) that the XML
                     // unescaper refuses, so decode the raw text ourselves.
                     let raw = text.into_inner().to_string();
-                    captured.push_str(&decode_entities(&raw));
+                    push_bounded(&mut captured, &decode_entities(&raw), MAX_RSS_FIELD_BYTES);
                 }
             }
             quick_xml::events::Event::GeneralRef(reference) => {
-                if field.is_some() {
-                    captured.push_str(&resolve_reference(&reference));
+                if field.is_some() && captured.len() < MAX_RSS_FIELD_BYTES {
+                    push_bounded(
+                        &mut captured,
+                        &resolve_reference(&reference),
+                        MAX_RSS_FIELD_BYTES,
+                    );
                 }
             }
             quick_xml::events::Event::End(end) => {
                 if end.local_name().as_ref().eq_ignore_ascii_case("item") {
                     if let Some(entry) = item.take() {
                         items.push(entry);
+                        if items.len() >= MAX_RSS_ITEMS {
+                            break;
+                        }
                     }
                 } else if let (Some(entry), Some(field)) = (item.as_mut(), field) {
                     let value = clean(&std::mem::take(&mut captured));
@@ -661,7 +690,11 @@ pub fn parse_rss(xml: &str) -> Result<Vec<RssItem>, EngineError> {
                         "description" => entry.description = value,
                         "pubdate" => entry.pub_date = Some(value),
                         "source" => entry.source = Some(value),
-                        "category" if !value.is_empty() => entry.categories.push(value),
+                        "category"
+                            if !value.is_empty() && entry.categories.len() < MAX_RSS_CATEGORIES =>
+                        {
+                            entry.categories.push(value)
+                        }
                         _ => {}
                     }
                 }
@@ -814,6 +847,23 @@ mod tests {
         assert_eq!(decode_entities("a &amp; b &lt;c&gt;"), "a & b <c>");
         assert_eq!(decode_entities("a&nbsp;b"), "a b");
         assert_eq!(decode_entities("it&#8217;s &#x2764;"), "it’s ❤");
+    }
+
+    #[test]
+    fn decode_entities_stays_linear_on_unterminated_ampersands() {
+        let prefix = "&".repeat(100_000);
+        let input = format!("{prefix}&amp;&#x2764;");
+        let decoded = decode_entities(&input);
+        assert_eq!(decoded.len(), prefix.len() + 1 + '❤'.len_utf8());
+        assert!(decoded.ends_with("&❤"));
+    }
+
+    #[test]
+    fn parse_rss_stops_at_item_ceiling() {
+        let body = "<item><title>T</title><link>https://example.com/</link></item>".repeat(100);
+        let xml = format!("<rss><channel>{body}</channel></rss>");
+        let items = parse_rss(&xml).unwrap();
+        assert_eq!(items.len(), MAX_RSS_ITEMS);
     }
 
     /// The `<item>` shape Google News and Bing News return.

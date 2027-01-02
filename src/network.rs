@@ -1440,6 +1440,7 @@ const DOCUMENTED_API_SUFFIXES: &[&str] = &[
     "api.linkup.so",
     "api.deepseek.com",
     "api.exa.ai",
+    "mcp.exa.ai",
     "api.search.brave.com",
     "api.search.tinyfish.ai",
     "crates.io",

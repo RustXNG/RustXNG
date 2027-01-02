@@ -59,8 +59,6 @@ impl EngineReadiness {
 
 impl Readiness {
     /// Checks whether configured search sources are usable without network I/O.
-    ///
-    /// Local-only readiness requires a confirmed open index.
     pub fn evaluate(settings: &Settings, engines: usize, index_open: Option<bool>) -> Self {
         let configured = || {
             [
@@ -73,7 +71,9 @@ impl Readiness {
         };
         let local_only = settings.search.default_mode() == SearchMode::LocalOnly;
         let local_index = index_open.unwrap_or_else(|| !local_only && configured());
-        let ready = local_index || (!local_only && engines > 0);
+        let ready = local_index
+            || ((local_only || engines == 0) && settings.search.local_references)
+            || (!local_only && engines > 0);
         let reasons = if ready {
             Vec::new()
         } else if local_only {
@@ -163,6 +163,8 @@ mod tests {
         assert!(!empty.ready);
         assert_eq!(empty.reasons.len(), 2);
         assert!(empty.engine_status.is_empty());
+        settings.search.local_references = true;
+        assert!(Readiness::evaluate(&settings, 0, Some(false)).ready);
     }
 
     #[test]
@@ -197,6 +199,10 @@ mod tests {
             assert_eq!(readiness.reasons, ["no local index is available"]);
         }
         assert!(Readiness::evaluate(&settings, 0, Some(true)).ready);
+        settings.search.local_references = true;
+        let references = Readiness::evaluate(&settings, 0, Some(false));
+        assert!(references.ready);
+        assert!(!references.local_index);
     }
 
     #[test]

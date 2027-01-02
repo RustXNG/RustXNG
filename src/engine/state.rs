@@ -812,6 +812,7 @@ impl EngineStates {
                     SUSPENSION_BACKOFF_SECONDS[streak.min(3) as usize].max(configured)
                 }
             }
+            None if kind == FailureKind::RepeatedTitles && *count < 3 => 0,
             None if *count >= 2 => count
                 .saturating_mul(settings.ban_time_on_fail)
                 .min(settings.max_ban_time_on_fail),
@@ -1118,6 +1119,31 @@ mod tests {
         fresh.record_failure("eng", FailureKind::Other, &settings);
         let captcha = fresh.record_failure("eng", FailureKind::Captcha, &settings);
         assert_eq!(captcha, 3_600);
+    }
+
+    #[test]
+    fn repeated_titles_still_count_as_failures_and_suspend_on_three() {
+        let states = EngineStates::new();
+        let settings = Search::default();
+        for seconds in [0, 0, 15] {
+            assert_eq!(
+                states.record_failure("x", FailureKind::RepeatedTitles, &settings),
+                seconds
+            );
+        }
+        assert!(states.suspension("x").is_some());
+        assert_eq!(
+            states.record_failure("y", FailureKind::Suspicious, &settings),
+            0
+        );
+        assert_eq!(
+            states.record_failure("y", FailureKind::Suspicious, &settings),
+            10
+        );
+        assert_eq!(
+            states.record_failure("z", FailureKind::TooManyRequests, &settings),
+            300
+        );
     }
 
     #[test]

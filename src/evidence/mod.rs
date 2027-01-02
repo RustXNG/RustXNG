@@ -391,8 +391,8 @@ pub(crate) struct Sentence<'a> {
 
 /// Splits text into at most [`MAX_SENTENCES`] sentences. Sentence-ending
 /// punctuation (`.`, `!`, `?`, `。`, `！`, `？`) stays inside the span; line
-/// breaks end a sentence without being included. A `.` between ASCII digits
-/// is a decimal or version separator, not a boundary.
+/// breaks end a sentence without being included. Dots in decimals, versions
+/// and standalone `.NET` stay inside the sentence.
 pub(crate) fn split_sentences(text: &str) -> Vec<Sentence<'_>> {
     let mut sentences = Vec::new();
     let (mut start_byte, mut start_char) = (0, 0);
@@ -405,7 +405,7 @@ pub(crate) fn split_sentences(text: &str) -> Vec<Sentence<'_>> {
         previous = Some(c);
         let end = match c {
             '\n' => byte,
-            '.' if between_digits => continue,
+            '.' if between_digits || symbol_language_at(text, byte).is_some() => continue,
             '.' | '!' | '?' | '。' | '！' | '？' => after,
             _ => continue,
         };
@@ -435,25 +435,70 @@ fn trimmed_sentence(raw: &str, char_start: usize) -> Option<Sentence<'_>> {
     })
 }
 
-/// Content terms of a text for topic matching: ASCII words of >= 3 chars
-/// (minus stop words, lightly stemmed) plus CJK/Hangul character bigrams.
-pub(crate) fn content_terms(text: &str) -> BTreeSet<String> {
-    let lower = text.to_lowercase();
+/// Matches standalone `c++`, `c#`, `f#`, or `.net` on ASCII alphanumeric boundaries.
+fn symbol_language_at(text: &str, start: usize) -> Option<&'static str> {
+    let bytes = text.as_bytes();
+    if start > 0 && bytes[start - 1].is_ascii_alphanumeric() {
+        return None;
+    }
+    ["c++", "c#", "f#", ".net"].into_iter().find(|term| {
+        let end = start + term.len();
+        bytes
+            .get(start..end)
+            .is_some_and(|s| s.eq_ignore_ascii_case(term.as_bytes()))
+            && !bytes.get(end).is_some_and(u8::is_ascii_alphanumeric)
+    })
+}
+
+fn evidence_terms(
+    lower: &str,
+    push_words: impl Fn(&str, &mut BTreeSet<String>),
+) -> BTreeSet<String> {
     let mut terms = BTreeSet::new();
-    for word in lower.split(|c: char| !c.is_ascii_alphanumeric()) {
-        let len = word.chars().count();
-        if len >= 3 && !STOP_WORDS.binary_search(&word).is_ok() {
-            terms.insert(stem(word));
+    let mut cursor = 0;
+    for (start, _) in lower.match_indices(['c', 'f', '.']) {
+        if let Some(term) = symbol_language_at(lower, start) {
+            // Only tokenize intervening text so ".net" never adds a second "net".
+            push_words(&lower[cursor..start], &mut terms);
+            terms.insert(term.to_string());
+            cursor = start + term.len();
         }
     }
-    let cjk: Vec<char> = lower
-        .chars()
-        .filter(|c| !c.is_ascii() && c.is_alphanumeric())
-        .collect();
-    for window in cjk.windows(2) {
-        terms.insert(window.iter().collect());
-    }
+    push_words(&lower[cursor..], &mut terms);
+    push_cjk_bigrams(lower, &mut terms);
     terms
+}
+
+fn is_hiragana(c: char) -> bool {
+    matches!(c, '\u{3040}'..='\u{309f}')
+}
+
+fn push_cjk_bigrams(text: &str, out: &mut BTreeSet<String>) {
+    if text.is_ascii() {
+        return;
+    }
+    for segment in text.split(|c: char| c.is_ascii() || !c.is_alphanumeric()) {
+        let chars: Vec<char> = segment.chars().collect();
+        let has_non_hiragana = chars.iter().any(|&c| !is_hiragana(c));
+        for window in chars.windows(2) {
+            // Skip pure-hiragana inflection glue inside mixed kanji/kana segments.
+            if has_non_hiragana && is_hiragana(window[0]) && is_hiragana(window[1]) {
+                continue;
+            }
+            out.insert(window.iter().collect());
+        }
+    }
+}
+
+/// Collects language names, stemmed ASCII words and CJK/Hangul bigrams.
+pub(crate) fn content_terms(text: &str) -> BTreeSet<String> {
+    evidence_terms(&text.to_lowercase(), |plain, terms| {
+        for word in plain.split(|c: char| !c.is_ascii_alphanumeric()) {
+            if word.len() >= 3 && STOP_WORDS.binary_search(&word).is_err() {
+                terms.insert(stem(word));
+            }
+        }
+    })
 }
 
 /// Drops a trailing plural `s` so "supports" and "support" land on one term.
@@ -545,5 +590,31 @@ pub fn build_evidence_bundle(
         independence,
         comparisons,
         conflicts,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn content_bigrams_stay_within_contiguous_segments() {
+        for text in ["東京、大阪", "東京 大阪", "東京Go大阪"] {
+            let terms = content_terms(text);
+            assert!(terms.contains("東京") && terms.contains("大阪"), "{text}");
+            assert!(!terms.contains("京大"), "{text}");
+        }
+    }
+
+    #[test]
+    fn content_terms_distinguish_symbol_languages_from_domains() {
+        let terms = content_terms("C++ and .NET on example.net");
+        assert!(terms.contains("c++") && terms.contains(".net"));
+        assert!(terms.contains("net"));
+        assert!(!content_terms("visit example.net").contains(".net"));
+        assert!(!content_terms(".NET").contains("net"));
+        for (text, term) in [("C++の", "c++"), ("(C#)", "c#"), ("F#", "f#")] {
+            assert!(content_terms(text).contains(term), "{text}");
+        }
     }
 }

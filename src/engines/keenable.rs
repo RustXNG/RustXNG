@@ -91,7 +91,7 @@ impl Engine for Keenable {
         };
         let mut results = Vec::new();
         for item in items {
-            let url = json_str(item, "url");
+            let url = result_url(&json_str(item, "url"));
             let title = json_str(item, "title");
             if url.is_empty() || title.is_empty() || !is_http_url(&url) {
                 continue;
@@ -107,6 +107,56 @@ impl Engine for Keenable {
             results.push(builder.build());
         }
         Ok(results)
+    }
+}
+
+fn result_url(raw: &str) -> String {
+    let mut url = strip_text_fragment(raw);
+    // A clone endpoint is not the browser landing page.
+    if let Some(path) = url.strip_prefix("https://github.com/")
+        && let Some((owner, repo)) = path.split_once('/')
+        && super::github::clone_root(owner, repo)
+    {
+        url.truncate(url.len() - 4);
+    }
+    url
+}
+
+fn strip_text_fragment(url: &str) -> String {
+    let Ok(mut parsed) = url::Url::parse(url) else {
+        return url.to_string();
+    };
+    let mut changed = false;
+    if let Some((anchor, _)) = parsed
+        .fragment()
+        .filter(|f| f.starts_with(":~:") || f.contains(":~:text="))
+        .and_then(|f| f.split_once(":~:"))
+    {
+        let anchor = (!anchor.is_empty()).then(|| anchor.to_owned());
+        parsed.set_fragment(anchor.as_deref());
+        changed = true;
+    }
+    // Keenable can put fragment directives in the query. Keep other parameters byte-for-byte.
+    let directive = |part: &str| {
+        percent_encoding::percent_decode_str(part)
+            .take(3)
+            .eq(*b":~:")
+    };
+    if let Some(query) = parsed.query()
+        && query.split('&').any(directive)
+    {
+        let kept = query
+            .split('&')
+            .filter(|part| !part.is_empty() && !directive(part))
+            .collect::<Vec<_>>()
+            .join("&");
+        parsed.set_query((!kept.is_empty()).then_some(kept.as_str()));
+        changed = true;
+    }
+    if changed {
+        parsed.into()
+    } else {
+        url.to_string()
     }
 }
 
@@ -178,8 +228,67 @@ mod tests {
     }
 
     #[test]
+    fn strips_text_directives_without_reencoding_parameters() {
+        for (input, expected) in [
+            (
+                "https://blender.org/download?:~:text=The%20Freedom%20to%20Create",
+                "https://blender.org/download",
+            ),
+            (
+                "https://example.org/page?lang=ja&:~:text=foo%20bar",
+                "https://example.org/page?lang=ja",
+            ),
+            (
+                "https://example.org/page#:~:text=foo",
+                "https://example.org/page",
+            ),
+            (
+                "https://example.org/page?q=a%20b&%3a%7E%3Atext=x&q=+&flag&:~:text=y#part:~:text=z",
+                "https://example.org/page?q=a%20b&q=+&flag#part",
+            ),
+        ] {
+            assert_eq!(strip_text_fragment(input), expected);
+            assert_eq!(strip_text_fragment(expected), expected);
+        }
+    }
+
+    #[test]
+    fn leaves_ordinary_urls_and_malformed_input_unchanged() {
+        for url in [
+            "https://example.org/search?q=rust&page=2",
+            "https://Example.org/search?q=:~:text=foo#anchor",
+            "not a url?:~:text=foo",
+        ] {
+            assert_eq!(strip_text_fragment(url), url);
+        }
+    }
+
+    #[test]
+    fn only_plain_github_clone_roots_become_browser_links() {
+        let web = "https://github.com/Example-Org/My.Project";
+        assert_eq!(result_url(&format!("{web}.git#:~:text=code")), web);
+        assert_eq!(result_url(web), web);
+        for raw in [
+            "https://github.com/team/a.git.git",
+            "https://github.com/topics/rust.git",
+            "https://github.com/team/project/blob/main/file.git",
+            "https://github.com/team/project.git?download=1",
+            "https://github.com/team/project.git#revision",
+            "https://github.com/team/%2Fproject.git",
+            "https://github.com/team/...git",
+            "https://github.com/team/.git",
+            "https://github.com/invalid--user/project.git",
+            "https://github.com@other.test/team/project.git",
+            "https://github.com:8443/team/project.git",
+            "https://other.test/team/project.git",
+        ] {
+            assert_eq!(result_url(raw), raw);
+        }
+    }
+
+    #[test]
     fn parses_the_result_list() {
-        let body = r##"{"results":[{"url":"https://example.com/a","title":"A","description":"","snippet":"Snippet","published_at":"2024-01-02T03:04:05Z"},{"url":"ftp://example.com/b","title":"B","description":"x","snippet":"y"}]}"##;
+        let body = r##"{"results":[{"url":"https://example.com/a?:~:text=foo","title":"A","description":"","snippet":"Snippet","published_at":"2024-01-02T03:04:05Z"},{"url":"ftp://example.com/b","title":"B","description":"x","snippet":"y"}]}"##;
         let response = EngineResponse::new(200, BASE_URL, body.as_bytes().to_vec());
         let items = engine(&config()).parse(&response, &query("rust")).unwrap();
         assert_eq!(items.len(), 1);

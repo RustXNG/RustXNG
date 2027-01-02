@@ -1,0 +1,10 @@
+# Run with --profile clean to enforce local-only operation.
+use_default_settings = false
+
+[search]
+mode = "local_only"
+local_references = true
+autocomplete = ""
+official_sites = false
+local_index_path = "index-docs"
+wikipedia_index_path = "index-wikipedia"
