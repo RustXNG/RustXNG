@@ -498,6 +498,12 @@ pub trait Engine: Send + Sync {
     ) -> Result<Vec<EngineItem>, EngineError> {
         self.search_offline(query, pageno)
     }
+
+    /// Simulated async latency for test engines to avoid OS sleep jitter.
+    #[cfg(test)]
+    fn test_async_delay(&self) -> Option<Duration> {
+        None
+    }
 }
 
 impl fmt::Debug for dyn Engine {

@@ -4,7 +4,8 @@
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use tokio::time::Instant;
 
 use serde::{Deserialize, Serialize};
 
@@ -994,7 +995,8 @@ fn strip_quoted(text: &str) -> String {
 /// Bounded in-memory cache of assembled search responses for identical repeat queries.
 struct ResponseCache {
     ttl: Duration,
-    entries: std::sync::Mutex<std::collections::HashMap<String, (Instant, SearchResponse)>>,
+    entries:
+        std::sync::Mutex<std::collections::HashMap<String, (std::time::Instant, SearchResponse)>>,
 }
 
 impl ResponseCache {
@@ -1016,7 +1018,7 @@ impl ResponseCache {
         if self.ttl.is_zero() {
             return None;
         }
-        let now = Instant::now();
+        let now = std::time::Instant::now();
         let mut map = self
             .entries
             .lock()
@@ -1034,7 +1036,7 @@ impl ResponseCache {
         if self.ttl.is_zero() {
             return;
         }
-        let now = Instant::now();
+        let now = std::time::Instant::now();
         let mut map = self
             .entries
             .lock()
@@ -1638,7 +1640,7 @@ async fn bounded_local_task(
     deadline: Instant,
     search: impl FnOnce() -> (bool, Result<Vec<Hit>, String>) + Send + 'static,
 ) -> (bool, Result<Vec<Hit>, IndexFailure>) {
-    let expires = tokio::time::Instant::from_std(deadline + INDEX_GRACE);
+    let expires = deadline + INDEX_GRACE;
     let permit =
         match tokio::time::timeout_at(expires, Arc::clone(&INDEX_SEARCH_SLOTS).acquire_owned())
             .await
@@ -2971,6 +2973,20 @@ impl Searcher {
                 let exclude = request.exclude_domains.clone();
                 index_tasks.spawn(async move {
                     let started = Instant::now();
+                    // Initialize the catalog once outside INDEX_SEARCH_SLOTS so cold
+                    // decompression neither builds URL indexes nor starves Tantivy.
+                    static CATALOG_WARM: tokio::sync::OnceCell<()> =
+                        tokio::sync::OnceCell::const_new();
+                    let _ = tokio::time::timeout_at(
+                        index_deadline + INDEX_GRACE,
+                        CATALOG_WARM.get_or_init(|| async {
+                            let _ = tokio::task::spawn_blocking(|| {
+                                let _ = local_references("rust", &[], &[]);
+                            })
+                            .await;
+                        }),
+                    )
+                    .await;
                     let (_, hits) = bounded_local_task(index_deadline, move || {
                         let hits = local_references(&text, &include, &exclude)
                             .map(|hits| hits.into_iter().skip(local_start).collect());
@@ -3370,7 +3386,7 @@ impl Searcher {
                         };
                         deadline.min(Instant::now() + tail)
                     };
-                    let _ = tokio::time::timeout_at(grace.into(), &mut side).await;
+                    let _ = tokio::time::timeout_at(grace, &mut side).await;
                     done
                 }
                 ((), ()) = &mut side => primary.await,
@@ -3741,9 +3757,9 @@ impl Searcher {
             collect_official_sites([entity_tasks, official_tasks], deadline, wait),
             async {
                 while let Ok(Some(_)) =
-                    tokio::time::timeout_at(canon_deadline.into(), probes.priority.join_next())
-                        .await
-                {}
+                    tokio::time::timeout_at(canon_deadline, probes.priority.join_next()).await
+                {
+                }
             }
         );
         // Late probes are time-bounded; let them warm the cache.
@@ -4399,6 +4415,27 @@ impl Searcher {
             let expires = deadline.min(Instant::now() + timeout);
             let network = Arc::clone(&self.network);
             let cache = Arc::clone(&self.cache);
+            #[cfg(test)]
+            if let Some(delay) = handle.test_async_delay() {
+                if !delay.is_zero()
+                    && tokio::time::timeout_at(expires, tokio::time::sleep(delay))
+                        .await
+                        .is_err()
+                {
+                    return Err(FailureKind::Timeout);
+                }
+                if Instant::now() >= expires {
+                    return Err(FailureKind::Timeout);
+                }
+                return handle
+                    .search_offline_with(
+                        &offline_query,
+                        pageno,
+                        &network,
+                        (!probe).then_some(cache.as_ref()),
+                    )
+                    .map_err(|error| FailureKind::from(&error));
+            }
             // Dropping the set aborts a search still queued for a thread.
             let mut task = tokio::task::JoinSet::new();
             task.spawn_blocking(move || {
@@ -4411,7 +4448,7 @@ impl Searcher {
                     )
                 })
             });
-            return match tokio::time::timeout_at(expires.into(), task.join_next()).await {
+            return match tokio::time::timeout_at(expires, task.join_next()).await {
                 // Decoy detection is for remote pages, not for a local database.
                 Ok(Some(Ok(Some(Ok(items))))) => Ok(items),
                 Ok(Some(Ok(Some(Err(error))))) => Err(FailureKind::from(&error)),
@@ -4439,7 +4476,7 @@ impl Searcher {
             .fetch_validated(
                 engine_request,
                 timeout,
-                deadline,
+                deadline.into_std(),
                 (!probe).then_some(self.cache.as_ref()),
                 engine,
                 validate,
@@ -4757,8 +4794,7 @@ impl Searcher {
             } else {
                 cutoff
             };
-            let (index, outcome) = match tokio::time::timeout_at(wake.into(), futures.next()).await
-            {
+            let (index, outcome) = match tokio::time::timeout_at(wake, futures.next()).await {
                 Ok(Some(finished)) => finished,
                 Ok(None) => break,
                 Err(_) => continue,
@@ -5111,8 +5147,7 @@ impl Searcher {
         second.timeout_limit = Some((deadline - now).as_secs_f64().min(0.75));
         second.include_raw_content = false;
         second.max_results = None;
-        let Ok(response) =
-            tokio::time::timeout_at(deadline.into(), Box::pin(self.search(second))).await
+        let Ok(response) = tokio::time::timeout_at(deadline, Box::pin(self.search(second))).await
         else {
             return results;
         };
@@ -5377,7 +5412,7 @@ impl Searcher {
             None => query_text,
         };
         let request = self.request_rerank(rerank_query, &documents);
-        let relevance = match tokio::time::timeout_at(deadline.into(), request).await {
+        let relevance = match tokio::time::timeout_at(deadline, request).await {
             Ok(Ok(scores)) => scores,
             Ok(Err(error)) => {
                 tracing::warn!(%error, "merged result reranking skipped");
@@ -5486,22 +5521,18 @@ impl Searcher {
                 }),
             )
         };
-        let mut response = match tokio::time::timeout_at(
-            budget.into(),
-            client.post(&url).json(&body).send(),
-        )
-        .await
-        {
-            Ok(Ok(resp)) => resp,
-            Ok(Err(error)) => {
-                tracing::warn!(error = %error.without_url(), "query translation skipped");
-                return None;
-            }
-            Err(_) => {
-                tracing::warn!("query translation timed out");
-                return None;
-            }
-        };
+        let mut response =
+            match tokio::time::timeout_at(budget, client.post(&url).json(&body).send()).await {
+                Ok(Ok(resp)) => resp,
+                Ok(Err(error)) => {
+                    tracing::warn!(error = %error.without_url(), "query translation skipped");
+                    return None;
+                }
+                Err(_) => {
+                    tracing::warn!("query translation timed out");
+                    return None;
+                }
+            };
         if !response.status().is_success() {
             tracing::warn!(
                 status = response.status().as_u16(),
@@ -5509,15 +5540,12 @@ impl Searcher {
             );
             return None;
         }
-        let bytes = match tokio::time::timeout_at(
-            budget.into(),
-            read_capped_body(&mut response, 16 * 1024),
-        )
-        .await
-        {
-            Ok(Ok(bytes)) => bytes,
-            _ => return None,
-        };
+        let bytes =
+            match tokio::time::timeout_at(budget, read_capped_body(&mut response, 16 * 1024)).await
+            {
+                Ok(Ok(bytes)) => bytes,
+                _ => return None,
+            };
         let payload: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
         let raw = if is_plamo {
             payload.get("content").and_then(serde_json::Value::as_str)?
@@ -5692,6 +5720,15 @@ impl Searcher {
         if named_hosts.is_empty() {
             return Vec::new();
         }
+        // Initialize the shared HTTP client before starting the per-query budget
+        // so one-time TLS setup does not consume the dense catalog timeout.
+        let client = match self.embed_client() {
+            Ok(client) => client,
+            Err(error) => {
+                tracing::warn!(%error, "dense doc catalog retrieval skipped");
+                return Vec::new();
+            }
+        };
         // One wall-clock budget covers the embedding fetch AND the blocking
         // scan, so dense retrieval can never starve the external engines.
         let catalog_deadline = (Instant::now() + CATALOG_EMBEDDING_BUDGET).min(deadline);
@@ -5712,8 +5749,7 @@ impl Searcher {
                 query_text.to_string()
             };
         let fetch = async {
-            let mut response = self
-                .embed_client()?
+            let mut response = client
                 .post(&url)
                 .json(&serde_json::json!({ "model": model, "input": [input] }))
                 .send()
@@ -5896,7 +5932,7 @@ impl Searcher {
                 url,
                 self.settings.search.raw_content_chars.max(1),
                 language,
-                deadline,
+                deadline.into_std(),
             )
             .await
         {
@@ -6368,9 +6404,7 @@ async fn collect_official_sites(
         if tasks.is_empty() {
             continue;
         }
-        if let Ok(Some(Ok(found))) =
-            tokio::time::timeout_at(expires.into(), tasks.join_next()).await
-        {
+        if let Ok(Some(Ok(found))) = tokio::time::timeout_at(expires, tasks.join_next()).await {
             items
                 .get_or_insert_with(Vec::new)
                 .extend(found.into_iter().map(EngineItem::Result));
@@ -6384,7 +6418,7 @@ async fn answers_before(
     deadline: Instant,
     answers: impl Future<Output = Vec<String>>,
 ) -> Vec<String> {
-    tokio::time::timeout_at(deadline.into(), answers)
+    tokio::time::timeout_at(deadline, answers)
         .await
         .unwrap_or_default()
 }
@@ -7092,6 +7126,8 @@ mod orchestration_tests {
         applicable: Option<ApplicabilityPredicate>,
         /// How long the fake engine takes, to exercise the bounded wait.
         delay: Option<Duration>,
+        /// Use Tokio virtual-time sleep instead of `spawn_blocking` OS sleep.
+        virtual_delay: bool,
     }
 
     impl FakeEngine {
@@ -7128,6 +7164,7 @@ mod orchestration_tests {
                 queries: std::sync::Mutex::new(Vec::new()),
                 applicable,
                 delay: None,
+                virtual_delay: false,
             })
         }
 
@@ -7162,13 +7199,18 @@ mod orchestration_tests {
             pageno: u32,
         ) -> Result<Vec<EngineItem>, EngineError> {
             self.build_request(query, pageno)?;
-            if let Some(delay) = self.delay {
+            if !self.virtual_delay
+                && let Some(delay) = self.delay
+            {
                 std::thread::sleep(delay);
             }
             self.parse(
                 &EngineResponse::new(200, "https://fake.invalid/", Vec::new()),
                 query,
             )
+        }
+        fn test_async_delay(&self) -> Option<Duration> {
+            self.virtual_delay.then_some(self.delay).flatten()
         }
         fn build_request(&self, query: &Query, _pageno: u32) -> Result<EngineRequest, EngineError> {
             self.queries.lock().unwrap().push(query.clone());
@@ -10063,7 +10105,7 @@ mod orchestration_tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn soft_limit_reserves_time_only_for_outstanding_general_web() {
         for (web_delay, wiki_delay, explicit, web_ok, wiki_ok) in [
             (180, 140, None, true, false),
@@ -10072,8 +10114,8 @@ mod orchestration_tests {
             (600, 10, None, false, true),
         ] {
             let engines: Vec<EngineHandle> = vec![
-                delayed("keenable", &["general"], 1, web_delay),
-                delayed("wikipedia", &["general"], 1, wiki_delay),
+                delayed_virtual("keenable", &["general"], 1, web_delay),
+                delayed_virtual("wikipedia", &["general"], 1, wiki_delay),
             ];
             let mut searcher = searcher(engines.clone());
             let settings = &mut Arc::make_mut(&mut searcher.settings).search;
@@ -10212,7 +10254,7 @@ mod orchestration_tests {
         );
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(start_paused = true)]
     async fn drained_grace_respects_pending_articles_and_only_shortens_waits() {
         for (text, cap, count, delay, timed_out) in [
             ("needle", 5, 10, 30, true),
@@ -10224,9 +10266,9 @@ mod orchestration_tests {
             ("needle wikipedia", 5, 10, 160, false),
         ] {
             let engines: Vec<EngineHandle> = vec![
-                delayed("keenable", &["general"], count, 0),
-                delayed("wikipedia", &["general"], 1, delay),
-                delayed("doc catalog", &["general"], 2, 0),
+                delayed_virtual("keenable", &["general"], count, 0),
+                delayed_virtual("wikipedia", &["general"], 1, delay),
+                delayed_virtual("doc catalog", &["general"], 2, 0),
             ];
             let mut searcher = searcher(engines.clone());
             let settings = &mut Arc::make_mut(&mut searcher.settings).search;
@@ -10251,22 +10293,22 @@ mod orchestration_tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn drained_grace_waits_for_the_last_wiki_fallback() {
         for (text, fallback_count, expect_timeout) in [
             ("How many people live in Spain?", 1, false),
             ("needle wikipedia", 0, true),
         ] {
             let engines: Vec<EngineHandle> = vec![
-                delayed("keenable", &["general"], 10, 0),
-                delayed("wikipedia", &["general"], 0, 5),
-                delayed(
+                delayed_virtual("keenable", &["general"], 10, 0),
+                delayed_virtual("wikipedia", &["general"], 0, 5),
+                delayed_virtual(
                     "wikipedia any words",
                     &["general"],
                     fallback_count,
                     if fallback_count == 0 { 15 } else { 160 },
                 ),
-                delayed("mdn", &["general"], 1, 110),
+                delayed_virtual("mdn", &["general"], 1, 110),
             ];
             let mut searcher = searcher(engines.clone());
             let settings = &mut Arc::make_mut(&mut searcher.settings).search;
@@ -10292,13 +10334,13 @@ mod orchestration_tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn late_web_quorum_shortens_only_the_remaining_grace() {
         let engines: Vec<EngineHandle> = vec![
-            delayed("doc catalog", &["general"], 6, 0),
-            delayed("bing", &["general"], 4, 0),
-            delayed("naver", &["general"], 6, 120),
-            delayed("late", &["general"], 1, 850),
+            delayed_virtual("doc catalog", &["general"], 6, 0),
+            delayed_virtual("bing", &["general"], 4, 0),
+            delayed_virtual("naver", &["general"], 6, 120),
+            delayed_virtual("late", &["general"], 1, 850),
         ];
         let mut searcher = searcher(engines);
         let settings = &mut Arc::make_mut(&mut searcher.settings).search;
@@ -10311,16 +10353,16 @@ mod orchestration_tests {
         assert_eq!(response.results.len(), 16);
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(start_paused = true)]
     async fn late_catalog_shortens_web_grace_except_for_official_sites() {
         for (text, late_delay, shortened) in
             [("needle", 65, true), ("needle official site", 85, false)]
         {
             let engines: Vec<EngineHandle> = vec![
-                delayed("bing", &["general"], 6, 0),
-                delayed("naver", &["general"], 6, 0),
-                delayed("doc catalog", &["general"], 1, 5),
-                delayed("late", &["general"], 1, late_delay),
+                delayed_virtual("bing", &["general"], 6, 0),
+                delayed_virtual("naver", &["general"], 6, 0),
+                delayed_virtual("doc catalog", &["general"], 1, 5),
+                delayed_virtual("late", &["general"], 1, late_delay),
             ];
             let mut searcher = searcher(engines.clone());
             let settings = &mut Arc::make_mut(&mut searcher.settings).search;
@@ -10344,12 +10386,12 @@ mod orchestration_tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn single_web_engine_with_catalog_does_not_cut_off_second_web_engine() {
         let engines: Vec<EngineHandle> = vec![
-            delayed("doc catalog", &["general"], 5, 0),
-            delayed("fynd", &["general"], 5, 0),
-            delayed("keenable", &["general"], 5, 180),
+            delayed_virtual("doc catalog", &["general"], 5, 0),
+            delayed_virtual("fynd", &["general"], 5, 0),
+            delayed_virtual("keenable", &["general"], 5, 180),
         ];
         let mut searcher = searcher(engines.clone());
         let settings = &mut Arc::make_mut(&mut searcher.settings).search;
@@ -10715,6 +10757,17 @@ mod orchestration_tests {
     fn delayed(name: &str, categories: &[&str], results: usize, ms: u64) -> Arc<FakeEngine> {
         let mut engine = FakeEngine::build(name, categories, results, false);
         Arc::get_mut(&mut engine).unwrap().delay = Some(Duration::from_millis(ms));
+        engine
+    }
+
+    fn delayed_virtual(
+        name: &str,
+        categories: &[&str],
+        results: usize,
+        ms: u64,
+    ) -> Arc<FakeEngine> {
+        let mut engine = delayed(name, categories, results, ms);
+        Arc::get_mut(&mut engine).unwrap().virtual_delay = true;
         engine
     }
 
