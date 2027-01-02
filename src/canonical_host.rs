@@ -787,6 +787,9 @@ pub fn rewrite_url_with_decision(url: &str, decision: HostDecision) -> Option<St
 
 pub fn rewrite_bare_wikipedia_url(url: &str, query_language: &str) -> Option<String> {
     let mut parsed = web_url(url)?;
+    if parsed.port().is_some() {
+        return None;
+    }
     if !matches!(parsed.domain()?, "wikipedia.org" | "www.wikipedia.org") {
         return None;
     }
@@ -1248,6 +1251,7 @@ mod tests {
             "ftp://wikipedia.org/wiki/A",
             "https://wikipedia.org.example/wiki/A",
             "https://user@wikipedia.org/wiki/A",
+            "https://wikipedia.org:8443/wiki/A",
         ] {
             assert_eq!(rewrite_bare_wikipedia_url(url, "ja"), None, "{url}");
         }

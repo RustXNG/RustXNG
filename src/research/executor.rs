@@ -978,12 +978,25 @@ fn url_relevance(url: &str, terms: &[String]) -> usize {
         .iter()
         .partition(|term| planner::mentions(&target, term));
     // One concept scores once, however many languages the terms spell it in.
-    let mut counted: Vec<&str> = direct
-        .iter()
-        .filter(|term| !term.is_ascii())
-        .flat_map(|term| planner::english_aliases(term))
-        .collect();
-    let mut hits = direct.len();
+    let mut counted: Vec<&str> = Vec::new();
+    let mut hits = 0;
+    for term in direct.iter().copied() {
+        let term = term.as_str();
+        if term.is_ascii() {
+            if counted.contains(&term) {
+                continue;
+            }
+            counted.push(term);
+        } else {
+            let aliases = planner::english_aliases(term);
+            if !aliases.is_empty() && aliases.iter().all(|alias| counted.contains(alias)) {
+                continue;
+            }
+            counted.push(term);
+            counted.extend(aliases);
+        }
+        hits += 1;
+    }
     for term in rest {
         if term.is_ascii()
             || !planner::covers(&target, term)
@@ -1476,6 +1489,9 @@ mod tests {
         assert_eq!(score(&["ownership", "所有権"], page), 1);
         assert_eq!(score(&["所有権", "ownership"], page), 1);
         assert_eq!(score(&["所有権", "소유권"], page), 1);
+        let multilingual = "https://a.test/所有権/ownership";
+        assert_eq!(score(&["ownership", "所有権"], multilingual), 1);
+        assert_eq!(score(&["所有権", "ownership"], multilingual), 1);
         assert_eq!(
             score(&["非同期", "非同期処理"], "https://a.test/async.html"),
             1

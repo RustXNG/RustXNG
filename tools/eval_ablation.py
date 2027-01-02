@@ -321,10 +321,34 @@ def query_rustxng(
             "unresponsive": [],
             "failure_reason": "invalid_json",
         }
-    items = payload.get("results") or []
+    items = payload.get("results", []) if isinstance(payload, dict) else None
+    unresp = payload.get("unresponsive_engines", []) if isinstance(payload, dict) else None
+    items = [] if items is None else items
+    unresp = [] if unresp is None else unresp
+    invalid_shape = (
+        not isinstance(payload, dict)
+        or not isinstance(items, list)
+        or not all(isinstance(item, dict) for item in items)
+        or not isinstance(unresp, list)
+    )
+    if not invalid_shape:
+        invalid_shape = any(
+            (item.get("engines") is not None and not isinstance(item.get("engines"), list))
+            or not isinstance(item.get("score", 0.0), (int, float))
+            for item in items
+        )
+    if invalid_shape:
+        return {
+            "millis": millis,
+            "http_status": http_status,
+            "bytes": len(raw),
+            "urls": [],
+            "engines": [],
+            "unresponsive": [],
+            "failure_reason": "invalid_response_shape",
+        }
     urls = [str(it.get("url", "")) for it in items]
     engines = [list(it.get("engines") or [it.get("engine", "")]) for it in items]
-    unresp = payload.get("unresponsive_engines") or []
     return {
         "millis": millis,
         "http_status": http_status,

@@ -53,6 +53,20 @@ class ExaApiTest(unittest.TestCase):
             self.assertEqual(row["urls"], [])
             self.assertNotIn("test-secret", json.dumps(row))
 
+    def test_rustxng_invalid_json_shapes_are_recorded(self):
+        for payload in (
+            [],
+            {"results": {"https://example.org": {"url": "https://example.org"}}},
+            {"results": [None]},
+            {"results": [{"url": "https://example.org", "score": "invalid"}]},
+            {"results": [], "unresponsive_engines": {}},
+        ):
+            raw = json.dumps(payload).encode()
+            with patch.object(runner._NO_REDIRECT_OPENER, "open", return_value=Response(raw)):
+                row = runner.query_rustxng("https://rustxng.test", "rust")
+            self.assertEqual(row["failure_reason"], "invalid_response_shape")
+            self.assertEqual(row["urls"], [])
+
     def test_budget_and_stop_on_auth_failure(self):
         with tempfile.TemporaryDirectory() as folder:
             questions = Path(folder) / "queries.json"

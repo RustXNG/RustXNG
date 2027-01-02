@@ -223,7 +223,7 @@ pub(crate) fn build_synthesis_context(
 }
 
 /// True when two passages carry the same facts: shared whitespace tokens, or
-/// shared CJK character bigrams covering three quarters of the shorter one.
+/// shared CJK character bigrams with 75% Jaccard overlap.
 /// Preserves passages whose signed numbers or their order differ.
 fn near_duplicate_passage(a: &str, b: &str) -> bool {
     let (a, b) = (a.to_lowercase(), b.to_lowercase());
@@ -257,8 +257,9 @@ fn near_duplicate_passage(a: &str, b: &str) -> bool {
     let (a_bigrams, b_bigrams) = (bigrams(&a), bigrams(&b));
     if !a_bigrams.is_empty() && !b_bigrams.is_empty() {
         let shared = a_bigrams.intersection(&b_bigrams).count();
-        let overlap = shared as f64 / a_bigrams.len().min(b_bigrams.len()) as f64;
-        return overlap >= 0.75;
+        let union = a_bigrams.len() + b_bigrams.len() - shared;
+        let jaccard = shared as f64 / union as f64;
+        return jaccard >= 0.75;
     }
     false
 }
@@ -964,6 +965,7 @@ mod tests {
             assert!(!near_duplicate_passage(a, b), "{a} / {b}");
         }
         assert!(!near_duplicate_passage("東 and 京", "東京"));
+        assert!(!near_duplicate_passage("東京", "東京大阪"));
     }
 
     #[test]

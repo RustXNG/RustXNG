@@ -435,7 +435,7 @@ impl VectorStore {
     /// The `top_k` most similar URLs passing `predicate`.
     ///
     /// Matches a full scan filtered by `predicate`; the heap path skips
-    /// scoring rejected rows, while the large-`top_k` fallback filters after.
+    /// scoring rejected rows, while the large-`top_k` fallback ranks all rows first.
     pub fn search_filtered<F>(
         &self,
         query_vec: &[f32],
@@ -445,6 +445,9 @@ impl VectorStore {
     where
         F: Fn(&str) -> bool + Sync,
     {
+        if top_k == 0 {
+            return Vec::new();
+        }
         // Mirrors `search`: bounded-heap scan, else a filtered ranked pass.
         if (1..=256).contains(&top_k) && top_k * 8 < self.len() {
             if query_vec.len() != self.dimension {
@@ -460,7 +463,7 @@ impl VectorStore {
                 .map(|Reverse(hit)| (hit.url.to_string(), hit.score))
                 .collect();
         }
-        self.ranked(query_vec, top_k)
+        self.ranked(query_vec, self.len())
             .filter(|&(url, _)| predicate(url))
             .take(top_k)
             .map(|(url, score)| (url.to_string(), score))
@@ -2111,25 +2114,22 @@ mod tests {
     #[test]
     fn filtered_search_recovers_matches_dominated_by_excluded_urls() {
         const DIM: usize = 8;
+        const EXCLUDED: usize = 300;
+        const ROWS: usize = 1000;
+        const TOP_K: usize = 300;
         let query = vec![1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
         let mut f32_encoder = VectorEncoder::new();
         let mut i8_encoder = QuantizedVectorEncoder::new();
-        for i in 0..60 {
-            // The 50 excluded rows match the query exactly and would monopolize
-            // any unfiltered top-k; accepted rows sit in distinct lower bands.
-            let host = if i < 50 { "top" } else { "keep" };
-            let url = format!("https://{host}{i:02}.test/");
-            let vector = if i < 50 {
-                query.clone()
-            } else {
-                let alpha = 0.9 - 0.09 * (i - 50) as f32;
-                let mut vector = vec![0.0; DIM];
-                vector[0] = alpha;
-                vector[1] = (1.0 - alpha * alpha).sqrt();
-                vector
-            };
-            f32_encoder.push(&url, i, &vector).unwrap();
-            i8_encoder.push(&url, i, &vector).unwrap();
+        for i in 0..ROWS {
+            // Excluded matches would monopolize an unfiltered top-k, while
+            // there are still enough lower-scoring eligible rows to fill it.
+            let excluded = i < EXCLUDED;
+            let host = if excluded { "skip" } else { "keep" };
+            let url = format!("https://{host}{i:04}.test/");
+            let mut vector = vec![0.0; DIM];
+            vector[if excluded { 0 } else { 1 }] = 1.0;
+            f32_encoder.push(&url, i as u64, &vector).unwrap();
+            i8_encoder.push(&url, i as u64, &vector).unwrap();
         }
         let stores = [
             VectorStore::decode(&f32_encoder.finish().unwrap()).unwrap(),
@@ -2137,7 +2137,7 @@ mod tests {
         ];
         let keep = |url: &str| url.contains("keep");
         for store in &stores {
-            // top_k=5 uses the bounded-heap scan (5 * 8 < 60).
+            // top_k=5 uses the bounded-heap scan.
             let top: Vec<String> = store
                 .search_filtered(&query, 5, keep)
                 .into_iter()
@@ -2145,32 +2145,30 @@ mod tests {
                 .collect();
             assert_eq!(
                 top,
-                (0..5)
-                    .map(|i| format!("https://keep{}.test/", 50 + i))
+                (EXCLUDED..EXCLUDED + 5)
+                    .map(|i| format!("https://keep{i:04}.test/"))
                     .collect::<Vec<_>>()
             );
-            // top_k=100 exceeds the heap window and takes the ranked path.
+            // top_k=300 exceeds the heap window and rejects the unfiltered top 300.
             let all: Vec<String> = store
-                .search_filtered(&query, 100, keep)
+                .search_filtered(&query, TOP_K, keep)
                 .into_iter()
                 .map(|(url, _)| url)
                 .collect();
+            assert_eq!(all.len(), TOP_K);
             assert_eq!(
                 all,
-                (0..10)
-                    .map(|i| format!("https://keep{}.test/", 50 + i))
+                (EXCLUDED..EXCLUDED + TOP_K)
+                    .map(|i| format!("https://keep{i:04}.test/"))
                     .collect::<Vec<_>>()
             );
-            if !store.is_quantized() {
-                let scores: Vec<f32> = store
-                    .search_filtered(&query, 5, keep)
-                    .into_iter()
-                    .map(|(_, score)| score)
-                    .collect();
-                for (ordinal, &score) in scores.iter().enumerate() {
-                    let alpha = 0.9 - 0.09 * ordinal as f32;
-                    assert!((score - alpha).abs() < 1e-6, "{score} vs {alpha}");
-                }
+            let scores: Vec<f32> = store
+                .search_filtered(&query, 5, keep)
+                .into_iter()
+                .map(|(_, score)| score)
+                .collect();
+            for score in scores {
+                assert!(score.abs() < 1e-6, "{score}");
             }
         }
     }
