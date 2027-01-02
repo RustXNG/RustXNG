@@ -10212,16 +10212,16 @@ mod orchestration_tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn drained_grace_respects_pending_articles_and_only_shortens_waits() {
         for (text, cap, count, delay, timed_out) in [
-            ("needle", 5, 10, 40, true),
-            ("needle", 5, 6, 40, false),
-            ("needle", 80, 10, 40, false),
-            ("needle", u64::MAX, 10, 180, true),
-            ("needle official website", 5, 10, 40, false),
-            ("How many people live in Spain?", 5, 10, 180, false),
-            ("needle wikipedia", 5, 10, 180, false),
+            ("needle", 5, 10, 30, true),
+            ("needle", 5, 6, 30, false),
+            ("needle", 80, 10, 30, false),
+            ("needle", u64::MAX, 10, 220, true),
+            ("needle official website", 5, 10, 30, false),
+            ("How many people live in Spain?", 5, 10, 160, false),
+            ("needle wikipedia", 5, 10, 160, false),
         ] {
             let engines: Vec<EngineHandle> = vec![
                 delayed("keenable", &["general"], count, 0),
@@ -10311,14 +10311,16 @@ mod orchestration_tests {
         assert_eq!(response.results.len(), 16);
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn late_catalog_shortens_web_grace_except_for_official_sites() {
-        for (text, shortened) in [("needle", true), ("needle official site", false)] {
+        for (text, late_delay, shortened) in
+            [("needle", 65, true), ("needle official site", 85, false)]
+        {
             let engines: Vec<EngineHandle> = vec![
                 delayed("bing", &["general"], 6, 0),
                 delayed("naver", &["general"], 6, 0),
-                delayed("doc catalog", &["general"], 1, 20),
-                delayed("late", &["general"], 1, 85),
+                delayed("doc catalog", &["general"], 1, 5),
+                delayed("late", &["general"], 1, late_delay),
             ];
             let mut searcher = searcher(engines.clone());
             let settings = &mut Arc::make_mut(&mut searcher.settings).search;

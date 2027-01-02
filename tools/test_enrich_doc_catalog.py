@@ -2,9 +2,8 @@
 
 from __future__ import annotations
 
-import unittest
+import unittest.mock
 import zlib
-from unittest import mock
 
 import enrich_doc_catalog as edc
 
@@ -54,7 +53,7 @@ class EnrichDocCatalogTests(unittest.TestCase):
             b"# Sphinx inventory version 2\n# Project: SciPy\n# Version: 1.0\n# The remainder:\n"
             + zlib.compress(body)
         )
-        with mock.patch.object(edc, "fetch", return_value=inv):
+        with unittest.mock.patch.object(edc, "fetch", return_value=inv):
             rows = edc.collect_sphinx_inventory(
                 "scipy",
                 "https://docs.scipy.org/doc/scipy/objects.inv",
@@ -83,7 +82,7 @@ class EnrichDocCatalogTests(unittest.TestCase):
             b"# Sphinx inventory version 2\n# Project: Python\n# Version: 3\n# The remainder:\n"
             + zlib.compress(body)
         )
-        with mock.patch.object(edc, "fetch", return_value=inv):
+        with unittest.mock.patch.object(edc, "fetch", return_value=inv):
             rows = edc.collect_sphinx_inventory(
                 "python,python3",
                 "https://docs.python.org/3/objects.inv",
@@ -99,8 +98,8 @@ class EnrichDocCatalogTests(unittest.TestCase):
             + zlib.compress(b"A" * 2048)
         )
         with (
-            mock.patch.object(edc, "MAX_DECOMPRESS_BYTES", 512),
-            mock.patch.object(edc, "fetch", return_value=bomb),
+            unittest.mock.patch.object(edc, "MAX_DECOMPRESS_BYTES", 512),
+            unittest.mock.patch.object(edc, "fetch", return_value=bomb),
             self.assertRaises(ValueError),
         ):
             edc.collect_sphinx_inventory(
@@ -127,7 +126,7 @@ class EnrichDocCatalogTests(unittest.TestCase):
                 return b"x" * n
 
         with (
-            mock.patch.object(edc._OPENER, "open", return_value=_FakeResp()),
+            unittest.mock.patch.object(edc._OPENER, "open", return_value=_FakeResp()),
             self.assertRaises(ValueError),
         ):
             edc.fetch("https://docs.python.org/3/objects.inv", max_bytes=16)
