@@ -15,6 +15,9 @@ int c_cpu_has_sse42_popcnt(void);
 
 /* Vector and RRF scoring kernels (x86_64 AVX2+FMA ASM and C11). */
 float c_dot_f32(const float *a, const float *b, size_t n);
+int32_t c_dot_i8(const int8_t *a, const int8_t *b, size_t n);
+void c_dot_batch_i8(const int8_t *store, const float *scales, const int8_t *query,
+                    float query_scale, size_t dim, size_t count, float *out);
 float c_norm2_f32(const float *a, size_t n);
 void c_dot_batch_f32(const float *store, const float *query, size_t dim,
                      size_t count, float *out);
@@ -24,6 +27,9 @@ void c_rrf_score_batch_f64(const uint32_t *ranks, const double *weights,
                            const double *mults, double k, size_t n, double *out);
 
 #if defined(__x86_64__) && defined(__linux__)
+int32_t asm_dot_i8(const int8_t *a, const int8_t *b, size_t n);
+void asm_dot_batch_i8(const int8_t *store, const float *scales, const int8_t *query,
+                      float query_scale, size_t dim, size_t count, float *out);
 float asm_dot_f32(const float *a, const float *b, size_t n);
 float asm_norm2_f32(const float *a, size_t n);
 void asm_dot_batch_f32(const float *store, const float *query, size_t dim,
@@ -60,6 +66,9 @@ int asm_sha256_pow_scan_shani(const uint32_t midstate[8], uint8_t block[64],
                               uint64_t *out_iter, uint32_t out_state[8]);
 #elif defined(__aarch64__) && defined(__linux__)
 /* aarch64 NEON (ASIMD) vector, RRF, and rank-fuse ASM kernels. */
+int32_t asm_dot_i8(const int8_t *a, const int8_t *b, size_t n);
+void asm_dot_batch_i8(const int8_t *store, const float *scales, const int8_t *query,
+                      float query_scale, size_t dim, size_t count, float *out);
 float asm_dot_f32(const float *a, const float *b, size_t n);
 float asm_norm2_f32(const float *a, size_t n);
 void asm_dot_batch_f32(const float *store, const float *query, size_t dim,

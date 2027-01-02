@@ -1,13 +1,27 @@
-//! Optional C11 + x86_64 AVX2+FMA kernels, linked by the `native-kernels` feature.
-//!
-//! The default build stays pure safe Rust. With the feature on, `build.rs`
-//! compiles `native/c/kernels.c` and `native/asm/kernels_avx2_fma.S` (x86_64
-//! Linux only) into a static library, and this module wraps every entry point
-//! with slice-length and bounds validation plus a runtime AVX2+FMA check that
-//! falls back to plain Rust.
+//! Optional C11 and assembly kernels for x86_64 and AArch64 Linux.
 
 mod ffi {
     unsafe extern "C" {
+        pub(crate) fn c_dot_i8(a: *const i8, b: *const i8, n: usize) -> i32;
+        pub(crate) fn asm_dot_i8(a: *const i8, b: *const i8, n: usize) -> i32;
+        pub(crate) fn c_dot_batch_i8(
+            store: *const i8,
+            scales: *const f32,
+            query: *const i8,
+            query_scale: f32,
+            dim: usize,
+            count: usize,
+            out: *mut f32,
+        );
+        pub(crate) fn asm_dot_batch_i8(
+            store: *const i8,
+            scales: *const f32,
+            query: *const i8,
+            query_scale: f32,
+            dim: usize,
+            count: usize,
+            out: *mut f32,
+        );
         pub(crate) fn c_dot_f32(a: *const f32, b: *const f32, n: usize) -> f32;
         pub(crate) fn c_norm2_f32(a: *const f32, n: usize) -> f32;
         pub(crate) fn c_dot_batch_f32(
@@ -94,13 +108,20 @@ thread_local! {
     static FORCE_SCALAR: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// True when the CPU supports the linked AVX2+FMA kernels.
+/// Checks for AVX2 and FMA on x86_64 or NEON on AArch64.
 pub fn avx2_fma_available() -> bool {
     #[cfg(test)]
     if FORCE_SCALAR.get() {
         return false;
     }
-    is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma")
+    #[cfg(target_arch = "x86_64")]
+    {
+        is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma")
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        std::arch::is_aarch64_feature_detected!("neon")
+    }
 }
 
 /// Sequential reference dot product; also the fallback without AVX2+FMA.
@@ -108,10 +129,113 @@ fn scalar_dot(left: &[f32], right: &[f32]) -> f32 {
     left.iter().zip(right).map(|(a, b)| a * b).sum()
 }
 
-fn valid_batch(store: &[f32], query: &[f32], dim: usize, count: usize, out: &[f32]) -> bool {
+fn valid_batch<T>(store: &[T], query: &[T], dim: usize, count: usize, out: &[f32]) -> bool {
     dim <= query.len()
         && count <= out.len()
         && dim.checked_mul(count).is_some_and(|n| n <= store.len())
+}
+
+fn scalar_dot_i8(left: &[i8], right: &[i8]) -> i32 {
+    left.iter().zip(right).fold(0_i32, |sum, (&x, &y)| {
+        sum.wrapping_add(i32::from(x) * i32::from(y))
+    })
+}
+
+/// Computes the signed dot over the shorter slice, wrapping at 32 bits.
+pub fn c_dot_i8(left: &[i8], right: &[i8]) -> i32 {
+    if !avx2_fma_available() {
+        return scalar_dot_i8(left, right);
+    }
+    let len = left.len().min(right.len());
+    // SAFETY: Both inputs contain at least len bytes and SIMD is available.
+    unsafe { ffi::c_dot_i8(left.as_ptr(), right.as_ptr(), len) }
+}
+
+/// Computes the signed dot over the shorter slice, wrapping at 32 bits.
+pub fn asm_dot_i8(left: &[i8], right: &[i8]) -> i32 {
+    if !avx2_fma_available() {
+        return scalar_dot_i8(left, right);
+    }
+    let len = left.len().min(right.len());
+    // SAFETY: Both inputs contain at least len bytes and SIMD is available.
+    unsafe { ffi::asm_dot_i8(left.as_ptr(), right.as_ptr(), len) }
+}
+
+type BatchI8 = unsafe extern "C" fn(*const i8, *const f32, *const i8, f32, usize, usize, *mut f32);
+
+fn dot_batch_i8(
+    kernel: BatchI8,
+    store: &[i8],
+    scales: &[f32],
+    query: &[i8],
+    query_scale: f32,
+    (dim, count): (usize, usize),
+    out: &mut [f32],
+) {
+    if count > scales.len() || !valid_batch(store, query, dim, count, out) {
+        return;
+    }
+    if !avx2_fma_available() {
+        for r in 0..count {
+            let dot = scalar_dot_i8(&store[r * dim..(r + 1) * dim], &query[..dim]);
+            out[r] = dot as f32 * (scales[r] * query_scale);
+        }
+        return;
+    }
+    // SAFETY: SIMD is available and all four slices cover the checked geometry.
+    unsafe {
+        kernel(
+            store.as_ptr(),
+            scales.as_ptr(),
+            query.as_ptr(),
+            query_scale,
+            dim,
+            count,
+            out.as_mut_ptr(),
+        )
+    }
+}
+
+/// Scores scaled rows via C11, leaving output untouched on invalid bounds.
+pub fn c_dot_batch_i8(
+    store: &[i8],
+    scales: &[f32],
+    query: &[i8],
+    query_scale: f32,
+    dim: usize,
+    count: usize,
+    out: &mut [f32],
+) {
+    dot_batch_i8(
+        ffi::c_dot_batch_i8,
+        store,
+        scales,
+        query,
+        query_scale,
+        (dim, count),
+        out,
+    )
+}
+
+/// Scores scaled rows via assembly, leaving output untouched on invalid bounds.
+pub fn asm_dot_batch_i8(
+    store: &[i8],
+    scales: &[f32],
+    query: &[i8],
+    query_scale: f32,
+    dim: usize,
+    count: usize,
+    out: &mut [f32],
+) {
+    dot_batch_i8(
+        ffi::asm_dot_batch_i8,
+        store,
+        scales,
+        query,
+        query_scale,
+        (dim, count),
+        out,
+    )
 }
 
 /// Dot product over the shorter slice via the C11 kernel.
@@ -436,6 +560,86 @@ pub fn sha256_pow_solve(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn signed_dots_match_scalar_across_tails_and_extremes() {
+        for n in [0, 1, 7, 15, 16, 17, 31, 32, 33, 384, 1024, 65_536, 131_073] {
+            let a: Vec<i8> = (0..n).map(|x| (x * 43 + 128) as i8).collect();
+            let b: Vec<i8> = (0..=n).map(|x| (x * 71 + 127) as i8).collect();
+            let min = vec![i8::MIN; n];
+            let max = vec![i8::MAX; n];
+            for (x, y) in [(&a, &b), (&b, &a), (&min, &min), (&min, &max), (&max, &max)] {
+                let want = x
+                    .iter()
+                    .zip(y)
+                    .map(|(&l, &r)| i64::from(l) * i64::from(r))
+                    .sum::<i64>() as i32;
+                for dot in [c_dot_i8, asm_dot_i8] {
+                    assert_eq!(both_paths(|| dot(x, y)), (want, want), "n={n}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn signed_batches_match_scaled_dots_bit_for_bit() {
+        let scales = [0.013_f32, 0.19, 0.07, 0.051];
+        let query_scale = 0.0071_f32;
+        for dim in [0, 1, 7, 15, 16, 17, 31, 32, 33, 384, 1024, 65_536] {
+            let mut store = vec![i8::MIN; dim * scales.len()];
+            store[dim..2 * dim].fill(i8::MAX);
+            for (i, x) in store[2 * dim..].iter_mut().enumerate() {
+                *x = (i * 43 + 128) as i8;
+            }
+            let query = vec![i8::MIN; dim + 1];
+            for count in [0, 1, 3, 4] {
+                let mut expected = [99.0_f32; 5];
+                for r in 0..count {
+                    let dot = scalar_dot_i8(&store[r * dim..(r + 1) * dim], &query);
+                    expected[r] = dot as f32 * (scales[r] * query_scale);
+                }
+                for kernel in [c_dot_batch_i8, asm_dot_batch_i8] {
+                    let (scalar, native) = both_paths(|| {
+                        let mut out = [99.0; 5];
+                        kernel(&store, &scales, &query, query_scale, dim, count, &mut out);
+                        out.map(f32::to_bits)
+                    });
+                    assert_eq!(scalar, expected.map(f32::to_bits), "dim={dim}");
+                    assert_eq!(native, scalar, "dim={dim}, count={count}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn invalid_signed_batches_preserve_output() {
+        for kernel in [c_dot_batch_i8, asm_dot_batch_i8] {
+            for (bytes, scales, query, dim, count) in [
+                (7, 2, 4, 4, 2),
+                (8, 1, 4, 4, 2),
+                (8, 2, 3, 4, 2),
+                (12, 3, 4, 4, 3),
+                (8, 2, 4, usize::MAX, 2),
+                (8, 2, 4, 2, usize::MAX),
+                (0, 1, 0, 0, 2),
+            ] {
+                let result = both_paths(|| {
+                    let mut out = [9.0; 2];
+                    kernel(
+                        &[1; 12][..bytes],
+                        &[1.0; 3][..scales],
+                        &[1; 4][..query],
+                        1.0,
+                        dim,
+                        count,
+                        &mut out,
+                    );
+                    out
+                });
+                assert_eq!(result, ([9.0; 2], [9.0; 2]));
+            }
+        }
+    }
 
     #[test]
     fn invalid_batches_leave_output_untouched() {

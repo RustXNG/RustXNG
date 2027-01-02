@@ -51,6 +51,67 @@ asm_dot_f32:
     ret
     .size asm_dot_f32, .-asm_dot_f32
 
+/* Advances x0 by x7 bytes, reads the query from x6, returns w8. */
+    .macro dot_i8_row
+    movi    v0.4s, #0
+    cmp     x7, #16
+    b.lo    2f
+1:
+    ldr     q1, [x0], #16
+    ldr     q2, [x6], #16
+    /* Two products of -128 by -128 would overflow a signed halfword. */
+    smull   v3.8h, v1.8b, v2.8b
+    smull2  v4.8h, v1.16b, v2.16b
+    sadalp  v0.4s, v3.8h
+    sadalp  v0.4s, v4.8h
+    sub     x7, x7, #16
+    cmp     x7, #16
+    b.hs    1b
+2:
+    addv    s0, v0.4s
+    fmov    w8, s0
+    cbz     x7, 4f
+3:
+    ldrsb   w9, [x0], #1
+    ldrsb   w10, [x6], #1
+    madd    w8, w9, w10, w8
+    subs    x7, x7, #1
+    b.ne    3b
+4:
+    .endm
+
+    .p2align 4
+    .globl asm_dot_i8
+    .type asm_dot_i8, @function
+asm_dot_i8:
+    mov     x6, x1
+    mov     x7, x2
+    dot_i8_row
+    mov     w0, w8
+    ret
+    .size asm_dot_i8, .-asm_dot_i8
+
+    .p2align 4
+    .globl asm_dot_batch_i8
+    .type asm_dot_batch_i8, @function
+asm_dot_batch_i8:
+    cbz     x4, .Li8_done
+    fmov    s7, s0
+.Li8_row:
+    mov     x6, x2
+    mov     x7, x3
+    dot_i8_row
+    ldr     s1, [x1], #4
+    scvtf   s0, w8
+    fmul    s1, s1, s7
+    fmul    s0, s0, s1
+    str     s0, [x5], #4
+    subs    x4, x4, #1
+    b.ne    .Li8_row
+.Li8_done:
+    ret
+    .size asm_dot_batch_i8, .-asm_dot_batch_i8
+
     .p2align 4
 
 /* float asm_norm2_f32(const float *a, size_t n)
