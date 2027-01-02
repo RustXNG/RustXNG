@@ -253,7 +253,7 @@
       "access_method": "MediaWiki Action API",
       "terms_url": "https://foundation.wikimedia.org/wiki/Policy:Terms_of_Use",
       "documentation_url": "https://www.mediawiki.org/wiki/API:Etiquette",
-      "review_date": "2026-12-24",
+      "review_date": "2027-01-02",
       "status": "reviewed_allowed_for_scope",
       "standard_allowed": true,
       "decision": "free_licenses_api_access_expected_identification_required",
@@ -265,7 +265,7 @@
       ],
       "access_scope": "documented_api_with_conditions",
       "review_scope": "Documented search/metadata retrieval and bounded operational caching; operator quotas, content licences and deployment-specific restrictions remain conditions. No blanket storage, commercial-reuse or training licence.",
-      "source_sha256": "e8d65e41e94503fb575805a185ac0c5755ee8f92df3d48c317b63b3e067f159e",
+      "source_sha256": "f18f388ccfb72621d832c49ff8d33d6fcd035546f7f54e1d5c3f478d27558013",
       "authentication": "No credentials sent by this search adapter",
       "quota": "Endpoint limits can change; obey delay and rate-reduction responses",
       "retention_and_redistribution": "Content-license conditions apply to cached and republished text; generally CC BY-SA 4.0 with project and imported-content exceptions",
@@ -281,7 +281,7 @@
       "access_method": "MediaWiki Action API",
       "terms_url": "https://foundation.wikimedia.org/wiki/Policy:Terms_of_Use",
       "documentation_url": "https://www.mediawiki.org/wiki/API:Etiquette",
-      "review_date": "2026-12-20",
+      "review_date": "2027-01-02",
       "status": "reviewed_allowed_for_scope",
       "standard_allowed": true,
       "decision": "free_licenses_api_access_expected_identification_required",
@@ -293,14 +293,14 @@
       ],
       "access_scope": "documented_api_with_conditions",
       "review_scope": "Documented search/metadata retrieval and bounded operational caching; operator quotas, content licences and deployment-specific restrictions remain conditions. No blanket storage, commercial-reuse or training licence.",
-      "source_sha256": "e8d65e41e94503fb575805a185ac0c5755ee8f92df3d48c317b63b3e067f159e"
+      "source_sha256": "f18f388ccfb72621d832c49ff8d33d6fcd035546f7f54e1d5c3f478d27558013"
     },
     "wikipedia_any": {
       "request_url": "https://{language}.wikipedia.org/w/api.php (any-words variant)",
       "access_method": "MediaWiki Action API",
       "terms_url": "https://foundation.wikimedia.org/wiki/Policy:Terms_of_Use",
       "documentation_url": "https://www.mediawiki.org/wiki/API:Etiquette",
-      "review_date": "2026-12-20",
+      "review_date": "2027-01-02",
       "status": "reviewed_allowed_for_scope",
       "standard_allowed": true,
       "decision": "free_licenses_api_access_expected_identification_required",
@@ -312,7 +312,7 @@
       ],
       "access_scope": "documented_api_with_conditions",
       "review_scope": "Documented search/metadata retrieval and bounded operational caching; operator quotas, content licences and deployment-specific restrictions remain conditions. No blanket storage, commercial-reuse or training licence.",
-      "source_sha256": "e8d65e41e94503fb575805a185ac0c5755ee8f92df3d48c317b63b3e067f159e"
+      "source_sha256": "f18f388ccfb72621d832c49ff8d33d6fcd035546f7f54e1d5c3f478d27558013"
     },
     "wikidata": {
       "request_url": "https://www.wikidata.org/w/api.php",
@@ -377,7 +377,7 @@
       ],
       "access_scope": "documented_api_with_rate_limits",
       "review_scope": "Documented search/metadata retrieval and bounded operational caching; operator quotas, content licences and deployment-specific restrictions remain conditions. No blanket storage, commercial-reuse or training licence.",
-      "source_sha256": "29b085a6ffb640ff01ebf47915e2ea51b0795dcf5765a9278739b431a9b391ea"
+      "source_sha256": "810d3dd6dd50b5c00c615a0c24bbb18e2ad7f85ee6defc7e940e2e90616489e3"
     },
     "stackexchange": {
       "request_url": "https://api.stackexchange.com/2.3/search/advanced",
@@ -1692,7 +1692,7 @@
       "access_method": "Local catalog compiled into the binary; no request at search time",
       "terms_url": "https://www.rfc-editor.org/rfc/rfc9309",
       "documentation_url": "https://www.sphinx-doc.org/en/master/usage/extensions/intersphinx.html",
-      "review_date": "2026-12-26",
+      "review_date": "2027-01-02",
       "status": "reviewed_allowed_for_scope",
       "standard_allowed": true,
       "decision": "page_addresses_and_titles_only_no_page_text",
@@ -1703,24 +1703,24 @@
       ],
       "access_scope": "local_data",
       "review_scope": "Links and titles that projects publish for discovery. No licence to the linked pages is implied.",
-      "source_sha256": "78b3617b35e70cb121fc5b2a3b2aac53d7cdb1d14caa0e2c8390421eb87ce5da"
+      "source_sha256": "47ac90f91676bc0472b8d9166146a2fc071cec86c2e6b4453f8f8024cfa11071"
     },
     "resolver": {
       "request_url": "local://resolver",
       "access_method": "Pure local deterministic parsing; no network request at search time",
       "terms_url": "https://www.rfc-editor.org/rfc/rfc9309",
       "documentation_url": "https://www.rfc-editor.org/",
-      "review_date": "2026-12-26",
+      "review_date": "2027-01-02",
       "status": "reviewed_allowed_for_scope",
       "standard_allowed": true,
       "decision": "canonical_identifier_urls_only_no_requests",
       "conditions": [
-        "Makes no outbound HTTP request; constructs canonical URLs for RFC, CVE, GHSA, RustSec, PYSEC/OSV, CWE, Rust error code, HTTP status, PEP, arXiv ID, DOI, GitHub owner/repo, docs.rs crate, pkg.go.dev module, and explicit registry prefixes (pypi, npm, gem, nuget, pub) only",
+        "Makes no outbound HTTP request; constructs canonical URLs for RFC, CVE, GHSA, RustSec, PYSEC/OSV, CWE, Rust error code, HTTP status, PEP, arXiv ID, DOI, GitHub owner/repo, docs.rs crate, pkg.go.dev module, MDN JavaScript built-ins, and explicit registry prefixes (pypi, npm, gem, nuget, pub) only",
         "No permission to fetch, store, or redistribute linked destination pages is implied"
       ],
       "access_scope": "local_data",
       "review_scope": "Local string formatting of public identifier URLs only. Destination site terms govern any subsequent fetch.",
-      "source_sha256": "3832a0c8b3cbc2874060bcf60a977b8aa284203972b9dc8752572c2a897d1084"
+      "source_sha256": "01af4670cba8ec02ff94aa5ff809e1f5fc8022010f9e62f450b3a741f21ab254"
     },
     "dblp": {
       "request_url": "https://api.dblp.org/v1/search/publ/api",
@@ -2217,7 +2217,7 @@
       "conditions": [
         "Use an identifying User-Agent, obey upstream rate limits and link back to zenn.dev article URLs"
       ],
-      "source_sha256": "00239d4c20a26bf05c32c09c67fa2210728fe0bb9f88a8f2abffffa0e85617de"
+      "source_sha256": "95cab94f91e16e9df15db154f7b468c9461fd52ff71b30a7647d56aaba8d2c15"
     },
     "google news": {
       "request_url": "https://news.google.com/rss/search",
@@ -2244,6 +2244,20 @@
         "Obey upstream rate limits and link back to source URLs"
       ],
       "source_sha256": "c20084c39dd8e093d8221042829228cf3f550737ebba79545d69ecdffbd7bf69"
+    },
+    "exa mcp": {
+      "request_url": "https://mcp.exa.ai/mcp",
+      "access_method": "POST documented public MCP JSON-RPC (web_search_exa) over TLS; optional x-api-key",
+      "terms_url": "https://exa.ai/terms",
+      "documentation_url": "https://exa.ai/docs/reference/exa-mcp",
+      "review_date": "2026-12-30",
+      "status": "scope_review_required",
+      "standard_allowed": false,
+      "decision": "enabled_in_unified_default",
+      "conditions": [
+        "Use an identifying User-Agent, obey free-tier rate limits (back off on ai.exa/rateLimited), and optionally pass EXA_API_KEY for dedicated quota"
+      ],
+      "source_sha256": "85a461f2ed6c02f9d8183fd42bdffd52ac16e7bfc4bda7c4dde09a5c02a31287"
     }
   }
 }
