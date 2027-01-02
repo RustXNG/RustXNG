@@ -20,7 +20,9 @@ Use both flags to also group by language/category.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import os
 import shutil
 import statistics
 import subprocess
@@ -28,6 +30,7 @@ import sys
 import time
 import urllib.parse
 import urllib.request
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
@@ -56,13 +59,18 @@ def search(base: str, query: str, extra: dict[str, str], timeout: float, retain_
     urls = [str(item.get("url", "")) for item in items]
     # Which engines found each result, for per-engine contribution reports.
     engines = [list(item.get("engines") or [item.get("engine", "")]) for item in items]
+    unresponsive = payload.get("unresponsive_engines") or []
     return {
         **({"payload": payload} if retain_payload else {}),
         "millis": millis,
         "urls": urls,
         "engines": engines,
         "bytes": len(body),
-        "unresponsive": len(payload.get("unresponsive_engines") or []),
+        "unresponsive": len(unresponsive),
+        "unresponsive_engines": [
+            item[0] if isinstance(item, list) and item else str(item)
+            for item in unresponsive
+        ],
     }
 
 
@@ -87,22 +95,60 @@ def domain_hit_rank(urls: list[str], gold: list[str]) -> int | None:
     )
 
 
+def _percentile(ordered: list[float], pct: float) -> float:
+    if not ordered:
+        return 0.0
+    index = min(len(ordered) - 1, max(0, int(round(pct * len(ordered))) - 1))
+    return round(ordered[index], 1)
+
+
 def summarize(rows: list[dict]) -> dict:
     total = len(rows)
     hits5 = sum(1 for row in rows if row["rank"] is not None and row["rank"] <= 5)
     hits1 = sum(1 for row in rows if row["rank"] == 1)
     hits10 = sum(1 for row in rows if row["rank"] is not None and row["rank"] <= 10)
     domain_hits5 = sum(1 for row in rows if 1 <= (row.get("domain_rank") or 0) <= 5)
+    zero_results = sum(1 for row in rows if not (row.get("urls") or []))
     mrr = sum(1.0 / row["rank"] for row in rows if row["rank"] is not None) / max(total, 1)
-    latencies = [row["millis"] for row in rows]
+    latencies = sorted(row["millis"] for row in rows)
     return {
         "questions": total,
         "hit@1": hits1,
         "hit@5": hits5,
         "hit@10": hits10,
         "domain_hit@5": domain_hits5,
+        "zero_results": zero_results,
         "mrr@10": round(mrr, 3),
         "median_ms": round(statistics.median(latencies), 1) if latencies else 0,
+        "p90_ms": _percentile(latencies, 0.90),
+        "p95_ms": _percentile(latencies, 0.95),
+    }
+
+
+def _provenance() -> dict[str, str | None]:
+    commit = None
+    try:
+        out = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=str(ROOT),
+            capture_output=True,
+            text=True,
+            timeout=2,
+            check=False,
+        )
+        if out.returncode == 0:
+            commit = out.stdout.strip() or None
+    except Exception:  # noqa: BLE001
+        commit = None
+    settings_path = Path(os.environ.get("SEARXNG_SETTINGS_PATH") or (ROOT / "settings.toml"))
+    settings_sha = None
+    if settings_path.is_file():
+        settings_sha = hashlib.sha256(settings_path.read_bytes()).hexdigest()
+    return {
+        "recorded_at": datetime.now(timezone.utc).isoformat(),
+        "git_commit": commit,
+        "settings_path": str(settings_path),
+        "settings_sha256": settings_sha,
     }
 
 
@@ -261,6 +307,7 @@ def main() -> int:
 
     sizes = [row["bytes"] for row in rows if row.get("bytes")]
     report = {
+        "provenance": _provenance(),
         "base": base,
         "params": extra,
         "send_language": bool(args.send_language),

@@ -121,6 +121,7 @@ def main(argv: list[str] | None = None) -> int:
     queries = load_queries(args.queries, args.limit)
     nonce = secrets.token_hex(4)
     overall: list[float] = []
+    overall_succeeded: list[float] = []
     per_engine: dict[str, list[float]] = {}
     errors: list[dict] = []
 
@@ -134,6 +135,7 @@ def main(argv: list[str] | None = None) -> int:
         if result["error"]:
             errors.append({"query": query, "error": result["error"]})
             continue
+        overall_succeeded.append(result["millis"])
         for engine, millis in result["timings"]:
             per_engine.setdefault(engine, []).append(millis)
 
@@ -144,9 +146,11 @@ def main(argv: list[str] | None = None) -> int:
         "base_url": args.base_url,
         "queries": len(queries),
         "requests": len(overall),
+        "succeeded": len(overall_succeeded),
         "errors": len(errors),
         "error_samples": errors[:5],
         "overall": stats(overall),
+        "overall_succeeded": stats(overall_succeeded),
         "engines": engines,
     }
 
