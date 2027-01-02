@@ -980,7 +980,7 @@ fn url_relevance(url: &str, terms: &[String]) -> usize {
     // One concept scores once, however many languages the terms spell it in.
     let mut counted: Vec<&str> = Vec::new();
     let mut hits = 0;
-    for term in direct.iter().copied() {
+    for term in &direct {
         let term = term.as_str();
         if term.is_ascii() {
             if counted.contains(&term) {
@@ -1455,11 +1455,15 @@ mod tests {
 
     #[test]
     fn url_relevance_reads_the_path_only() {
-        let terms = ["ownership".to_string(), "所有権".to_string()];
+        let terms = [
+            "ownership".to_string(),
+            "borrowing".to_string(),
+            "所有権".to_string(),
+        ];
         let relevance = |url| url_relevance(url, &terms);
         assert_eq!(relevance("https://a.test/rust_ownership.html"), 1);
         assert_eq!(
-            relevance("https://a.test/%E6%89%80%E6%9C%89%E6%A8%A9?t=ownership"),
+            relevance("https://a.test/%E6%89%80%E6%9C%89%E6%A8%A9?t=borrowing"),
             2
         );
         assert_eq!(relevance("https://ownership.test/other"), 0);
