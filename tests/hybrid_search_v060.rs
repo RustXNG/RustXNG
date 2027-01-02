@@ -419,13 +419,14 @@ async fn site_scoped_retry_adds_external_provenance_to_a_local_result() {
         .unwrap();
     index.commit().unwrap();
     let mut configured = settings(&external, directory.path());
+    configured.engines[0].name = "bing".into();
     configured.search.embedding_url.clear();
     let searcher = Searcher::new(configured).unwrap();
 
     let response = search(&searcher, "python needle", Some(SearchMode::Hybrid)).await;
     let found = find(&response, "docs.python.org/3/needle");
     assert_eq!(found.len(), 1);
-    assert_eq!(found[0].engines, ["local_index", "mwmbl"]);
+    assert_eq!(found[0].engines, ["local_index", "bing"]);
     assert_eq!(found[0].positions.len(), found[0].engines.len());
     assert_eq!(found[0].source_family.as_deref(), Some("hybrid"));
     assert_eq!(external.requests(), 2);

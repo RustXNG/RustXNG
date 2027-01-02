@@ -252,7 +252,10 @@ impl Query {
             });
             return true;
         }
-        if matches!(value, "local index" | "wikipedia index") {
+        if matches!(
+            value,
+            "local index" | "wikipedia index" | "local references"
+        ) {
             self.engine_refs.push(EngineRef {
                 name: value.replace(' ', "_"),
                 category: None,
@@ -694,18 +697,21 @@ pub(crate) const CONCEPTS: &[&[&str]] = &[
     &[
         "llm",
         "large language model",
+        "large language models",
         "大規模言語モデル",
         "대규모 언어 모델",
     ],
     &[
         "gpu",
         "graphics processing unit",
+        "graphics processing units",
         "画像処理装置",
         "그래픽 처리 장치",
     ],
     &[
         "cpu",
         "central processing unit",
+        "central processing units",
         "中央処理装置",
         "중앙 처리 장치",
     ],
@@ -759,6 +765,75 @@ pub(crate) const TECH_CONCEPTS: &[&[&str]] = &[
     &["flexbox", "フレックスボックス", "플렉스박스"],
     &["coroutine", "コルーチン", "코루틴"],
     &["tutorial", "使い方", "入門", "튜토리얼"],
+    &["redirect", "redirects", "リダイレクト", "리다이렉트"],
+    &[
+        "proxy",
+        "reverse proxy",
+        "reverse-proxy",
+        "リバースプロキシ",
+        "プロキシ",
+        "프록시",
+        "中継",
+    ],
+    &["automatic", "自動", "자동"],
+    &[
+        "expire",
+        "expiration",
+        "有効期限",
+        "期限",
+        "만료",
+        "自動的に削除",
+        "自動削除",
+    ],
+    &["ttl", "time to live"],
+    &["mapping", "マッピング", "매핑"],
+    &[
+        "utility",
+        "ユーティリティ型",
+        "유틸리티",
+        "utility types",
+        "partial",
+        "optional",
+        "省略可能",
+        "선택적",
+    ],
+    &["builtin", "組み込み型", "내장"],
+    &["defer", "cleanup", "後始末", "지연", "遅延実行"],
+    &["certificate", "証明書", "인증서"],
+    &["persistence", "永続化", "영속성"],
+    &["specification", "spec", "仕様", "명세"],
+    &["fixture", "fixtures", "フィクスチャ", "픽스처"],
+    &["rollout", "ロールアウト", "롤아웃"],
+    &["directive", "directives", "ディレクティブ", "지시어"],
+    &["release", "releases", "リリース", "新機能", "릴리스"],
+    &["quantization", "量子化", "양자화"],
+    &["lazy", "遅延評価", "지연 평가"],
+    &["typesetting", "組版", "조판"],
+    &["package", "パッケージ管理", "패키지"],
+    &["スライス", "slice", "slices"],
+    &["内部可変", "内部可変性", "interior mutability", "refcell"],
+    &["参照カウント", "reference counting"],
+    &["ワークスペース", "workspace", "workspaces"],
+    &["コマンドライン引数", "command line arguments", "argv"],
+    &["終了コード", "状態番号", "exit code", "exitcode"],
+    &["unit test", "単体テスト", "単体検査", "단위 테스트"],
+    &[
+        "integration test",
+        "結合テスト",
+        "統合テスト",
+        "통합 테스트",
+    ],
+    &["single precision", "単精度", "f32", "단정밀도"],
+    &["epsilon", "イプシロン", "機械イプシロン", "엡실론"],
+    &["脆弱性", "vulnerability", "vulnerabilities"],
+    &["debugger", "デバッガ", "デバッガー", "디버거"],
+    &["sandbox", "サンドボックス", "샌드박스"],
+    &["governance", "ガバナンス", "거버넌스"],
+    &["shadow dom", "シャドウdom", "シャドウ dom", "섀도우 dom"],
+    &["gui", "ウィンドウ", "グラフィカルユーザーインターフェース"],
+    &["image map", "画像マップ", "이미지 맵"],
+    &["xslt", "スタイルシート変換"],
+    &["bfcache", "バックフォワードキャッシュ"],
 ];
 
 /// Do not match short Latin aliases inside words such as "email" or "html".
@@ -1723,27 +1798,25 @@ pub(crate) fn query_language(query: &str) -> &'static str {
     // 没 is also Japanese ("沈没"), so it needs a Chinese phrase around it.
     let has_simplified_zh = has_simplified_zh
         || (!has_kana && ["没有", "没什", "没关"].iter().any(|p| query.contains(p)));
-    if has_simplified_zh {
-        "zh"
-    } else if query.chars().any(|c| {
-        matches!(
-            c as u32,
-            0x3040..=0x30ff
-                | 0x3400..=0x4dbf
-                | 0x4e00..=0x9fff
-                | 0xf900..=0xfaff
-                | 0xff61..=0xff9f
-                | 0x20000..=0x323af
-        )
-    }) {
-        "ja"
-    } else if query.chars().any(|c| {
+    let has_hangul = query.chars().any(|c| {
         matches!(
             c as u32,
             0x1100..=0x11ff | 0x3130..=0x318f | 0xa960..=0xa97f | 0xac00..=0xd7af | 0xd7b0..=0xd7ff
         )
-    }) {
+    });
+    if has_simplified_zh {
+        "zh"
+    } else if has_kana {
+        "ja"
+    } else if has_hangul {
         "ko"
+    } else if query.chars().any(|c| {
+        matches!(
+            c as u32,
+            0x3400..=0x4dbf | 0x4e00..=0x9fff | 0xf900..=0xfaff | 0x20000..=0x323af
+        )
+    }) {
+        "ja"
     } else {
         "en"
     }
@@ -1801,7 +1874,7 @@ fn is_valid_language_code(value: &str) -> bool {
 mod tests {
     #[test]
     fn local_index_bangs_are_explicit_sources_without_remote_engines() {
-        for source in ["local_index", "wikipedia_index"] {
+        for source in ["local_index", "wikipedia_index", "local_references"] {
             let query = super::Query::parse(
                 &format!("!{source} rust ownership"),
                 &crate::engine::EngineRegistry::default(),
@@ -2046,6 +2119,38 @@ mod tests {
 
     fn understand(text: &str) -> QueryUnderstanding {
         QueryUnderstanding::analyze(text)
+    }
+
+    #[test]
+    fn concept_aliases_are_unique() {
+        let mut seen = std::collections::HashSet::new();
+        for group in CONCEPTS.iter().chain(TECH_CONCEPTS) {
+            for &alias in *group {
+                assert!(seen.insert(alias), "duplicate alias: {alias}");
+            }
+        }
+    }
+
+    #[test]
+    fn technical_concepts_bridge_japanese_and_korean() {
+        for (english, japanese, korean) in [
+            ("quantization", "量子化", "양자화"),
+            ("lazy", "遅延評価", "지연 평가"),
+            ("concurrency", "並列処理", "동시성"),
+            ("typesetting", "組版", "조판"),
+            ("package", "パッケージ管理", "패키지"),
+        ] {
+            for term in [japanese, korean] {
+                assert!(
+                    understand(term)
+                        .ranking_hints()
+                        .aliases
+                        .iter()
+                        .any(|group| group.contains(&english)),
+                    "{term}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -2567,6 +2672,8 @@ mod tests {
         for query in ["有没有向量数据库", "这是什么", "没关系 意思"] {
             assert_eq!(query_language(query), "zh", "{query}");
         }
+        assert_eq!(query_language("京都大学 한국어"), "ko");
+        assert_eq!(query_language("한국어 とは"), "ja");
     }
 
     #[test]

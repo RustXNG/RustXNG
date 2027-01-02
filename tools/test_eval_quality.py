@@ -128,9 +128,42 @@ class CategoryReportTest(unittest.TestCase):
         report, stdout = self.run_report([], [], "--by-lang", "--by-category")
         self.assertEqual(report["questions"], 0)
         self.assertEqual(report["mrr@10"], 0)
+        self.assertEqual(report["zero_results"], 0)
+        self.assertEqual(report["p90_ms"], 0.0)
+        self.assertIn("provenance", report)
         self.assertEqual(report["by_category"], {})
         self.assertEqual(report["by_lang_category"], {})
         self.assertIn("dom@5=0/0", stdout)
+
+    def test_zero_results_and_percentiles_are_reported(self):
+        questions = [
+            {"id": str(i), "query": "test", "gold": ["https://example.com/ok"]}
+            for i in range(4)
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            questions_path = Path(directory) / "questions.json"
+            report_path = Path(directory) / "report.json"
+            questions_path.write_text(json.dumps({"queries": questions}), encoding="utf-8")
+            argv = [
+                "eval_quality.py", "--questions", str(questions_path),
+                "--json", str(report_path), "--delay", "0",
+            ]
+            with (
+                patch("sys.argv", argv),
+                patch("eval_quality.search", side_effect=[
+                    {"urls": ["https://example.com/ok"], "millis": 100.0},
+                    {"urls": [], "millis": 500.0},
+                    {"urls": ["https://example.com/ok"], "millis": 200.0},
+                    {"urls": [], "millis": 1200.0},
+                ]),
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                self.assertEqual(eval_quality.main(), 0)
+            report = json.loads(report_path.read_text(encoding="utf-8"))
+        self.assertEqual(report["zero_results"], 2)
+        self.assertEqual(report["p90_ms"], 1200.0)
+        self.assertEqual(report["p95_ms"], 1200.0)
+        self.assertIn("settings_sha256", report["provenance"])
 
 
 # /bin/true exists on Linux but not on macOS or Windows; resolve it once.

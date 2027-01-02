@@ -6,8 +6,10 @@ import json
 import sys
 import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from http.server import ThreadingHTTPServer
 from pathlib import Path
+from unittest.mock import Mock, patch
 
 TOOLS = Path(__file__).resolve().parent
 sys.path.insert(0, str(TOOLS))
@@ -85,6 +87,274 @@ class ServerHarness:
         return self.request("POST", path, json.dumps(payload).encode("utf-8"))
 
 
+class EmbedCacheTest(unittest.TestCase):
+    def test_mixed_hits_and_duplicates_preserve_order(self):
+        embedder = StubEmbedder({"a": [1.0], "b": [2.0], "c": [3.0]})
+        service = es.EmbedService(embedder, "model")
+        first = service.embeddings(["a", "a"])
+        first["data"][0]["embedding"][0] = -1.0
+        inputs = ["c", "a", "b", "c", "a"]
+        result = service.embeddings(inputs)
+        self.assertEqual(
+            [row["embedding"] for row in result["data"]], [[3.0], [1.0], [2.0], [3.0], [1.0]]
+        )
+        self.assertEqual(service.embeddings(inputs), result)
+        self.assertEqual(embedder.calls, [["a"], ["c", "b"]])
+        health = service.health()
+        self.assertEqual(health["cache_entries"], 3)
+        self.assertEqual(health["cache_hits"], 7)
+        self.assertEqual(health["cache_misses"], 5)
+
+    def test_lru_promotes_hits_and_handles_batches_larger_than_cache(self):
+        embedder = StubEmbedder()
+        service = es.EmbedService(embedder, "model", cache_size=2)
+        service.embeddings(["a", "b"])
+        service.embeddings(["a"])
+        service.embeddings(["c"])
+        service.embeddings(["a", "b"])
+        self.assertEqual(embedder.calls, [["a", "b"], ["c"], ["b"]])
+        result = service.embeddings(["d", "a", "e", "f", "d"])
+        self.assertEqual(embedder.calls[-1], ["d", "e", "f"])
+        self.assertEqual([row["embedding"][1] for row in result["data"]], [1, 1, 2, 3, 1])
+        service.embeddings(["e", "f"])
+        self.assertEqual(len(embedder.calls), 4)
+        self.assertEqual(service.health()["cache_entries"], 2)
+
+    def test_zero_size_disables_retention(self):
+        embedder = StubEmbedder()
+        service = es.EmbedService(embedder, "model", cache_size=0)
+        for _ in range(2):
+            service.embeddings(["x", "x"])
+        self.assertEqual(embedder.calls, [["x"], ["x"]])
+        self.assertEqual(service.health()["cache_entries"], 0)
+        self.assertEqual(service.health()["cache_hits"], 0)
+
+    def test_incomplete_batch_does_not_populate_cache(self):
+        embedder = Mock()
+        embedder.embed.side_effect = [[[1.0]], [[1.0], [2.0]]]
+        service = es.EmbedService(embedder, "model")
+        with self.assertRaises(ValueError):
+            service.embeddings(["a", "b"])
+        self.assertEqual(service.health()["cache_entries"], 0)
+        service.embeddings(["a", "b"])
+        embedder.embed.assert_called_with(["a", "b"])
+
+    def test_e5_shares_prefixed_vectors_and_breaks_ties_by_index(self):
+        embedder = StubEmbedder(
+            {
+                "query: rust": [1.0, 0.0],
+                "passage: rust": [0.0, 1.0],
+                "passage: match": [1.0, 0.0],
+                "passage: opposite": [-1.0, 0.0],
+            }
+        )
+        service = es.EmbedService(embedder, "multilingual-E5-small")
+        service.embeddings(["query: rust"])
+        docs = ["rust", "match", "opposite", "passage: match"]
+        result = service.rerank("rust", docs)
+        self.assertEqual(service.rerank("query: rust", docs), result)
+        self.assertEqual(
+            embedder.calls,
+            [["query: rust"], ["passage: rust", "passage: match", "passage: opposite"]],
+        )
+        self.assertEqual(
+            result["results"],
+            [
+                {"index": 1, "relevance_score": 1.0},
+                {"index": 3, "relevance_score": 1.0},
+                {"index": 0, "relevance_score": 0.0},
+                {"index": 2, "relevance_score": -1.0},
+            ],
+        )
+
+    def test_concurrent_eviction_does_not_lose_in_flight_hits(self):
+        started = threading.Event()
+        release = threading.Event()
+
+        class BlockingEmbedder(StubEmbedder):
+            def embed(self, texts):
+                if "slow" in texts:
+                    started.set()
+                    if not release.wait(timeout=5):
+                        raise TimeoutError("inference did not resume")
+                return super().embed(texts)
+
+        service = es.EmbedService(BlockingEmbedder(), "model", cache_size=1)
+        service.embeddings(["a"])
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(service.embeddings, ["a", "slow"])
+            try:
+                self.assertTrue(started.wait(timeout=2))
+                service.embeddings(["other"])
+                self.assertEqual(service.health()["cache_entries"], 1)
+            finally:
+                release.set()
+            rows = pending.result(timeout=2)["data"]
+        self.assertEqual([row["embedding"][0] for row in rows], [1, 4])
+        self.assertEqual(service.health()["cache_entries"], 1)
+
+
+class TransformersTest(unittest.TestCase):
+    def test_batch_limits_and_output_order(self):
+        embedder = es.TransformersEmbedder.__new__(es.TransformersEmbedder)
+        reranker = es.TransformersReranker.__new__(es.TransformersReranker)
+        texts = [str(i) for i in range(129)]
+        with patch.object(
+            embedder, "_embed_batch", side_effect=lambda batch: [[float(text)] for text in batch]
+        ) as embed:
+            self.assertEqual(embedder.embed(texts), [[float(i)] for i in range(129)])
+            self.assertEqual(
+                [len(c.args[0]) for c in embed.call_args_list], [16] * 8 + [1]
+            )
+        with patch.object(
+            reranker,
+            "_rerank_batch",
+            side_effect=lambda pairs: [float(doc) for query, doc in pairs if query == "q"],
+        ) as rerank:
+            self.assertEqual(reranker.rerank("q", texts[:128]), list(range(128)))
+            self.assertEqual([len(c.args[0]) for c in rerank.call_args_list], [16] * 8)
+
+    def test_length_sorted_batches_preserve_input_order(self):
+        embedder = es.TransformersEmbedder.__new__(es.TransformersEmbedder)
+        reranker = es.TransformersReranker.__new__(es.TransformersReranker)
+        texts = [
+            "long snippet " * 20,
+            "tiny",
+            "medium doc " * 8,
+            "",
+            "x" * 300,
+            "abc",
+            "de",
+            "another tiny",
+        ]
+        with patch.object(
+            embedder, "_embed_batch", side_effect=lambda batch: [[float(len(t))] for t in batch]
+        ) as embed:
+            self.assertEqual(embedder.embed(texts), [[float(len(t))] for t in texts])
+            flat = [text for call in embed.call_args_list for text in call.args[0]]
+            self.assertEqual([len(t) for t in flat], sorted(len(t) for t in texts))
+        with patch.object(
+            reranker,
+            "_rerank_batch",
+            side_effect=lambda pairs: [float(len(doc)) for _, doc in pairs],
+        ) as rerank:
+            self.assertEqual(reranker.rerank("q", texts), [float(len(t)) for t in texts])
+            flat_docs = [doc for call in rerank.call_args_list for _, doc in call.args[0]]
+            self.assertEqual([len(d) for d in flat_docs], sorted(len(t) for t in texts))
+
+    def test_device_and_threads_cli(self):
+        for device, expected in [("auto", "cpu"), ("cuda", "cuda"), ("mps", "mps")]:
+            torch, transformers = Mock(), Mock()
+            argv = [
+                "embed_server.py",
+                "--backend",
+                "transformers",
+                "--rerank-model",
+                "rank",
+                "--device",
+                device,
+            ]
+            if device == "auto":
+                argv.extend(["--threads", "3"])
+            with (
+                self.subTest(device=device),
+                patch.dict(sys.modules, torch=torch, transformers=transformers),
+                patch.object(sys, "argv", argv),
+                patch.object(es, "ThreadingHTTPServer"),
+                patch("builtins.print"),
+            ):
+                es.main()
+                if device == "auto":
+                    torch.set_num_threads.assert_called_once_with(3)
+                else:
+                    torch.set_num_threads.assert_not_called()
+                for cls in (
+                    transformers.AutoModel,
+                    transformers.AutoModelForSequenceClassification,
+                ):
+                    cls.from_pretrained.return_value.to.assert_called_once_with(expected)
+
+    def test_cpu_auto_threads_int8_quantize_and_health(self):
+        torch, transformers = Mock(), Mock()
+        with (
+            patch.dict(sys.modules, torch=torch, transformers=transformers),
+            patch("os.cpu_count", return_value=32),
+        ):
+            service = es.build_service(
+                backend="transformers",
+                embed_model="m",
+                device="cpu",
+                threads=0,
+                max_length=96,
+                quantize="int8",
+            )
+            torch.set_num_threads.assert_called_once_with(8)
+            health = service.health()
+        self.assertEqual(health["max_length"], 96)
+        self.assertEqual(health["quantize"], "int8")
+        torch.ao.quantization.quantize_dynamic.assert_called_once()
+        # Non-CPU devices keep the full-precision model and report "none".
+        torch2, transformers2 = Mock(), Mock()
+        with (
+            patch.dict(sys.modules, torch=torch2, transformers=transformers2),
+        ):
+            cuda_service = es.build_service(
+                backend="transformers",
+                embed_model="m",
+                device="cuda",
+                threads=0,
+                quantize="int8",
+            )
+        torch2.set_num_threads.assert_not_called()
+        torch2.ao.quantization.quantize_dynamic.assert_not_called()
+        self.assertEqual(cuda_service.health()["quantize"], "none")
+
+    def test_max_length_and_quantize_cli_parsing(self):
+        service = Mock()
+        service.backend, service.embed_model, service.rerank_model = "transformers", "m", ""
+        argv = [
+            "embed_server.py",
+            "--backend",
+            "transformers",
+            "--max-length",
+            "96",
+            "--quantize",
+            "int8",
+        ]
+        with (
+            patch.object(sys, "argv", argv),
+            patch.object(es, "build_service", return_value=service) as build,
+            patch.object(es, "ThreadingHTTPServer"),
+            patch("builtins.print"),
+        ):
+            es.main()
+        build.assert_called_once_with(
+            backend="transformers",
+            embed_model=es.DEFAULT_EMBED_MODEL,
+            rerank_model="",
+            device=es.DEFAULT_DEVICE,
+            threads=0,
+            max_length=96,
+            quantize="int8",
+        )
+        with (
+            patch.object(sys, "argv", ["embed_server.py"]),
+            patch.object(es, "build_service", return_value=service) as build,
+            patch.object(es, "ThreadingHTTPServer"),
+            patch("builtins.print"),
+        ):
+            es.main()
+        build.assert_called_once_with(
+            backend="auto",
+            embed_model=es.DEFAULT_EMBED_MODEL,
+            rerank_model="",
+            device=es.DEFAULT_DEVICE,
+            threads=0,
+            max_length=es.DEFAULT_MAX_LENGTH,
+            quantize="none",
+        )
+
+
 class EmbedServerTest(unittest.TestCase):
     def test_healthz_returns_metadata(self):
         service = es.EmbedService(
@@ -103,6 +373,11 @@ class EmbedServerTest(unittest.TestCase):
                     "backend": "transformers",
                     "embed_model": "intfloat/multilingual-e5-small",
                     "rerank_model": "BAAI/bge-reranker-v2-m3",
+                    "max_length": es.DEFAULT_MAX_LENGTH,
+                    "quantize": "none",
+                    "cache_entries": 0,
+                    "cache_hits": 0,
+                    "cache_misses": 0,
                 },
             )
             missing_status, _ = srv.request("GET", "/unknown")

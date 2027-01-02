@@ -78,6 +78,97 @@ asm_dot_f32:
     ret
     .size asm_dot_f32, .-asm_dot_f32
 
+/* Advances rdi by r11 bytes, reads the query from r10, returns eax.
+ * The scalar tail also clobbers ecx and edx. */
+    .macro dot_i8_row
+    vpxor   %ymm0, %ymm0, %ymm0
+    vpxor   %ymm1, %ymm1, %ymm1
+    cmpq    $32, %r11
+    jb      2f
+1:
+    vpmovsxbw (%rdi), %ymm2
+    vpmovsxbw (%r10), %ymm3
+    vpmaddwd %ymm3, %ymm2, %ymm2
+    vpaddd  %ymm2, %ymm0, %ymm0
+    vpmovsxbw 16(%rdi), %ymm2
+    vpmovsxbw 16(%r10), %ymm3
+    vpmaddwd %ymm3, %ymm2, %ymm2
+    vpaddd  %ymm2, %ymm1, %ymm1
+    addq    $32, %rdi
+    addq    $32, %r10
+    subq    $32, %r11
+    cmpq    $32, %r11
+    jae     1b
+2:
+    cmpq    $16, %r11
+    jb      3f
+    vpmovsxbw (%rdi), %ymm2
+    vpmovsxbw (%r10), %ymm3
+    vpmaddwd %ymm3, %ymm2, %ymm2
+    vpaddd  %ymm2, %ymm0, %ymm0
+    addq    $16, %rdi
+    addq    $16, %r10
+    subq    $16, %r11
+3:
+    vpaddd  %ymm1, %ymm0, %ymm0
+    vextracti128 $1, %ymm0, %xmm1
+    vpaddd  %xmm1, %xmm0, %xmm0
+    vpsrldq $8, %xmm0, %xmm1
+    vpaddd  %xmm1, %xmm0, %xmm0
+    vpsrldq $4, %xmm0, %xmm1
+    vpaddd  %xmm1, %xmm0, %xmm0
+    vmovd   %xmm0, %eax
+    vzeroupper
+    testq   %r11, %r11
+    jz      5f
+4:
+    movsbl  (%rdi), %ecx
+    movsbl  (%r10), %edx
+    imull   %edx, %ecx
+    addl    %ecx, %eax
+    incq    %rdi
+    incq    %r10
+    decq    %r11
+    jnz     4b
+5:
+    .endm
+
+    .p2align 5
+    .globl asm_dot_i8
+    .type asm_dot_i8, @function
+asm_dot_i8:
+    movq    %rsi, %r10
+    movq    %rdx, %r11
+    dot_i8_row
+    ret
+    .size asm_dot_i8, .-asm_dot_i8
+
+    .p2align 5
+    .globl asm_dot_batch_i8
+    .type asm_dot_batch_i8, @function
+asm_dot_batch_i8:
+    testq   %r8, %r8
+    jz      .Li8_done
+    /* Preserve the query, dimension and scale across the row tail. */
+    vmovq   %rdx, %xmm4
+    vmovq   %rcx, %xmm5
+    vmovaps %xmm0, %xmm7
+.Li8_row:
+    vmovq   %xmm4, %r10
+    vmovq   %xmm5, %r11
+    dot_i8_row
+    vcvtsi2ssl %eax, %xmm0, %xmm0
+    vmulss  (%rsi), %xmm7, %xmm1
+    vmulss  %xmm1, %xmm0, %xmm0
+    vmovss  %xmm0, (%r9)
+    addq    $4, %rsi
+    addq    $4, %r9
+    decq    %r8
+    jnz     .Li8_row
+.Li8_done:
+    ret
+    .size asm_dot_batch_i8, .-asm_dot_batch_i8
+
     .p2align 5
 
 /* float asm_norm2_f32(const float *a, size_t n)

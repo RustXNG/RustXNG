@@ -98,8 +98,6 @@ def stats(values: list[float]) -> dict:
 
 def jaccard(left: list[str], right: list[str]) -> float:
     a, b = set(left), set(right)
-    if not a and not b:
-        return 1.0
     if not a or not b:
         return 0.0
     return len(a & b) / len(a | b)

@@ -3366,14 +3366,14 @@ fn tidy(line: &str) -> String {
 }
 
 struct HighlightCandidate {
-    score: (usize, usize),
+    score: (usize, usize, usize),
     index: usize,
     passage: String,
     lower: String,
 }
 
 impl HighlightCandidate {
-    fn key(&self) -> (Reverse<(usize, usize)>, usize) {
+    fn key(&self) -> (Reverse<(usize, usize, usize)>, usize) {
         (Reverse(self.score), self.index)
     }
 }
@@ -3400,17 +3400,47 @@ impl Ord for HighlightCandidate {
 
 struct HighlightKey<'a> {
     words: HashSet<&'a str>,
+    numbers: Vec<(bool, &'a str)>,
     bigrams: Option<HashSet<(char, char)>>,
+}
+
+/// Extracts signed numeric tokens in order so swapped or negated numbers stay distinct.
+/// Recognizes ASCII `-`, Unicode minus `−` (U+2212), and fullwidth `－` (U+FF0D).
+fn signed_numbers(text: &str) -> Vec<(bool, &str)> {
+    let mut out = Vec::new();
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_digit() {
+            let negative = text[..i]
+                .chars()
+                .next_back()
+                .is_some_and(|ch| matches!(ch, '-' | '\u{2212}' | '\u{ff0d}'));
+            let start = i;
+            while i < bytes.len() && bytes[i].is_ascii_digit() {
+                i += 1;
+            }
+            out.push((negative, &text[start..i]));
+        } else {
+            i += 1;
+        }
+    }
+    out
 }
 
 impl<'a> HighlightKey<'a> {
     fn new(lower: &'a str) -> Self {
         let words: HashSet<&'a str> = lower.split_whitespace().collect();
+        let numbers = signed_numbers(lower);
         let token_count = lower.split_whitespace().take(3).count();
         let bigrams = (token_count <= 2 && lower.chars().any(is_cjk_letter))
             .then(|| cjk_bigrams(lower))
             .filter(|set| !set.is_empty());
-        Self { words, bigrams }
+        Self {
+            words,
+            numbers,
+            bigrams,
+        }
     }
 }
 
@@ -3428,6 +3458,9 @@ fn cjk_bigrams(text: &str) -> HashSet<(char, char)> {
 }
 
 fn near_duplicate(candidate: &HighlightKey<'_>, other: &HighlightKey<'_>) -> bool {
+    if candidate.numbers != other.numbers {
+        return false;
+    }
     if let (Some(a), Some(b)) = (&candidate.bigrams, &other.bigrams) {
         let smaller = a.len().min(b.len());
         let shared = a.intersection(b).count();
@@ -3436,6 +3469,27 @@ fn near_duplicate(candidate: &HighlightKey<'_>, other: &HighlightKey<'_>) -> boo
     let shared = candidate.words.intersection(&other.words).count();
     let union = candidate.words.len() + other.words.len() - shared;
     union > 0 && 5 * shared >= 4 * union
+}
+
+/// Zero-allocation ASCII case-insensitive pre-filter over a raw span.
+/// Uses AVX2 `term_hits_mask` under `native-kernels` to skip non-matching spans
+/// before normalizing or lowercasing.
+pub(crate) fn ascii_span_has_any_needle(hay: &[u8], needles_lower: &[&[u8]]) -> bool {
+    #[cfg(feature = "native-kernels")]
+    {
+        crate::native_kernels::term_hits_mask(hay, needles_lower) != 0
+    }
+    #[cfg(not(feature = "native-kernels"))]
+    {
+        needles_lower.iter().any(|needle| {
+            let nlen = needle.len();
+            nlen > 0
+                && hay.len() >= nlen
+                && hay
+                    .windows(nlen)
+                    .any(|win| win.eq_ignore_ascii_case(needle))
+        })
+    }
 }
 
 /// Returns ranked query matches, preserving short code blocks.
@@ -3455,12 +3509,61 @@ pub fn extract_highlights(
     if terms.is_empty() {
         return Vec::new();
     }
+    let alias_groups = concept_alias_groups(&query);
+    // Derive sound prefilter needles from `rank::term_prefilter_needles` so
+    // inflections (`queries` -> `quer`) and alternate spellings (`c++` -> `cpp`)
+    // are never dropped; bypass prefiltering when terms exceed the 32-bit mask.
+    let ascii_needles: Option<Vec<&[u8]>> = if alias_groups.is_empty()
+        && terms
+            .keys()
+            .all(|term| term.is_ascii() && !term.bytes().any(|b| b.is_ascii_whitespace()))
+    {
+        let mut needles: Vec<&[u8]> = Vec::new();
+        for term in terms.keys() {
+            let (root, spelled) = crate::results::rank::term_prefilter_needles(term);
+            if !root.is_empty() && !needles.contains(&root.as_bytes()) {
+                needles.push(root.as_bytes());
+            }
+            if let Some(alt) = spelled
+                && !needles.contains(&alt.as_bytes())
+            {
+                needles.push(alt.as_bytes());
+            }
+        }
+        (!needles.is_empty() && needles.len() <= 32).then_some(needles)
+    } else {
+        None
+    };
+    let terms: Vec<_> = terms
+        .into_iter()
+        .map(|(term, exact)| {
+            let mut groups = 0u16;
+            if term.is_ascii() {
+                for (i, aliases) in alias_groups.iter().enumerate() {
+                    if aliases.iter().any(|&alias| {
+                        crate::results::rank::matches_term(term, alias)
+                            || crate::results::rank::matches_term(alias, term)
+                    }) {
+                        groups |= 1 << i;
+                    }
+                }
+            }
+            (term, exact, groups)
+        })
+        .collect();
     let cap = max_highlights.saturating_mul(4).max(16);
-    let mut ranked: BinaryHeap<HighlightCandidate> = BinaryHeap::with_capacity(cap);
+    let mut ranked: BinaryHeap<HighlightCandidate> = BinaryHeap::new();
     let mut index = 0usize;
     for_each_highlight_span(text, |span, code| {
         let current_index = index;
         index += 1;
+        // Skip normalizing/lowercasing ASCII spans that cannot match any ASCII query term.
+        if let Some(needles) = &ascii_needles
+            && span.is_ascii()
+            && !ascii_span_has_any_needle(span.as_bytes(), needles)
+        {
+            return;
+        }
         let passage = if code {
             span.to_owned()
         } else {
@@ -3468,35 +3571,57 @@ pub fn extract_highlights(
         };
         let lower = passage.to_lowercase();
         let mut excerpt = utf8_prefix(&passage, max_chars);
-        let mut score = (0, 0);
+        let mut direct_hits = 0usize;
+        let mut exact_direct_hits = 0usize;
+        let mut alias_hits = 0usize;
         let mut first = lower.len();
-        for (&term, &exact) in &terms {
-            if crate::results::rank::matches_term(&lower, term) {
-                score.0 += 1;
-                score.1 += usize::from(exact);
-                if excerpt.len() < passage.len()
-                    && let Some(at) = lower.find(term)
-                {
-                    first = first.min(at);
-                }
+        let mut covered = 0u16;
+        for &(term, exact, groups) in &terms {
+            if let Some(at) = crate::results::rank::term_match_offset(&lower, term) {
+                direct_hits += 1;
+                exact_direct_hits += usize::from(exact);
+                first = first.min(at);
+                covered |= groups;
             }
         }
-        if score.0 == 0 {
+        // An explicit abbreviation only covers its concept on spans where it matched.
+        for (i, aliases) in alias_groups.iter().enumerate() {
+            if covered & (1 << i) != 0 {
+                continue;
+            }
+            if let Some(at) = aliases
+                .iter()
+                .filter_map(|alias| crate::results::rank::term_match_offset(&lower, alias))
+                .min()
+            {
+                first = first.min(at);
+                alias_hits += 1;
+            }
+        }
+        if direct_hits == 0 && alias_hits == 0 {
             return;
         }
+        // Literal hits outweigh alias hits 4:3, so one direct match beats one
+        // alias match while two alias hits beat a single literal hit.
+        let score = (
+            direct_hits * 4 + alias_hits * 3,
+            direct_hits,
+            exact_direct_hits,
+        );
         if ranked.len() == cap
             && let Some(worst) = ranked.peek()
             && (Reverse(score), current_index) >= worst.key()
         {
             return;
         }
-        if first < lower.len() && first >= excerpt.len() {
-            // Map a late match back to the original text even if lowercasing expanded it.
-            let start = passage
-                .char_indices()
-                .flat_map(|(at, ch)| ch.to_lowercase().map(move |_| at))
-                .nth(lower[..first].chars().count())
-                .unwrap_or(0);
+        // Map the lowercase offset back first: case conversion can change the
+        // byte length in either direction, so the two offsets are not comparable.
+        let start = passage
+            .char_indices()
+            .flat_map(|(at, ch)| ch.to_lowercase().map(move |_| at))
+            .nth(lower[..first].chars().count())
+            .unwrap_or(0);
+        if first < lower.len() && start >= excerpt.len() {
             let from = passage[..start]
                 .char_indices()
                 .rev()
@@ -3546,24 +3671,6 @@ fn highlight_terms(query: &str) -> HashMap<&str, bool> {
     if !query.chars().any(is_cjk_letter) {
         return terms;
     }
-    for group in crate::query::CONCEPTS
-        .iter()
-        .chain(crate::query::TECH_CONCEPTS)
-    {
-        if group
-            .iter()
-            .any(|&alias| !alias.is_ascii() && query.contains(alias))
-        {
-            for &alias in *group {
-                if alias.is_ascii() {
-                    terms.entry(alias).or_insert(false);
-                    if terms.len() == MAX_TERMS {
-                        return terms;
-                    }
-                }
-            }
-        }
-    }
     for run in query.split(|c| !is_cjk_letter(c)) {
         let mut previous = None;
         for (index, c) in run.char_indices() {
@@ -3579,6 +3686,37 @@ fn highlight_terms(query: &str) -> HashMap<&str, bool> {
         }
     }
     terms
+}
+
+fn concept_alias_groups(query: &str) -> Vec<Vec<&'static str>> {
+    const MAX_ALIAS_GROUPS: usize = 12;
+    if query.is_ascii() {
+        return Vec::new();
+    }
+    let mut groups = Vec::new();
+    for group in crate::query::CONCEPTS
+        .iter()
+        .chain(crate::query::TECH_CONCEPTS)
+    {
+        if groups.len() >= MAX_ALIAS_GROUPS {
+            break;
+        }
+        if !group
+            .iter()
+            .any(|&alias| !alias.is_ascii() && query.contains(alias))
+        {
+            continue;
+        }
+        let aliases: Vec<&'static str> = group
+            .iter()
+            .copied()
+            .filter(|alias| alias.is_ascii())
+            .collect();
+        if !aliases.is_empty() {
+            groups.push(aliases);
+        }
+    }
+    groups
 }
 
 fn for_each_highlight_span<'a>(text: &'a str, mut visit: impl FnMut(&'a str, bool)) {
@@ -3725,6 +3863,20 @@ mod tests {
     }
 
     #[test]
+    fn highlights_compare_offsets_in_the_original_text_after_case_conversion() {
+        // `İ` lowercases to `i` + U+0307, so its lowercase offset runs ahead of
+        // the original one and the excerpt bound must be checked after mapping.
+        let text = format!("{}needle", "İstanbul ".repeat(6));
+        assert_eq!(
+            extract_highlights(&text, "needle", 1, text.chars().count()),
+            [text.as_str()]
+        );
+        let cut = extract_highlights(&text, "needle", 1, 40);
+        assert_eq!(cut.len(), 1);
+        assert!(cut[0].ends_with("needle"), "{cut:?}");
+    }
+
+    #[test]
     fn highlights_expand_cjk_concepts_and_rank_direct_matches_first() {
         let text = "Use async functions. See the docs. Borrowing is safe. 非同期処理。";
         assert_eq!(
@@ -3742,12 +3894,123 @@ mod tests {
     }
 
     #[test]
+    fn highlights_match_english_concept_aliases_for_cjk_queries() {
+        let page = concat!(
+            "Rust is a systems language.\n",
+            "Ownership guarantees memory safety in Rust programs.\n",
+            "Borrowing prevents data races.",
+        );
+        assert_eq!(
+            extract_highlights(page, "所有権 メモリ安全", 3, 200),
+            ["Ownership guarantees memory safety in Rust programs"]
+        );
+        // Equal match counts prefer literal Japanese evidence over alias-only lines.
+        let mixed = "Ownership guarantees memory safety. 所有権はメモリ安全を保証します。";
+        assert_eq!(
+            extract_highlights(mixed, "所有権 メモリ安全", 3, 200),
+            [
+                "所有権はメモリ安全を保証します",
+                "Ownership guarantees memory safety"
+            ]
+        );
+        // One literal hit (weight 4) beats an earlier alias-only hit (weight 3).
+        let cats = "Traits are fast. 猫が可愛い。";
+        assert_eq!(
+            extract_highlights(cats, "猫 トレイト", 3, 200),
+            ["猫が可愛い", "Traits are fast"]
+        );
+        // Multi-word English concept phrases still match.
+        assert_eq!(
+            extract_highlights("Machine learning is widely used.", "機械学習", 3, 200),
+            ["Machine learning is widely used"]
+        );
+        assert_eq!(
+            extract_highlights("Artificial intelligence is a field.", "인공지능", 1, 100),
+            ["Artificial intelligence is a field"]
+        );
+        assert_eq!(
+            extract_highlights("Machine learning is widely used.", "ml 機械学習", 1, 100),
+            ["Machine learning is widely used"]
+        );
+        assert_eq!(
+            extract_highlights(
+                "Rust works. ML and machine learning.",
+                "rust ml 機械学習",
+                2,
+                100
+            ),
+            ["Rust works", "ML and machine learning"]
+        );
+        // Inflected aliases share the direct hit.
+        let dedup = "The rust book. A hook runs.";
+        assert_eq!(
+            extract_highlights(dedup, "rust hook フック", 2, 200),
+            ["The rust book", "A hook runs"]
+        );
+        // Two alias hits (6) outrank one literal hit (4) on an English page.
+        let rich = "Rust is a compiled language. Async programs need good docs.";
+        assert_eq!(
+            extract_highlights(rich, "rust 非同期 ドキュメント", 3, 200),
+            [
+                "Async programs need good docs",
+                "Rust is a compiled language"
+            ]
+        );
+        // Pure-ASCII queries keep literal-only scoring and index tie-breaks.
+        assert_eq!(
+            extract_highlights(rich, "rust docs", 3, 200),
+            [
+                "Rust is a compiled language",
+                "Async programs need good docs"
+            ]
+        );
+    }
+
+    #[test]
+    fn highlights_preserve_plural_phrases_and_mixed_queries() {
+        for (query, target) in [
+            ("大規模言語モデル", "Large language models hallucinate"),
+            ("画像処理装置", "Graphics processing units"),
+            ("중앙 처리 장치", "Central processing units"),
+            ("model 大規模言語モデル", "An LLM predicts tokens"),
+            ("asyncによる非同期処理", "Async functions"),
+        ] {
+            assert_eq!(
+                extract_highlights(target, query, 1, 100),
+                [target],
+                "{query}"
+            );
+        }
+    }
+
+    #[test]
+    fn highlight_window_uses_word_boundaries_and_inflections() {
+        for (query, decoy, target) in [
+            ("ジェネリクス", "nongeneric", "generic parameter"),
+            ("queries", "querulous", "query plan"),
+            ("c++", "mycpp", "cpp compiler"),
+            (".net", "example.net", "dotnet runtime"),
+        ] {
+            let page = format!("{decoy} {}{target} details", "İ background ".repeat(16));
+            let hits = extract_highlights(&page, query, 1, 64);
+            assert!(
+                hits.first().is_some_and(|hit| hit.contains(target)),
+                "{query}: {hits:?}"
+            );
+        }
+    }
+
+    #[test]
     fn highlights_deduplicate_and_bound_untrusted_input() {
         let text =
             "Rust has one owner. RUST  has one owner. Rust has one owner here. Rust borrows.";
         assert_eq!(
             extract_highlights(text, "rust", 3, 50),
             ["Rust has one owner", "Rust borrows"]
+        );
+        assert_eq!(
+            extract_highlights("Rust works.", "rust", usize::MAX, 50),
+            ["Rust works"]
         );
         assert!(extract_highlights(text, " ", 3, 50).is_empty());
         assert!(extract_highlights(text, "rust", 0, 50).is_empty());
@@ -4580,5 +4843,46 @@ mod tests {
             canonical_url(&html, Some(&base)).as_deref(),
             Some("https://example.com/x/c")
         );
+    }
+
+    #[test]
+    fn highlights_preserve_contradictory_numbers_in_ascii_and_cjk() {
+        let en = "The API rate limit is 100 requests per minute.\n\n\
+                  The API rate limit is 900 requests per minute.";
+        let en_hits = extract_highlights(en, "api rate limit", 4, 200);
+        assert_eq!(en_hits.len(), 2, "{en_hits:?}");
+        assert!(en_hits.iter().any(|h| h.contains("100")));
+        assert!(en_hits.iter().any(|h| h.contains("900")));
+
+        let ja = "利用料金は月額100円です。\n\n利用料金は月額900円です。";
+        let ja_hits = extract_highlights(ja, "利用料金 月額", 4, 200);
+        assert_eq!(ja_hits.len(), 2, "{ja_hits:?}");
+        assert!(ja_hits.iter().any(|h| h.contains("100円")));
+        assert!(ja_hits.iter().any(|h| h.contains("900円")));
+
+        let swapped = "Latency changed from 100 to 900 ms.\n\nLatency changed from 900 to 100 ms.";
+        let swapped_hits = extract_highlights(swapped, "latency changed", 4, 200);
+        assert_eq!(swapped_hits.len(), 2, "{swapped_hits:?}");
+
+        let unicode_neg = "平均気温は\u{2212}10度でした。\n\n平均気温は10度でした。";
+        let neg_hits = extract_highlights(unicode_neg, "平均気温", 4, 200);
+        assert_eq!(neg_hits.len(), 2, "{neg_hits:?}");
+    }
+
+    #[test]
+    fn highlights_ascii_prefilter_preserves_inflections_spellings_and_non_ascii() {
+        let filler = "Unrelated boilerplate sentence without matching words.\n".repeat(40);
+        let doc = format!(
+            "{filler}\n\n\
+             Each SQL query resolves dependencies cleanly.\n\n\
+             Use cpp bindings for native speed.\n\n\
+             TOKIO spawns lightweight tasks.\n\n\
+             Café benchmark notes for tokio."
+        );
+        let hits = extract_highlights(&doc, "queries dependency c++ tokio", 6, 240);
+        assert!(hits.iter().any(|h| h.contains("SQL query")), "{hits:?}");
+        assert!(hits.iter().any(|h| h.contains("cpp bindings")), "{hits:?}");
+        assert!(hits.iter().any(|h| h.contains("TOKIO spawns")), "{hits:?}");
+        assert!(hits.iter().any(|h| h.contains("Café")), "{hits:?}");
     }
 }

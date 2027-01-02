@@ -640,6 +640,26 @@ async fn read_page_pages_through_a_returned_url_by_character() {
 }
 
 #[tokio::test]
+async fn read_page_matches_english_phrases_beyond_the_requested_prefix() {
+    let page = "<article><p>Opening paragraph.</p><p>Machine learning uses data.</p></article>";
+    let Fixture { client, origin, .. } = connect_with_page(page.into()).await;
+    call(&client, "search", json!({"query": "rust", "limit": 1})).await;
+    let url = format!("{origin}/rust");
+    for query in ["機械学習", "머신러닝", "ml 機械学習"] {
+        let read = call(
+            &client,
+            "read_page",
+            json!({"url": url, "query": query, "max_chars": 7}),
+        )
+        .await;
+        let value = structured(&read);
+        assert_eq!(value["text"], "Opening");
+        assert_eq!(value["passages"], json!(["Machine learning uses data"]));
+    }
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test]
 async fn read_page_selects_cjk_passages_from_the_entire_page() {
     let Fixture { client, origin, .. } = connect_with_page(
         "<html><body><article>前置きです。猫は眠っています！内存安全吗？\

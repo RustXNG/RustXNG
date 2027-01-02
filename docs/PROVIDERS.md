@@ -127,11 +127,11 @@ Hacker News（Algolia）と Europe PMC も、自動利用についての規定�
 クリーン構成（旧`clean-legacy`）は hit@10 123、旧フル版（`full-legacy`、現在の `settings.full.toml` とは別）は 165 です。技術文書 100 問と Exa・Tavily との比較は `docs/COMPARISON-2026-11-04.md` を参照してください。旧監査で、保存済みの結果から Swisscows と Yahoo! JAPAN を除いて試算した値は hit@10 57 でした（新しい検索ではないため、直接は比べられません）。
 正解が Wikipedia 以外の 58 問で取れたのは 2 問です。
 
-## Web/HTMLスクレイパーおよび任意BYOK/APIを含む構成（`settings.full.toml`）
+## 統合既定構成（`settings.toml`）に含まれるWeb/HTML検索元と任意BYOK/API
 
-`full` は `standard` の全検索元に、`standard` で規約・未確認・APIキー要件により無効にしている同梱のWeb/HTMLスクレイパー（DuckDuckGo、Bing、Brave、Yahoo、Yahoo! JAPAN、NAVER、Keenable、fyndなど）と任意のBYOK/API検索元を加えたオプトイン構成です。
+現在の既定構成（`settings.toml`）は、旧 `standard` の確認済み検索元に、同梱のWeb/HTML検索元（DuckDuckGo、Bing、Brave、Yahoo、Yahoo! JAPAN、NAVER、Keenable、fyndなど）および任意のBYOK/API検索元を統合しています（`--profile standard`・`--profile full`・`settings.full.toml` は後方互換エイリアスとして統合構成を参照します）。
 キー必須のAPI検索元はキー未設定時に起動時スキップされます。ローカルDB/サーバー系（SQL/MongoDB/Valkey/Solr/Elasticsearch/Meilisearch/Recoll/YaCy/Ollamaなど）、権利リスクにより既定無効とする検索元（`annas_archive`・`kickass`・`iqiyi`）、個別URL・トークン設定が必須の検索元（`apple_maps`・`cloudflareai`・`discourse`・`github_code`・`soundcloud`・`spotify`）、重複する地域版Bing、およびキャッシュ禁止規約と競合する `braveapi` は引き続き既定無効です。
-**個人・家庭内・非公開の運用でも、各提供元の利用規約や権利上の制約は免除されません。** 想定する自動取得・再利用が許容されるか運用者自身で確認した上で利用してください。公開インスタンスでの運用には `standard` または `clean` を推奨します。
+**個人・家庭内・非公開の運用でも、各提供元の利用規約や権利上の制約は免除されません。** 想定する自動取得・再利用が許容されるか運用者自身で確認した上で利用してください。外部プロバイダーを呼ばないローカル索引専用運用には `--profile clean`（`settings.clean.toml`）を使用してください。
 
 | 追加される検索元 | 条件 |
 | --- | --- |
@@ -178,8 +178,8 @@ Hacker News（Algolia）と Europe PMC も、自動利用についての規定�
 
 ## 全設定エントリの台帳
 
-[機械可読CSV](providers.csv)は同梱設定の全195エントリ（設定上有効167、無効28）を列挙します。[一次資料の確認記録](provider-policy.json)から、
-接続方式・規約URL・確認日・判断を載せます。**195件中53件は `unreviewed` のまま**です。統合デフォルト設定では同梱アダプターとキー必須BYOK API（未設定時は自動スキップ）を含めて有効化しており、各提供元の利用条件・再配布条件の確認は運用者自身が行ってください。
+[機械可読CSV](providers.csv)は同梱設定の全196エントリ（設定上有効168、無効28）を列挙します。[一次資料の確認記録](provider-policy.json)から、
+接続方式・規約URL・確認日・判断を載せます。**196件中53件は `unreviewed` のまま**です。統合デフォルト設定では同梱アダプターとキー必須BYOK API（未設定時は自動スキップ）を含めて有効化しており、各提供元の利用条件・再配布条件の確認は運用者自身が行ってください。
 
 自動取得を拒否する、検索に失敗し続ける、設定されたXPathを解釈できない、または未確認のまま放置されていた既定無効エントリと専用アダプター（57モジュール・75エントリ）を同梱設定から削除しました。
 

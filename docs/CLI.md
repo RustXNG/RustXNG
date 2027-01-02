@@ -20,7 +20,7 @@ rustxng mcp [--profile NAME] [--config FILE]     serve MCP tools on stdin/stdout
 
 | Flag | Meaning |
 | --- | --- |
-| `--profile <NAME>` | built-in provider set: `standard` (default), `full`, `clean` |
+| `--profile <NAME>` | built-in provider set (`default` or `clean`) |
 | `-c`, `--config <FILE>` | settings file laid over the profile (default: `$SEARXNG_SETTINGS_PATH`) |
 | `-b`, `--bind <ADDRESS>` | listen address (default: `server.bind_address`, loopback by default) |
 | `-p`, `--port <PORT>` | listen port (default: `server.port`, 29483) |
@@ -40,14 +40,97 @@ form.
 
 ### Profiles
 
-- `standard` — keyless providers that allow automated use (default).
-- `full` — standard plus shipped web/HTML scrapers and optional BYOK API
-  providers (key-gated APIs are skipped at startup when unset; operator terms,
-  rate limits, and charges apply).
-- `clean` — your own crawl and Wikipedia-dump indexes only; zero external
-  search engines. Requests that read a URL (such as `/scrape`, MCP `read_page`
-  or `research` page reads) still fetch it. `/readyz` reports not ready without
-  a local index.
+- `default` — the unified engine list, including optional providers that
+  require API keys. `standard`, `normal` and `full` are aliases.
+- `clean` — local search using your own indexes and optionally the
+  [built-in references](LOCAL-INDEX.md). Requests that read a URL (such as
+  `/scrape`, MCP `read_page` or `research` page reads) still fetch it.
+
+### Online search without provider keys
+
+From the repository root, run
+`rustxng --profile default --config settings.keyless.toml`.
+The [configuration](../settings.keyless.toml) replaces the engine list,
+excludes both Exa adapters and uses public search services alongside the
+built-in catalog, identifier resolver and any local indexes. Queries leave
+the machine. This enables Keenable's public endpoint. Check
+[provider terms and quotas](PROVIDERS.md) before use. No model server is needed.
+
+For ordinary parallel web searches, `accept_single_web_page` lets the grace
+period start with ten distinct eligible web URLs even if only one provider
+responds. A higher `staged_min_results` still applies. The option defaults
+to false. When enabled, MDN alone cannot end a general search while a web
+provider is still pending. The 1.6-second search deadline takes precedence
+over longer engine timeouts unless the request overrides the deadline.
+Outside official-site searches, `host_probe_wait_ms` caps the
+extra wait for host checks at 15 ms here. It cannot extend the built-in
+90 ms or 160 ms waits. Shorter waits can omit late results.
+
+For a shorter search budget, run
+`rustxng --profile default --config settings.keyless-fast.toml`.
+This [variant](../settings.keyless-fast.toml) omits Mwmbl, leaving Keenable
+as the only general web provider. The search deadline is 540 ms. Ranking,
+serialization and transport can add time. Repeated failures can open the circuit for
+30 seconds to 10 minutes, leaving no general web results during that time.
+See the [keyless evaluation archive](../bench/results/v2-keyless-2027-01-02/README.md).
+
+In bounded parallel searches, `web_drained_grace_ms` caps the remaining wait
+once all general web providers have finished without a multi-provider quorum.
+The fast variant sets this cap to 28 ms. The default and maximum are 80 ms.
+The shorter cap requires an armed early stop and at least six distinct eligible
+web URLs or the configured result target, whichever is higher. It skips
+navigation, science-gated searches and pending Wikipedia answers for factual
+or explicit Wikipedia queries. The overall search deadline still applies.
+
+All profiles now keep the Wikipedia wait for recognized factual questions
+until an article arrives, the relevant engines finish or the wait expires.
+An empty final Wikipedia reply also releases this wait for explicit requests.
+
+The fast variant sets `ban_time_on_fail` to one second across all providers.
+For errors without a dedicated policy, the second failure of the same kind
+since the last success triggers a two-second pause. Further failures increase
+that pause up to 120 seconds. This can retry sooner after network errors,
+HTTP 5xx or a challenge page returned as HTTP 200. Suspicious results are
+still discarded. Dedicated backoffs for rate limits, access denials and
+recognized CAPTCHAs remain unchanged.
+
+### Local ranking with public web search
+
+Run `rustxng --profile default --config settings.keyless-local.toml`.
+This [profile](../settings.keyless-local.toml) uses the same 11 keyless
+sources as the fast configuration. Ranking,
+identifier resolution and reference matching run locally. **Search queries
+leave the machine.** For offline search use the clean profile with
+[local references](LOCAL-INDEX.md). No external model is required.
+
+The local profile sets `web_soft_limit_ms` to 480 and the hard provider
+budget to 800 ms. For general bounded parallel search, only a pending
+general web provider can use the reserve. The soft limit applies once
+an eligible web URL arrives or all general web providers finish. Other
+early-stop rules and individual engine timeouts can still finish a search
+sooner. An explicit request deadline disables this split. The setting
+defaults to zero, which keeps the original single budget.
+
+Three optional settings default to false.
+
+- `snippet_hosts` can restore a missing `www.` prefix for Keenable results
+  when a snippet cites the HTTPS host. Evidence requires a self-link, a
+  parent site's link to its subdomain or two distinct source sites. The site
+  grouping uses a suffix heuristic. A cached host decision takes priority.
+- `cited_landing_pages` can add one section link on a host present in
+  Keenable results for general, first-page searches. Two external sites must
+  link to that section and a link label must match a query token. The result
+  is labeled `cited link` and shares a ranking vote with Keenable. Links
+  inferred from snippets are unverified and never seed the shared host cache.
+  Both options are inactive when domain filters or raw content are requested.
+- `defer_repeated_title_suspension` still rejects repeated titles and
+  records the failure. If most titles mention a query term, the third such
+  rejection since the last success triggers suspension. Other failure
+  backoffs use the standard settings, including the five-second multiplier.
+  The circuit breaker and dedicated limits remain in effect.
+
+See the [keyless evaluation archive](../bench/results/v2-keyless-2027-01-02/README.md)
+for coverage, failures and timing.
 
 ### Environment variables
 

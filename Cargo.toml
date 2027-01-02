@@ -92,6 +92,7 @@ native-kernels = []
 
 [dev-dependencies]
 rmcp = { version = "3.8", default-features = false, features = ["client", "server", "macros"] }
+tokio = { version = "1", features = ["test-util"] }
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
 

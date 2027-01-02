@@ -101,6 +101,25 @@ pub fn inspect(query: &Query, items: &[EngineItem]) -> Option<Suspicion> {
     None
 }
 
+pub(crate) fn majority_titles_match(query: &Query, items: &[EngineItem]) -> bool {
+    let terms = query_terms(&query.query_text());
+    let mut total = 0;
+    let mut related = 0;
+    for item in items {
+        if let EngineItem::Result(result) = item {
+            total += 1;
+            let title = result.title.to_lowercase();
+            if terms
+                .iter()
+                .any(|term| term.len() >= 3 && title.contains(term))
+            {
+                related += 1;
+            }
+        }
+    }
+    related * 2 > total
+}
+
 fn requested_placeholder(query: &str, marker: &str) -> bool {
     let word_character = |character: char| character.is_ascii_alphanumeric() || character == '_';
     query.match_indices(marker).any(|(start, _)| {

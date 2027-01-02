@@ -45,8 +45,9 @@ use rustxng::crawler::metadata::{ChangeOutcome, UrlMetaStore, bounded_validator}
 use rustxng::crawler::politeness::{HostPermit, HostPoliteness};
 use rustxng::localindex::schedule::{self, CrawlPlan, PlannedSite, Schedule};
 use rustxng::localindex::vector::{
-    MAX_VECTOR_BYTES, MAX_VECTORS, VECTOR_FILE_BASE_BYTES, VECTORS_FILE, VectorEncoder,
-    embedding_input, encoded_v2_entry_bytes, input_fingerprint,
+    MAX_VECTOR_BYTES, MAX_VECTORS, QuantizedVectorEncoder, VECTORS_FILE, VectorEncoder,
+    VectorStore, embedding_input, encoded_v2_entry_bytes, encoded_v3_entry_bytes,
+    input_fingerprint,
 };
 use rustxng::localindex::{LocalIndex, Page, has_cjk};
 use rustxng::robots::Robots;
@@ -141,6 +142,7 @@ embed (also --embed)     write <index>/vectors.bin from an embeddings endpoint
   --embedding-api-key KEY bearer token, or RUSTXNG_EMBEDDING_API_KEY
   --allow-private-embedding-url allow a loopback/private operator endpoint
   --batch-size N          texts per request (default 64)
+  --quantize f32|int8     stored vector representation (default f32)
   --index DIR
 
 --help                  show this text"
@@ -292,6 +294,7 @@ fn run_maintenance(command: &str, args: &[String]) -> Result<(), String> {
     let mut embedding_api_key: Option<String> = None;
     let mut allow_private_embedding = false;
     let mut batch_size = 64_usize;
+    let mut quantize = "f32".to_string();
     let max_positionals = usize::from(matches!(
         command,
         "backup" | "restore" | "upsert-url" | "delete-url" | "import"
@@ -321,6 +324,13 @@ fn run_maintenance(command: &str, args: &[String]) -> Result<(), String> {
             ("embed", "--embedding-api-key") => embedding_api_key = Some(next()?.to_string()),
             ("embed", "--allow-private-embedding-url") => allow_private_embedding = true,
             ("embed", "--batch-size") => batch_size = number(next()?, arg, false)?,
+            ("embed", "--quantize") => {
+                let value = next()?;
+                if !matches!(value, "f32" | "int8") {
+                    return Err(format!("--quantize accepts f32 or int8, not {value}"));
+                }
+                quantize = value.to_string();
+            }
             (_, value) if !value.starts_with('-') && positional.len() < max_positionals => {
                 positional.push(value.to_string());
             }
@@ -427,14 +437,15 @@ fn run_maintenance(command: &str, args: &[String]) -> Result<(), String> {
                 "documents": handle.document_count(),
             }))?;
         }
-        "embed" => cmd_embed(
+        "embed" => print_json(&cmd_embed(
             &index,
             embedding_url,
             embedding_model,
             embedding_api_key,
             allow_private_embedding,
             batch_size,
-        )?,
+            &quantize,
+        )?)?,
         other => return Err(format!("unknown command: {other}")),
     }
     Ok(())
@@ -605,7 +616,6 @@ fn post_embeddings(
     Ok(embeddings)
 }
 
-/// Build `<index>/vectors.bin` from an OpenAI-compatible embeddings endpoint.
 /// One line of an import file.
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -681,6 +691,62 @@ fn import_pages(index: &Path, file: &Path) -> Result<serde_json::Value, String> 
     }))
 }
 
+/// The vector encoder selected by `--quantize`.
+enum EmbedEncoder {
+    F32(VectorEncoder),
+    Int8(QuantizedVectorEncoder),
+}
+
+impl EmbedEncoder {
+    fn push(&mut self, url: &str, fingerprint: u64, vector: &[f32]) -> Result<(), String> {
+        match self {
+            Self::F32(encoder) => encoder.push(url, fingerprint, vector),
+            Self::Int8(encoder) => encoder.push(url, fingerprint, vector),
+        }
+    }
+
+    /// Copies one stored row without embedding or re-quantizing it.
+    fn push_reused(
+        &mut self,
+        store: &VectorStore,
+        url: &str,
+        fingerprint: u64,
+    ) -> Result<(), String> {
+        match self {
+            Self::F32(encoder) => {
+                let vector = store
+                    .f32_vector(url)
+                    .ok_or_else(|| format!("no stored f32 vector for {url}"))?;
+                encoder.push(url, fingerprint, vector)
+            }
+            Self::Int8(encoder) => {
+                let (scale, row) = store
+                    .quantized_vector(url)
+                    .ok_or_else(|| format!("no stored INT8 vector for {url}"))?;
+                encoder.push_raw_quantized(url, fingerprint, scale, row)
+            }
+        }
+    }
+
+    fn encoded_file_bytes(&self) -> u64 {
+        match self {
+            Self::F32(encoder) => encoder.encoded_file_bytes(),
+            Self::Int8(encoder) => encoder.encoded_file_bytes(),
+        }
+    }
+
+    fn save_atomic(self, index_dir: &Path) -> Result<(), String> {
+        match self {
+            Self::F32(encoder) => encoder.save_atomic(index_dir),
+            Self::Int8(encoder) => encoder.save_atomic(index_dir),
+        }
+    }
+}
+
+/// Build `<index>/vectors.bin` from an OpenAI-compatible embeddings endpoint.
+///
+/// Rows whose stored fingerprint matches are reused instead of re-embedded,
+/// but only from a file of the requested representation.
 fn cmd_embed(
     index_dir: &Path,
     embedding_url: Option<String>,
@@ -688,13 +754,17 @@ fn cmd_embed(
     embedding_api_key: Option<String>,
     allow_private: bool,
     batch_size: usize,
-) -> Result<(), String> {
+    quantize: &str,
+) -> Result<serde_json::Value, String> {
     let Some(embedding_url) = embedding_url else {
         return Err("--embed needs --embedding-url <URL>; nothing was embedded".to_string());
     };
     let Some(model) = embedding_model.filter(|model| !model.trim().is_empty()) else {
         return Err("--embed needs --embedding-model <MODEL>".to_string());
     };
+    if !matches!(quantize, "f32" | "int8") {
+        return Err(format!("--quantize accepts f32 or int8, not {quantize}"));
+    }
     let endpoint =
         url::Url::parse(&embedding_url).map_err(|_| "--embedding-url is not a valid URL")?;
     if !matches!(endpoint.scheme(), "http" | "https") {
@@ -719,64 +789,104 @@ fn cmd_embed(
     } else {
         rustxng::fetch::public_blocking_client("rustxng-index")?
     };
-    let mut encoder = VectorEncoder::new();
-    let mut encoded_size = VECTOR_FILE_BASE_BYTES;
+    let quantized = quantize == "int8";
+    let existing = VectorStore::open(index_dir)?;
+    let mut encoder = if quantized {
+        EmbedEncoder::Int8(QuantizedVectorEncoder::new())
+    } else {
+        EmbedEncoder::F32(VectorEncoder::new())
+    };
+    let entry_bytes = |url: &str, dimension: usize| {
+        if quantized {
+            encoded_v3_entry_bytes(url, dimension)
+        } else {
+            encoded_v2_entry_bytes(url, dimension)
+        }
+    };
     let mut vector_dimension = None::<usize>;
     let mut documents = 0usize;
+    let mut embedded = 0usize;
+    let mut reused = 0usize;
     scan_indexed_documents(index_dir, batch_size, |batch| {
         if documents.saturating_add(batch.len()) > MAX_VECTORS {
             return Err("too many documents to embed within the vector file limit".into());
         }
+        // Only a row of the requested representation can be reused as-is.
+        let stored = |document: &EmbedDocument| {
+            existing.as_ref().filter(|store| {
+                store.is_quantized() == quantized
+                    && store.fingerprint(&document.url) == Some(Some(document.fingerprint))
+            })
+        };
         let check_dimension = vector_dimension.unwrap_or(1);
-        let mut projected = encoded_size;
+        let mut projected = encoder.encoded_file_bytes();
         for document in &batch {
             projected = projected
-                .checked_add(encoded_v2_entry_bytes(&document.url, check_dimension)?)
+                .checked_add(entry_bytes(&document.url, check_dimension)?)
                 .ok_or("vector file exceeds its size limit")?;
             if projected > MAX_VECTOR_BYTES {
                 return Err("vector file would exceed its 256 MiB limit".into());
             }
         }
-        let input: Vec<&str> = batch
-            .iter()
-            .map(|document| document.input.as_str())
-            .collect();
-        let vectors = post_embeddings(&client, &endpoint, &model, api_key.as_deref(), &input)?;
+        let mut pending = Vec::new();
+        for document in &batch {
+            if stored(document).is_none() {
+                pending.push(document);
+            }
+        }
+        let vectors = if pending.is_empty() {
+            Vec::new()
+        } else {
+            let input: Vec<&str> = pending
+                .iter()
+                .map(|document| document.input.as_str())
+                .collect();
+            post_embeddings(&client, &endpoint, &model, api_key.as_deref(), &input)?
+        };
         let dimension = vectors.first().map_or(0, Vec::len);
         if let Some(expected) = vector_dimension
             && dimension != expected
         {
             return Err("the embeddings endpoint changed dimensions between batches".into());
         }
-        if vector_dimension.is_none() {
+        if vector_dimension.is_none() && !vectors.is_empty() {
             vector_dimension = Some(dimension);
-            encoded_size = VECTOR_FILE_BASE_BYTES;
-            for document in &batch {
-                encoded_size = encoded_size
-                    .checked_add(encoded_v2_entry_bytes(&document.url, dimension)?)
-                    .ok_or("vector file exceeds its size limit")?;
-                if encoded_size > MAX_VECTOR_BYTES {
-                    return Err("vector file would exceed its 256 MiB limit".into());
+        }
+        let mut fresh = vectors.into_iter();
+        for document in &batch {
+            match stored(document) {
+                Some(store) => {
+                    encoder.push_reused(store, &document.url, document.fingerprint)?;
+                    reused += 1;
+                }
+                None => {
+                    let vector = fresh
+                        .next()
+                        .ok_or("the embeddings endpoint returned the wrong number of vectors")?;
+                    encoder.push(&document.url, document.fingerprint, &vector)?;
+                    embedded += 1;
                 }
             }
-        } else {
-            encoded_size = projected;
-        }
-        for (document, vector) in batch.iter().zip(vectors) {
-            encoder.push(&document.url, document.fingerprint, &vector)?;
         }
         documents += batch.len();
         Ok(())
     })?;
-    let dimension = vector_dimension.unwrap_or(0);
+    let dimension = vector_dimension.unwrap_or_else(|| {
+        existing
+            .as_ref()
+            .filter(|store| !store.is_empty())
+            .map_or(0, VectorStore::dimension)
+    });
     encoder.save_atomic(index_dir)?;
-    print_json(&serde_json::json!({
+    Ok(serde_json::json!({
         "ok": true,
         "documents": documents,
+        "embedded": embedded,
+        "reused": reused,
         "dimension": dimension,
+        "quantize": quantize,
         "file": VECTORS_FILE,
-    }))?;
-    Ok(())
+    }))
 }
 
 /// Long form flags, kept tiny so the binary has no extra dependencies.
@@ -6495,5 +6605,176 @@ interval = "24h"
             LocalIndex::open(&options.index).unwrap().has_url(&kept),
             "rel=nofollow link must suppress pruning of previously indexed target"
         );
+    }
+
+    /// An OpenAI-style embeddings endpoint over loopback HTTP for one test.
+    struct EmbeddingsServer {
+        address: SocketAddr,
+        /// Number of inputs per request answered so far.
+        requests: Arc<Mutex<Vec<usize>>>,
+        worker: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl EmbeddingsServer {
+        fn new() -> Self {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap();
+            let requests: Arc<Mutex<Vec<usize>>> = Arc::default();
+            let log = Arc::clone(&requests);
+            let worker = std::thread::spawn(move || {
+                for stream in listener.incoming() {
+                    let mut stream = stream.unwrap();
+                    let mut reader = BufReader::new(&stream);
+                    let mut request = String::new();
+                    if reader.read_line(&mut request).unwrap() == 0 {
+                        break;
+                    }
+                    let mut length = 0_usize;
+                    for header in (&mut reader).lines() {
+                        let header = header.unwrap();
+                        if header.is_empty() {
+                            break;
+                        }
+                        if let Some((name, value)) = header.split_once(':')
+                            && name.eq_ignore_ascii_case("content-length")
+                        {
+                            length = value.trim().parse().unwrap();
+                        }
+                    }
+                    let mut body = vec![0; length];
+                    reader.read_exact(&mut body).unwrap();
+                    let payload = serde_json::from_slice::<serde_json::Value>(&body).unwrap();
+                    let count = payload["input"].as_array().unwrap().len();
+                    log.lock().unwrap().push(count);
+                    let data: Vec<String> = (0..count)
+                        .map(|index| format!(r#"{{"index":{index},"embedding":[0.3,0.4]}}"#))
+                        .collect();
+                    let body = format!(r#"{{"data":[{}]}}"#, data.join(","));
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    stream.write_all(response.as_bytes()).unwrap();
+                }
+            });
+            Self {
+                address,
+                requests,
+                worker: Some(worker),
+            }
+        }
+
+        fn url(&self) -> String {
+            format!("http://{}/embeddings", self.address)
+        }
+
+        fn inputs_per_request(&self) -> Vec<usize> {
+            self.requests.lock().unwrap().clone()
+        }
+    }
+
+    impl Drop for EmbeddingsServer {
+        fn drop(&mut self) {
+            drop(TcpStream::connect(self.address).unwrap());
+            let result = self.worker.take().unwrap().join();
+            if !std::thread::panicking() {
+                result.unwrap();
+            }
+        }
+    }
+
+    fn embed_test_index(index: &Path) {
+        let handle = LocalIndex::open_for_write(index).unwrap();
+        for (url, title, body) in [
+            ("https://a.example/", "alpha", "first body"),
+            ("https://b.example/", "beta", "second body"),
+        ] {
+            handle
+                .add(&Page {
+                    url,
+                    title,
+                    body,
+                    lang: "en",
+                    snippet: "",
+                })
+                .unwrap();
+        }
+        handle.commit().unwrap();
+    }
+
+    fn embed_test_args(endpoint: &str, index: &Path) -> Vec<String> {
+        vec![
+            "--embedding-url".to_string(),
+            endpoint.to_string(),
+            "--embedding-model".to_string(),
+            "test-model".to_string(),
+            "--allow-private-embedding-url".to_string(),
+            "--index".to_string(),
+            index.display().to_string(),
+        ]
+    }
+
+    #[test]
+    fn embed_quantize_int8_writes_v3_and_reuses_unchanged_rows() {
+        let directory = tempfile::tempdir().unwrap();
+        let index = directory.path().join("index");
+        embed_test_index(&index);
+        let server = EmbeddingsServer::new();
+        let mut args = embed_test_args(&server.url(), &index);
+        args.push("--quantize".to_string());
+        args.push("int8".to_string());
+        run_maintenance("embed", &args).unwrap();
+        let store = VectorStore::open(&index).unwrap().unwrap();
+        assert!(store.is_quantized());
+        assert_eq!(store.len(), 2);
+        let summary = cmd_embed(
+            &index,
+            Some(server.url()),
+            Some("test-model".to_string()),
+            None,
+            true,
+            64,
+            "int8",
+        )
+        .unwrap();
+        assert_eq!(summary["quantize"], serde_json::json!("int8"));
+        assert_eq!(summary["documents"], serde_json::json!(2));
+        assert_eq!(summary["embedded"], serde_json::json!(0));
+        assert_eq!(summary["reused"], serde_json::json!(2));
+        assert_eq!(server.inputs_per_request(), vec![2]);
+        assert!(VectorStore::open(&index).unwrap().unwrap().is_quantized());
+    }
+
+    #[test]
+    fn embed_defaults_to_f32_and_reuses_unchanged_rows() {
+        let directory = tempfile::tempdir().unwrap();
+        let index = directory.path().join("index");
+        embed_test_index(&index);
+        let server = EmbeddingsServer::new();
+        run_maintenance("embed", &embed_test_args(&server.url(), &index)).unwrap();
+        let store = VectorStore::open(&index).unwrap().unwrap();
+        assert!(!store.is_quantized());
+        assert_eq!(store.len(), 2);
+        let summary = cmd_embed(
+            &index,
+            Some(server.url()),
+            Some("test-model".to_string()),
+            None,
+            true,
+            64,
+            "f32",
+        )
+        .unwrap();
+        assert_eq!(summary["quantize"], serde_json::json!("f32"));
+        assert_eq!(summary["embedded"], serde_json::json!(0));
+        assert_eq!(summary["reused"], serde_json::json!(2));
+        assert_eq!(server.inputs_per_request(), vec![2]);
+    }
+
+    #[test]
+    fn embed_rejects_unknown_quantize_values() {
+        let error =
+            run_maintenance("embed", &["--quantize".to_string(), "bogus".to_string()]).unwrap_err();
+        assert!(error.contains("--quantize"), "{error}");
     }
 }

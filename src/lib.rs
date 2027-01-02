@@ -28,6 +28,7 @@ pub mod answerers;
 pub mod autocomplete;
 pub mod budget;
 pub mod cache;
+pub mod canonical_host;
 pub mod categories;
 pub mod client;
 pub mod content;

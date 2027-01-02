@@ -209,19 +209,15 @@ impl Engine for Wikipedia {
     fn build_request(&self, query: &Query, pageno: u32) -> Result<EngineRequest, EngineError> {
         let search = self.search_text(query);
         let offset = ((pageno - 1) * 10).to_string();
+        // Use a single generator=search pass with redirects=1 so MediaWiki
+        // resolves canonical article titles without running search twice.
         let pairs: Vec<(&str, String)> = vec![
             ("action", "query".to_string()),
-            ("list", "search".to_string()),
-            ("srsearch", search.clone()),
-            ("srlimit", "10".to_string()),
-            ("sroffset", offset.clone()),
-            // list=search alone does not resolve redirects: repeating the
-            // same search as a generator with redirects=1 makes query.pages
-            // carry the canonical titles, in the same request.
             ("generator", "search".to_string()),
             ("gsrsearch", search),
             ("gsrlimit", "10".to_string()),
             ("gsroffset", offset),
+            ("prop", "info".to_string()),
             ("redirects", "1".to_string()),
             ("format", "json".to_string()),
         ];
@@ -239,10 +235,6 @@ impl Engine for Wikipedia {
         query: &Query,
     ) -> Result<Vec<EngineItem>, EngineError> {
         let json = response.json()?;
-        let items = match json_path(&json, "query.search").and_then(|value| value.as_array()) {
-            Some(items) => items,
-            None => return Ok(Vec::new()),
-        };
         let pages = json_path(&json, "query.pages").and_then(|value| value.as_object());
         let redirects: HashMap<&str, &str> = json_path(&json, "query.redirects")
             .and_then(|value| value.as_array())
@@ -257,20 +249,46 @@ impl Engine for Wikipedia {
             .unwrap_or_default();
         let host = self.host(query);
         let mut results = Vec::new();
-        for item in items {
-            let title = json_str(item, "title");
-            if title.is_empty() {
-                continue;
+        if let Some(items) = json_path(&json, "query.search").and_then(|value| value.as_array()) {
+            for item in items {
+                let title = json_str(item, "title");
+                if title.is_empty() {
+                    continue;
+                }
+                let title = canonical_title(item, &title, pages, &redirects);
+                // The canonical form other engines link to (`Rust_(programming_language)`),
+                // so the same article from two sources merges into one result.
+                let url = format!("{host}/wiki/{}", wiki_title_path(&title));
+                results.push(
+                    ResultBuilder::new(url, title)
+                        .content(strip_tags(&json_str(item, "snippet")))
+                        .build(),
+                );
             }
-            let title = canonical_title(item, &title, pages, &redirects);
-            // The canonical form other engines link to (`Rust_(programming_language)`),
-            // so the same article from two sources merges into one result.
+            return Ok(results);
+        }
+        let Some(pages) = pages else {
+            return Ok(Vec::new());
+        };
+        let mut ordered: Vec<(u64, &serde_json::Value)> = pages
+            .values()
+            .filter_map(|page| {
+                let title = json_str(page, "title");
+                if title.is_empty() {
+                    return None;
+                }
+                let rank = page
+                    .get("index")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(u64::MAX);
+                Some((rank, page))
+            })
+            .collect();
+        ordered.sort_by_key(|(rank, _)| *rank);
+        for (_, page) in ordered {
+            let title = json_str(page, "title");
             let url = format!("{host}/wiki/{}", wiki_title_path(&title));
-            results.push(
-                ResultBuilder::new(url, title)
-                    .content(strip_tags(&json_str(item, "snippet")))
-                    .build(),
-            );
+            results.push(ResultBuilder::new(url, title).build());
         }
         Ok(results)
     }
@@ -380,21 +398,47 @@ mod tests {
     }
 
     #[test]
-    fn the_search_repeats_as_a_generator_with_redirects() {
+    fn the_search_uses_single_generator_with_redirects() {
         let url = request_url("rust programming", "en");
         for part in [
-            "list=search",
-            "srsearch=rust%20programming",
-            "srlimit=10",
-            "sroffset=0",
             "generator=search",
             "gsrsearch=rust%20programming",
             "gsrlimit=10",
             "gsroffset=0",
+            "prop=info",
             "redirects=1",
         ] {
             assert!(url.contains(part), "missing {part} in {url}");
         }
+        assert!(!url.contains("list=search"), "duplicate search in {url}");
+    }
+
+    #[test]
+    fn generator_only_pages_order_by_index() {
+        let body = r#"{"batchcomplete": true, "query": {
+            "pages": {
+                "456": {"pageid": 456, "ns": 0, "title": "Cargo (software)", "index": 2},
+                "789": {"pageid": 789, "ns": 0, "title": "Rust (programming language)", "index": 1}
+            }
+        }}"#;
+        let response = EngineResponse::new(
+            200,
+            "https://en.wikipedia.org/w/api.php",
+            body.as_bytes().to_vec(),
+        );
+        let config = EngineConfig::new("wikipedia", "wikipedia", "wp", &["general"]);
+        let engine = Wikipedia::from_config(&config).unwrap();
+        let mut query = Query::parse("rust", &EngineRegistry::default(), &[]);
+        query.locale = "en".to_string();
+        let items = engine.parse(&response, &query).unwrap();
+        assert_eq!(items.len(), 2);
+        let EngineItem::Result(first) = &items[0] else {
+            panic!("expected a result");
+        };
+        assert_eq!(
+            first.url,
+            "https://en.wikipedia.org/wiki/Rust_(programming_language)"
+        );
     }
 
     #[test]

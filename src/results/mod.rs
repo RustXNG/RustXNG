@@ -1,10 +1,14 @@
 //! Result collection, scoring and ordering, ported from `searx/results.py`
 //! and `searx/result_types/`.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
+use crate::canonical_host::{
+    HostDecision, normalize_wikipedia_spaces, rewrite_bare_wikipedia_url,
+    rewrite_url_with_decision, rewrite_wikipedia_title_query,
+};
 use crate::engine::EngineItem;
 
 pub(crate) mod rank;
@@ -523,71 +527,209 @@ impl ResultContainer {
                     position: *position,
                     deep_page,
                 };
-                let key = dedup_key_with(&result.url, self.dedup.url_variants);
-                // Hosts that differ by www can serve independent pages at the same path.
-                let existing = self.index.get(&key).copied().or_else(|| {
-                    if !self.dedup.url_variants {
-                        return None;
-                    }
-                    let title = normalize_title_for_dedup(&result.title);
-                    if title.is_empty() {
-                        return None;
-                    }
-                    let alternate = www_variant_key(&result.url)?;
-                    let index = *self.index.get(&alternate)?;
-                    (normalize_title_for_dedup(&self.main[index].title) == title).then_some(index)
-                });
-                match existing {
-                    Some(existing) => {
-                        self.index.insert(key, existing);
-                        let merged = &mut self.main[existing];
-                        let ranks = &mut self.source_ranks[existing];
-                        match merged
-                            .engines
-                            .iter()
-                            .position(|engine| engine == engine_name)
-                        {
-                            Some(source) => {
-                                let previous = ranks[source];
-                                let score = rank.score(merged.priority);
-                                let previous_score = previous.score(merged.priority);
-                                if score > previous_score
-                                    || (score == previous_score && *position < previous.position)
-                                {
-                                    ranks[source] = rank;
-                                    merged.positions[source] = *position;
-                                }
-                            }
-                            None => {
-                                ranks.push(rank);
-                                merged.positions.push(*position);
-                            }
-                        }
-                        merged.deep_page =
-                            ranks.iter().map(|rank| rank.deep_page).min().unwrap_or(0);
-                        if !result.content.is_empty() && result.content != merged.content {
-                            let longer =
-                                result.content.chars().count() > merged.content.chars().count();
-                            let loser = if longer {
-                                std::mem::take(&mut merged.content)
-                            } else {
-                                result.content.clone()
-                            };
-                            if !loser.is_empty() {
-                                self.other_snippets[existing].push(loser);
-                            }
-                        }
-                        merge_result(merged, &result);
-                    }
-                    None => {
-                        self.index.insert(key, self.main.len());
-                        self.main.push(result);
-                        self.source_ranks.push(vec![rank]);
-                        self.other_snippets.push(Vec::new());
-                    }
-                }
+                self.merge_ranked(result, vec![rank], Vec::new());
             }
         }
+    }
+
+    fn merge_ranked(
+        &mut self,
+        result: SearchResult,
+        ranks: Vec<SourceRank>,
+        snippets: Vec<String>,
+    ) {
+        let key = dedup_key_with(&result.url, self.dedup.url_variants);
+        let existing = self.index.get(&key).copied().or_else(|| {
+            if !self.dedup.url_variants {
+                return None;
+            }
+            let alternate = www_variant_key(&result.url)?;
+            let index = *self.index.get(&alternate)?;
+            www_titles_match(&self.main[index], &result).then_some(index)
+        });
+        let Some(index) = existing else {
+            self.index.insert(key, self.main.len());
+            self.main.push(result);
+            self.source_ranks.push(ranks);
+            self.other_snippets.push(snippets);
+            return;
+        };
+
+        self.index.insert(key, index);
+        let merged = &mut self.main[index];
+        let previous = &mut self.source_ranks[index];
+        for (engine, rank) in result.engines.iter().zip(ranks) {
+            if let Some(source) = merged.engines.iter().position(|known| known == engine) {
+                let old = previous[source];
+                let score = rank.score(merged.priority);
+                let old_score = old.score(merged.priority);
+                if score > old_score || (score == old_score && rank.position < old.position) {
+                    previous[source] = rank;
+                    merged.positions[source] = rank.position;
+                }
+            } else {
+                previous.push(rank);
+                merged.positions.push(rank.position);
+            }
+        }
+        merged.deep_page = previous
+            .iter()
+            .map(|rank| rank.deep_page)
+            .min()
+            .unwrap_or(0);
+        let alternatives = &mut self.other_snippets[index];
+        alternatives.extend(snippets);
+        if !result.content.is_empty() && result.content != merged.content {
+            let loser = if result.content.chars().count() > merged.content.chars().count() {
+                std::mem::take(&mut merged.content)
+            } else {
+                result.content.clone()
+            };
+            if !loser.is_empty() {
+                alternatives.push(loser);
+            }
+        }
+        merge_result(merged, &result);
+    }
+
+    pub(crate) fn observe_non_keenable_www_hosts(&self) -> Vec<String> {
+        let mut seen = HashSet::new();
+        self.main
+            .iter()
+            .filter(|result| {
+                result
+                    .engines
+                    .iter()
+                    .any(|engine| !matches!(engine.as_str(), "keenable" | "cited link"))
+            })
+            .filter_map(|result| {
+                let parsed = url::Url::parse(&result.url).ok()?;
+                let host = parsed.domain()?;
+                (host.starts_with("www.") && seen.insert(host.to_owned())).then(|| host.to_owned())
+            })
+            .collect()
+    }
+
+    pub(crate) fn apply_keenable_host_decisions(
+        &mut self,
+        decide: impl Fn(&str) -> Option<HostDecision>,
+        query_lang: &str,
+        snippet_hosts: bool,
+    ) {
+        if self.closed {
+            return;
+        }
+        let observed: HashSet<String> = self
+            .observe_non_keenable_www_hosts()
+            .into_iter()
+            .filter_map(|host| host.strip_prefix("www.").map(str::to_owned))
+            .collect();
+        // Snippets are untrusted. Their evidence never enters the shared cache.
+        let cited = if snippet_hosts {
+            crate::canonical_host::cited_www_hosts(
+                self.main
+                    .iter()
+                    .filter(|r| r.engines.as_slice() == ["keenable"])
+                    .map(|r| (r.url.as_str(), r.content.as_str())),
+            )
+        } else {
+            HashSet::new()
+        };
+        let mut changed = false;
+        for result in &mut self.main {
+            if result.engines.is_empty() || result.engines.iter().any(|engine| engine != "keenable")
+            {
+                continue;
+            }
+            // Fix broken Keenable repeated-host paths (e.g. esa.int/www.esa.int%20).
+            let rewritten = canonicalize_repeated_host_path(&result.url).or_else(|| {
+                rewrite_bare_wikipedia_url(&result.url, query_lang).or_else(|| {
+                    let parsed = url::Url::parse(&result.url).ok()?;
+                    let bare = parsed.domain()?;
+                    if bare.starts_with("www.") {
+                        return None;
+                    }
+                    let decision = if observed.contains(bare) {
+                        HostDecision::PreferWww { https: true }
+                    } else {
+                        decide(bare).or_else(|| {
+                            cited
+                                .contains(bare)
+                                .then_some(HostDecision::PreferWww { https: true })
+                        })?
+                    };
+                    rewrite_url_with_decision(&result.url, decision)
+                })
+            });
+            // Keenable's `%20` titles must match the underscore spelling.
+            let rewritten = match rewritten {
+                Some(url) => Some(normalize_wikipedia_spaces(&url).unwrap_or(url)),
+                None => normalize_wikipedia_spaces(&result.url),
+            };
+            if let Some(url) = rewritten {
+                result.url = url;
+                changed = true;
+            }
+        }
+        for result in &mut self.main {
+            if let Some(url) = canonicalize_rust_stable_url(&result.url)
+                .or_else(|| canonicalize_egov_law_url(&result.url))
+                .or_else(|| canonicalize_mdn_url(&result.url, query_lang))
+            {
+                result.url = url;
+                changed = true;
+            }
+        }
+        changed |= restore_github_repo_casing(&mut self.main);
+        changed |= restore_w3c_tr_casing(&mut self.main);
+        changed |= restore_wikipedia_title_casing(&mut self.main);
+        if changed {
+            self.index.clear();
+            let rows = std::mem::take(&mut self.main)
+                .into_iter()
+                .zip(std::mem::take(&mut self.source_ranks))
+                .zip(std::mem::take(&mut self.other_snippets));
+            for ((result, ranks), snippets) in rows {
+                self.merge_ranked(result, ranks, snippets);
+            }
+        }
+    }
+
+    /// Rewrites cached Wikipedia redirect URLs to their canonical article URLs.
+    pub(crate) fn apply_wikipedia_redirect_decisions(
+        &mut self,
+        resolve: impl Fn(&str) -> Option<String>,
+    ) {
+        if self.closed {
+            return;
+        }
+        let mut changed = false;
+        for result in &mut self.main {
+            if let Some(canonical) = resolve(&result.url)
+                && canonical != result.url
+            {
+                result.url = canonical;
+                changed = true;
+            }
+        }
+        if changed {
+            self.index.clear();
+            let rows = std::mem::take(&mut self.main)
+                .into_iter()
+                .zip(std::mem::take(&mut self.source_ranks))
+                .zip(std::mem::take(&mut self.other_snippets));
+            for ((result, ranks), snippets) in rows {
+                self.merge_ranked(result, ranks, snippets);
+            }
+        }
+    }
+
+    /// True when any result URL is eligible for catalog-verified version upgrade.
+    pub(crate) fn has_versioned_doc_candidate(&self, query: &str) -> bool {
+        let query_lower = query.to_lowercase();
+        self.main.iter().any(|result| {
+            canonicalize_versioned_doc_url_with(&result.url, &query_lower, |_| true).is_some()
+        })
     }
 
     /// Set how duplicate pages are collapsed. Call this before merging
@@ -670,6 +812,26 @@ impl ResultContainer {
         self.closed = true;
         self.infoboxes
             .sort_by_key(|infobox| infobox.img_src.is_none());
+
+        // Catalog-verified current doc pages fuse with archived copies before scoring.
+        let query_lower = query_text.to_lowercase();
+        let mut changed = false;
+        for result in &mut self.main {
+            if let Some(url) = canonicalize_versioned_doc_url(&result.url, &query_lower) {
+                result.url = url;
+                changed = true;
+            }
+        }
+        if changed {
+            self.index.clear();
+            let rows = std::mem::take(&mut self.main)
+                .into_iter()
+                .zip(std::mem::take(&mut self.source_ranks))
+                .zip(std::mem::take(&mut self.other_snippets));
+            for ((result, ranks), snippets) in rows {
+                self.merge_ranked(result, ranks, snippets);
+            }
+        }
 
         // Filter first: a copy on an excluded domain must not absorb an
         // eligible one. The prepared text is built once here and reused by
@@ -843,7 +1005,9 @@ pub struct ResultParts {
 
 /// Whether an engine name is one of this instance's own indexes.
 pub(crate) fn is_local_source(name: &str) -> bool {
-    name.eq_ignore_ascii_case("local_index") || name.eq_ignore_ascii_case("wikipedia_index")
+    name.eq_ignore_ascii_case("local_index")
+        || name.eq_ignore_ascii_case("wikipedia_index")
+        || name.eq_ignore_ascii_case("local_references")
 }
 
 impl SearchResult {
@@ -1114,6 +1278,9 @@ fn arxiv_paper(path: &str) -> Option<&str> {
 /// highest-ranked spelling, so the canonical host beats its alias hosts and an
 /// unversioned abstract page beats the versioned or PDF one.
 fn alias_display_rank(host: &str, path: &str) -> u8 {
+    if matches!(host, "github.com" | "www.github.com") && !path.ends_with(".git") {
+        return 1;
+    }
     if host == "docs.kernel.org" {
         return 3;
     }
@@ -1150,31 +1317,52 @@ fn alias_display_rank(host: &str, path: &str) -> u8 {
     }
 }
 
+/// github.com and its www alias name the same repository host.
+fn github_repository_host(url: &str) -> bool {
+    host_of(url)
+        .as_deref()
+        .is_some_and(|host| host.strip_prefix("www.").unwrap_or(host) == "github.com")
+}
+
 /// Merge `other` into `origin`, keeping the richer field of each pair.
 fn merge_result(origin: &mut SearchResult, other: &SearchResult) {
-    if !origin.engines.contains(&other.engine) {
-        origin.engines.push(other.engine.clone());
+    let origin_was_only_keenable = origin.engine == "keenable" && origin.engines.len() == 1;
+    for engine in &other.engines {
+        if !origin.engines.contains(engine) {
+            origin.engines.push(engine.clone());
+        }
     }
     if (origin.title.is_empty() || origin.title == origin.url) && !other.title.is_empty() {
         origin.title = other.title.clone();
     }
     // MCP authorization requires an exact URL returned by an engine.
-    if origin.url != other.url
-        && (display_preference(&other.url) > display_preference(&origin.url)
-            || (other.engine == "github"
+    if origin.url != other.url {
+        let current = display_preference(&origin.url);
+        let incoming = display_preference(&other.url);
+        let restores_www = || {
+            host_of_cow(&other.url)
+                .as_deref()
+                .and_then(|host| host.strip_prefix("www."))
+                .is_some_and(|bare| Some(bare) == host_of_cow(&origin.url).as_deref())
+        };
+        if incoming > current
+            || (origin_was_only_keenable
+                && other.engine != "keenable"
+                && other.url.starts_with("https://")
+                && (incoming == current || restores_www()))
+            || (incoming == current
+                && other.engine == "github"
                 && origin.engine != "github"
-                && host_of(&other.url).as_deref() == Some("github.com")
-                && host_of(&origin.url).as_deref() == Some("github.com"))
+                && github_repository_host(&other.url)
+                && github_repository_host(&origin.url))
             || (other.engine == "official site"
                 && origin.engine != "official site"
                 && origin.url.starts_with("https://")
                 && other.url.starts_with("https://")
-                && host_of_cow(&other.url)
-                    .as_deref()
-                    .and_then(|host| host.strip_prefix("www."))
-                    .is_some_and(|bare| Some(bare) == host_of_cow(&origin.url).as_deref())))
-    {
-        origin.url.clone_from(&other.url);
+                && restores_www())
+        {
+            origin.url.clone_from(&other.url);
+        }
     }
     if origin.content.chars().count() < other.content.chars().count() {
         origin.content = other.content.clone();
@@ -1553,23 +1741,29 @@ impl Candidate {
     /// Each engine's weight over its position, or all of it for a direct hit.
     fn votes(&self, weight_of: impl Fn(&str) -> f64) -> Vec<f64> {
         let result = &self.result;
-        result
-            .engines
-            .iter()
-            .zip(&result.positions)
-            .enumerate()
-            .map(|(source, (engine, &position))| {
-                let weight = self
-                    .ranks
-                    .get(source)
-                    .map_or_else(|| weight_of(engine), |rank| rank.weight);
-                match result.priority {
-                    Priority::Low => 0.0,
-                    Priority::Medium => weight / f64::from(position),
-                    Priority::High => weight,
+        let mut by_family: Vec<(&str, f64)> = Vec::with_capacity(result.engines.len());
+        for (source, (engine, &position)) in
+            result.engines.iter().zip(&result.positions).enumerate()
+        {
+            let weight = self
+                .ranks
+                .get(source)
+                .map_or_else(|| weight_of(engine), |rank| rank.weight);
+            let vote = match result.priority {
+                Priority::Low => 0.0,
+                Priority::Medium => weight / f64::from(position),
+                Priority::High => weight,
+            };
+            let family = rank::consensus_family(engine);
+            if let Some((_, best)) = by_family.iter_mut().find(|(fam, _)| *fam == family) {
+                if vote > *best {
+                    *best = vote;
                 }
-            })
-            .collect()
+            } else {
+                by_family.push((family, vote));
+            }
+        }
+        by_family.into_iter().map(|(_, vote)| vote).collect()
     }
 
     fn body(&mut self) -> Option<&[u128]> {
@@ -1918,7 +2112,7 @@ fn strip_domain_wrapper(domain: &str) -> &str {
     domain.trim_start_matches("www.")
 }
 
-fn domain_allowed(url: &str, include: &[String], exclude: &[String]) -> bool {
+pub(crate) fn domain_allowed(url: &str, include: &[String], exclude: &[String]) -> bool {
     if include.is_empty() && exclude.is_empty() {
         return true;
     }
@@ -1983,16 +2177,27 @@ fn dedup_key_of(parsed: &mut url::Url, strip_variants: bool) -> String {
     let route = parsed.fragment().and_then(hash_route);
     parsed.set_fragment(None);
     let _ = parsed.set_scheme("https");
+    // `/w?title=` article links are the same page as the `/wiki/` path.
+    rewrite_wikipedia_title_query(parsed);
     let wiki_title = parsed
         .host_str()
         .is_some_and(|host| lower_cow(host).ends_with(".wikipedia.org"))
         && parsed.path().starts_with("/wiki/");
+    let wikipedia_host = parsed.host_str().is_some_and(|host| {
+        let host = lower_cow(host);
+        host.as_ref() == "wikipedia.org" || host.ends_with(".wikipedia.org")
+    });
+    let stackexchange_host = parsed.host_str().is_some_and(is_stackexchange_host);
     if strip_variants {
         strip_copy_markers(parsed, !wiki_title);
     }
     // Re-read after the marker strip; the host never changes there.
     let mut host = lower_cow(parsed.host_str().unwrap_or_default());
     let mut path = normalize_percent_encoding(parsed.path().trim_end_matches('/'));
+    // Wikipedia titles spell spaces as `_`; keenable emits `%20`.
+    if wikipedia_host && path.starts_with("/wiki/") && path.contains("%20") {
+        path = std::borrow::Cow::Owned(path.replace("%20", "_"));
+    }
     if strip_variants {
         normalize_document_key(&mut host, &mut path);
     }
@@ -2006,7 +2211,11 @@ fn dedup_key_of(parsed: &mut url::Url, strip_variants: bool) -> String {
         Some(query) if !query.is_empty() => {
             let mut serializer = url::form_urlencoded::Serializer::new(String::new());
             for (key, value) in parsed.query_pairs() {
-                if is_tracking_param(&key) {
+                if is_tracking_param(&key)
+                    || key.starts_with(":~:")
+                    || wikipedia_host && is_wikipedia_presentation_param(&key)
+                    || stackexchange_host && is_stackexchange_navigation_param(&key)
+                {
                     continue;
                 }
                 serializer.append_pair(&key, &value);
@@ -2048,6 +2257,611 @@ fn index_directory(path: &str) -> Option<&str> {
     let (directory, file) = path.rsplit_once('/')?;
     (file.eq_ignore_ascii_case("index.html") || file.eq_ignore_ascii_case("index.htm"))
         .then_some(directory)
+}
+
+/// Strips the redundant `/stable/` channel prefix on official Rust doc sections.
+fn strip_rust_stable_prefix(path: &str) -> Option<&str> {
+    let rest = path.strip_prefix("/stable/")?;
+    matches!(
+        rest.split('/').next(),
+        Some(
+            "book"
+                | "std"
+                | "core"
+                | "alloc"
+                | "cargo"
+                | "reference"
+                | "rust-by-example"
+                | "edition-guide"
+                | "rustc"
+        )
+    )
+    .then_some(rest)
+}
+
+/// Rewrites `https://doc.rust-lang.org/stable/<section>/...` to its canonical alias.
+fn canonicalize_rust_stable_url(url: &str) -> Option<String> {
+    if !url.contains("/stable/") {
+        return None;
+    }
+    let mut parsed = url::Url::parse(url).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https")
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.port().is_some_and(|port| port != 443)
+    {
+        return None;
+    }
+    let host = parsed.domain()?;
+    if !host.eq_ignore_ascii_case("doc.rust-lang.org") {
+        return None;
+    }
+    let rest = strip_rust_stable_prefix(parsed.path())?.to_owned();
+    let _ = parsed.set_scheme("https");
+    let _ = parsed.set_port(None);
+    parsed.set_path(&format!("/{rest}"));
+    Some(parsed.into())
+}
+
+/// Rewrites e-Gov Laws `/document?lawid=<LAW_ID>_...` viewer links to `/law/<LAW_ID>`.
+fn canonicalize_egov_law_url(url: &str) -> Option<String> {
+    if !url.contains("laws.e-gov.go.jp/document") {
+        return None;
+    }
+    let parsed = url::Url::parse(url).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https")
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.port().is_some_and(|port| port != 443)
+        || !parsed
+            .domain()
+            .is_some_and(|host| host.eq_ignore_ascii_case("laws.e-gov.go.jp"))
+        || parsed.path() != "/document"
+    {
+        return None;
+    }
+    let raw_id = parsed
+        .query_pairs()
+        .find_map(|(k, v)| k.eq_ignore_ascii_case("lawid").then(|| v.into_owned()))?;
+    let law_id = raw_id.split('_').next().unwrap_or("");
+    if !(10..=20).contains(&law_id.len()) || !law_id.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return None;
+    }
+    Some(format!("https://laws.e-gov.go.jp/law/{law_id}"))
+}
+
+/// Rewrites broken `/www.<host>` crawler path artifacts to `https://www.<host>/`.
+fn canonicalize_repeated_host_path(url: &str) -> Option<String> {
+    let parsed = url::Url::parse(url).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https")
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.port().is_some()
+        || parsed.query().is_some()
+    {
+        return None;
+    }
+    let host = parsed.domain()?.to_ascii_lowercase();
+    if host.starts_with("www.") {
+        return None;
+    }
+    let raw_seg = parsed.path().trim_matches('/');
+    let trimmed = raw_seg
+        .trim_end_matches("%20")
+        .trim_end_matches('/')
+        .to_ascii_lowercase();
+    if trimmed == format!("www.{host}") {
+        return Some(format!("https://www.{host}/"));
+    }
+    None
+}
+
+/// Rewrites locale-less or legacy MDN URLs to canonical `/<locale>/docs/` paths.
+fn canonicalize_mdn_url(url: &str, query_lang: &str) -> Option<String> {
+    const MDN_LOCALES: &[&str] = &[
+        "en-US", "en", "ja", "ko", "zh-CN", "zh-TW", "fr", "de", "es", "pt-BR", "ru", "pl",
+    ];
+    const WEB_SECTIONS: &[&str] = &["JavaScript", "HTML", "CSS", "HTTP", "API", "SVG", "MathML"];
+    let mut parsed = url::Url::parse(url).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https")
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.port().is_some_and(|p| p != 443)
+    {
+        return None;
+    }
+    let host = parsed.domain()?.to_ascii_lowercase();
+    if host != "developer.mozilla.org" {
+        return None;
+    }
+    let path = parsed.path();
+    let new_path = if let Some(rest) = path.strip_prefix("/docs/") {
+        let locale = if query_lang.eq_ignore_ascii_case("ja") {
+            "ja"
+        } else if query_lang.eq_ignore_ascii_case("ko") {
+            "ko"
+        } else {
+            "en-US"
+        };
+        format!("/{locale}/docs/{rest}")
+    } else if let Some(rest) = path.strip_prefix("/en/docs/") {
+        format!("/en-US/docs/{rest}")
+    } else {
+        let trimmed = path.strip_prefix('/')?;
+        let (loc, rest) = trimmed.split_once('/')?;
+        let norm_loc = MDN_LOCALES
+            .iter()
+            .find(|known| known.eq_ignore_ascii_case(loc))
+            .copied()?;
+        let norm_loc = if norm_loc == "en" { "en-US" } else { norm_loc };
+        let (section, _) = rest.split_once('/')?;
+        if WEB_SECTIONS.contains(&section) {
+            format!("/{norm_loc}/docs/Web/{rest}")
+        } else if section == "Learn" {
+            format!("/{norm_loc}/docs/{rest}")
+        } else {
+            return None;
+        }
+    };
+    let _ = parsed.set_scheme("https");
+    let _ = parsed.set_port(None);
+    parsed.set_path(&new_path);
+    Some(parsed.into())
+}
+
+/// Extracts `(owner, repo, is_authoritative_source)` from GitHub URLs.
+fn github_owner_repo(url: &str) -> Option<(&str, &str, bool)> {
+    let rest = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))?;
+    let (host, path) = rest.split_once('/')?;
+    let path = path.split(['?', '#']).next().unwrap_or(path);
+    let mut segs = path.split('/').filter(|s| !s.is_empty());
+    let (is_auth, owner, repo) = if host.eq_ignore_ascii_case("github.com") {
+        (false, segs.next()?, segs.next()?)
+    } else if (host.eq_ignore_ascii_case("api.github.com") && segs.next() == Some("repos"))
+        || host.eq_ignore_ascii_case("raw.githubusercontent.com")
+    {
+        (true, segs.next()?, segs.next()?)
+    } else {
+        return None;
+    };
+    if crate::engines::github::valid_repository(owner, repo) {
+        Some((owner, repo, is_auth))
+    } else {
+        None
+    }
+}
+
+fn has_internal_uppercase(s: &str) -> bool {
+    s.as_bytes()
+        .get(1..)
+        .is_some_and(|tail| tail.iter().any(u8::is_ascii_uppercase))
+}
+
+fn is_naive_title_case(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.first().is_some_and(u8::is_ascii_uppercase)
+        && b.get(1..)
+            .is_some_and(|tail| !tail.iter().any(u8::is_ascii_uppercase))
+}
+
+/// Restores canonical `github.com/<Owner>/<Repo>` casing from sibling results.
+fn restore_github_repo_casing(results: &mut [SearchResult]) -> bool {
+    let mut auth_canonical: HashMap<(String, String), (String, String)> = HashMap::new();
+    let mut camel_canonical: HashMap<(String, String), (String, String)> = HashMap::new();
+    let mut lower_owner_repos: HashMap<String, HashSet<String>> = HashMap::new();
+    for result in results.iter() {
+        let Some((owner, repo, is_auth)) = github_owner_repo(&result.url) else {
+            continue;
+        };
+        let key = (owner.to_ascii_lowercase(), repo.to_ascii_lowercase());
+        if is_auth {
+            auth_canonical
+                .entry(key)
+                .or_insert_with(|| (owner.to_owned(), repo.to_owned()));
+        } else {
+            if has_internal_uppercase(owner) || has_internal_uppercase(repo) {
+                camel_canonical
+                    .entry(key)
+                    .or_insert_with(|| (owner.to_owned(), repo.to_owned()));
+            }
+            if !owner.bytes().any(|b| b.is_ascii_uppercase()) {
+                lower_owner_repos
+                    .entry(owner.to_owned())
+                    .or_default()
+                    .insert(repo.to_ascii_lowercase());
+            }
+        }
+    }
+    let mut changed = false;
+    for result in results.iter_mut() {
+        if result.engines.as_slice() != ["keenable"] {
+            continue;
+        }
+        let Some((owner, repo, false)) = github_owner_repo(&result.url) else {
+            continue;
+        };
+        let key = (owner.to_ascii_lowercase(), repo.to_ascii_lowercase());
+        let target = if let Some(pair) = auth_canonical.get(&key) {
+            Some(pair.clone())
+        } else if !owner.bytes().any(|b| b.is_ascii_uppercase())
+            && !repo.bytes().any(|b| b.is_ascii_uppercase())
+        {
+            camel_canonical.get(&key).cloned()
+        } else if (is_naive_title_case(owner) || is_naive_title_case(repo))
+            && !has_internal_uppercase(owner)
+            && !has_internal_uppercase(repo)
+            && lower_owner_repos
+                .get(&key.0)
+                .is_some_and(|repos| repos.len() >= 2)
+        {
+            let new_owner = key.0.clone();
+            let new_repo = if key.0 == key.1 {
+                key.1.clone()
+            } else {
+                repo.to_owned()
+            };
+            Some((new_owner, new_repo))
+        } else {
+            None
+        };
+        let Some((canon_owner, canon_repo)) = target else {
+            continue;
+        };
+        if canon_owner == owner && canon_repo == repo {
+            continue;
+        }
+        let Some(scheme_end) = result.url.find("://") else {
+            continue;
+        };
+        let host_start = scheme_end + 3;
+        let needle = format!("github.com/{owner}/{repo}");
+        let rest = &result.url[host_start..];
+        let boundary_ok = rest
+            .as_bytes()
+            .get(needle.len())
+            .is_none_or(|b| matches!(b, b'/' | b'?' | b'#'));
+        if rest.starts_with(&needle) && boundary_ok {
+            let replacement = format!("github.com/{canon_owner}/{canon_repo}");
+            let mut updated = String::with_capacity(result.url.len());
+            updated.push_str(&result.url[..host_start]);
+            updated.push_str(&replacement);
+            updated.push_str(&result.url[host_start + needle.len()..]);
+            result.url = updated;
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// Restores lowercase `w3.org/TR/<spec>/` when a sibling confirms the shortname.
+fn restore_w3c_tr_casing(results: &mut [SearchResult]) -> bool {
+    let mut lower_specs: HashSet<String> = HashSet::new();
+    for result in results.iter() {
+        let Ok(parsed) = url::Url::parse(&result.url) else {
+            continue;
+        };
+        if parsed.domain().is_some_and(|h| {
+            h.eq_ignore_ascii_case("www.w3.org") || h.eq_ignore_ascii_case("w3.org")
+        }) && let Some(rest) = parsed.path().strip_prefix("/TR/")
+            && let Some(spec) = rest.split('/').next()
+            && !spec.is_empty()
+            && spec
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        {
+            lower_specs.insert(spec.to_owned());
+        }
+    }
+    if lower_specs.is_empty() {
+        return false;
+    }
+    let mut changed = false;
+    for result in results.iter_mut() {
+        if result.engines.as_slice() != ["keenable"] {
+            continue;
+        }
+        let Ok(mut parsed) = url::Url::parse(&result.url) else {
+            continue;
+        };
+        if parsed.domain().is_some_and(|h| {
+            h.eq_ignore_ascii_case("www.w3.org") || h.eq_ignore_ascii_case("w3.org")
+        }) && let Some(rest) = parsed.path().strip_prefix("/TR/")
+        {
+            let trimmed = rest.trim_end_matches('/');
+            if !trimmed.contains('/')
+                && trimmed.bytes().any(|b| b.is_ascii_uppercase())
+                && lower_specs.contains(&trimmed.to_ascii_lowercase())
+            {
+                let lower = trimmed.to_ascii_lowercase();
+                let _ = parsed.set_scheme("https");
+                parsed.set_path(&format!("/TR/{lower}/"));
+                result.url = parsed.into();
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
+/// Strips standard Wikipedia suffixes from a result title, preserving exact case.
+fn normalized_wiki_title(title: &str) -> &str {
+    title
+        .strip_suffix(" - Wikipedia")
+        .or_else(|| title.strip_suffix(" – Wikipedia"))
+        .or_else(|| title.strip_suffix(" — Wikipedia"))
+        .unwrap_or(title)
+        .trim()
+}
+
+/// Fuses Keenable-only Wikipedia URLs with exact-case matching titles.
+fn restore_wikipedia_title_casing(results: &mut [SearchResult]) -> bool {
+    let mut best: HashMap<(String, String, String), (usize, String)> = HashMap::new();
+    for result in results.iter() {
+        if result.engines.as_slice() != ["keenable"] {
+            continue;
+        }
+        let Ok(parsed) = url::Url::parse(&result.url) else {
+            continue;
+        };
+        if !matches!(parsed.scheme(), "http" | "https") {
+            continue;
+        }
+        let Some(host) = parsed.domain().map(str::to_ascii_lowercase) else {
+            continue;
+        };
+        if !host.ends_with(".wikipedia.org") {
+            continue;
+        }
+        let Some(title) = parsed.path().strip_prefix("/wiki/") else {
+            continue;
+        };
+        if title.is_empty() || title.contains('/') || title.contains(':') {
+            continue;
+        }
+        let norm_title = normalized_wiki_title(&result.title);
+        if norm_title.is_empty() {
+            continue;
+        }
+        let upper = title.bytes().filter(u8::is_ascii_uppercase).count();
+        let key = (host, title.to_ascii_lowercase(), norm_title.to_owned());
+        best.entry(key)
+            .and_modify(|(best_u, best_t)| {
+                if upper > *best_u {
+                    *best_u = upper;
+                    *best_t = title.to_owned();
+                }
+            })
+            .or_insert_with(|| (upper, title.to_owned()));
+    }
+    let mut changed = false;
+    for result in results.iter_mut() {
+        if result.engines.as_slice() != ["keenable"] {
+            continue;
+        }
+        let Ok(mut parsed) = url::Url::parse(&result.url) else {
+            continue;
+        };
+        if !matches!(parsed.scheme(), "http" | "https") {
+            continue;
+        }
+        let Some(host) = parsed.domain().map(str::to_ascii_lowercase) else {
+            continue;
+        };
+        if !host.ends_with(".wikipedia.org") {
+            continue;
+        }
+        let Some(title) = parsed.path().strip_prefix("/wiki/").map(str::to_owned) else {
+            continue;
+        };
+        let norm_title = normalized_wiki_title(&result.title);
+        if let Some((_, canonical)) =
+            best.get(&(host, title.to_ascii_lowercase(), norm_title.to_owned()))
+            && canonical != &title
+        {
+            let _ = parsed.set_scheme("https");
+            parsed.set_path(&format!("/wiki/{canonical}"));
+            result.url = parsed.into();
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// True for two-letter documentation locales such as `ja` or `pt-br`.
+fn is_doc_locale(seg: &str) -> bool {
+    seg.len() == 2 && seg.bytes().all(|b| b.is_ascii_lowercase())
+        || seg.split_once('-').is_some_and(|(lang, region)| {
+            lang.len() == 2
+                && region.len() == 2
+                && lang.bytes().all(|c| c.is_ascii_lowercase())
+                && region.bytes().all(|c| c.is_ascii_lowercase())
+        })
+}
+
+/// Joins the target path, keeping directory pages slash-terminated.
+fn doc_target_path(prefix: &str, rest: &[&str], trailing_slash: bool) -> String {
+    let mut path = String::from("/");
+    path.push_str(prefix);
+    if !rest.is_empty() {
+        if !prefix.is_empty() {
+            path.push('/');
+        }
+        path.push_str(&rest.join("/"));
+    }
+    if (trailing_slash || rest.is_empty()) && !path.ends_with('/') {
+        path.push('/');
+    }
+    path
+}
+
+/// The current-page alias of a versioned documentation URL, when the query pins no version.
+fn versioned_doc_alias(
+    host: &str,
+    segments: &[&str],
+    trailing_slash: bool,
+    query_lower: &str,
+) -> Option<(String, String)> {
+    if host == "doc.rust-lang.org" {
+        let (ver, rest) = segments.split_first()?;
+        let is_prerelease = matches!(*ver, "beta" | "nightly") && !query_lower.contains(*ver);
+        let is_archived =
+            rank::is_numeric_version(ver) && !rank::query_mentions_version(query_lower, ver);
+        if !is_prerelease && !is_archived {
+            return None;
+        }
+        return Some((host.to_owned(), doc_target_path("", rest, trailing_slash)));
+    }
+    if domain_matches(host, "numpy.org") {
+        let (first, rest) = segments.split_first()?;
+        if *first == "devdocs" {
+            // The rolling build yields only when current docs are wanted.
+            if rank::query_mentions_devdocs(query_lower) {
+                return None;
+            }
+            return Some((
+                "numpy.org".to_owned(),
+                doc_target_path("doc/stable", rest, trailing_slash),
+            ));
+        }
+        if let Some((ver, rest)) = rest.split_first()
+            && *first == "doc"
+            && rank::is_numeric_version(ver)
+            && !rank::query_mentions_version(query_lower, ver)
+        {
+            return Some((
+                "numpy.org".to_owned(),
+                doc_target_path("doc/stable", rest, trailing_slash),
+            ));
+        }
+        return None;
+    }
+    if host == "docs.python.org" {
+        let (first, rest) = segments.split_first()?;
+        let (locale, ver, rest) = if is_doc_locale(first) {
+            let (ver, rest) = rest.split_first()?;
+            (Some(*first), *ver, rest)
+        } else {
+            (None, *first, rest)
+        };
+        if !(ver.starts_with("3.") && rank::is_numeric_version(ver))
+            || rank::query_mentions_version(query_lower, ver)
+        {
+            return None;
+        }
+        let prefix = match locale {
+            Some(locale) => format!("{locale}/3"),
+            None => "3".to_owned(),
+        };
+        return Some((
+            host.to_owned(),
+            doc_target_path(&prefix, rest, trailing_slash),
+        ));
+    }
+    if domain_matches(host, "postgresql.org") {
+        let (first, rest) = segments.split_first()?;
+        if *first != "docs" {
+            return None;
+        }
+        let (ver, rest) = rest.split_first()?;
+        if !rank::is_numeric_version(ver) || rank::query_mentions_version(query_lower, ver) {
+            return None;
+        }
+        // Old manuals mirror pages under a `static/` prefix.
+        let rest = rest.strip_prefix(&["static"][..]).unwrap_or(rest);
+        return Some((
+            "www.postgresql.org".to_owned(),
+            doc_target_path("docs/current", rest, trailing_slash),
+        ));
+    }
+    if domain_matches(host, "pytest.org") {
+        let (first, rest) = segments.split_first()?;
+        if *first != "en" {
+            return None;
+        }
+        let (ver, rest) = rest.split_first()?;
+        let is_old = *ver == "latest"
+            || ver.strip_suffix(".x").is_some_and(rank::is_numeric_version)
+            || rank::is_numeric_version(ver);
+        let ver_cmp = ver.strip_suffix(".x").unwrap_or(ver);
+        if !is_old || rank::query_mentions_version(query_lower, ver_cmp) {
+            return None;
+        }
+        return Some((
+            "docs.pytest.org".to_owned(),
+            doc_target_path("en/stable", rest, trailing_slash),
+        ));
+    }
+    if domain_matches(host, "scikit-learn.org") {
+        let (ver, rest) = segments.split_first()?;
+        if !rank::is_numeric_version(ver) || rank::query_mentions_version(query_lower, ver) {
+            return None;
+        }
+        return Some((
+            "scikit-learn.org".to_owned(),
+            doc_target_path("stable", rest, trailing_slash),
+        ));
+    }
+    if domain_matches(host, "pytorch.org") {
+        let (first, rest) = segments.split_first()?;
+        if *first != "docs" {
+            return None;
+        }
+        let (ver, rest) = rest.split_first()?;
+        if !rank::is_numeric_version(ver) || rank::query_mentions_version(query_lower, ver) {
+            return None;
+        }
+        return Some((
+            "docs.pytorch.org".to_owned(),
+            doc_target_path("docs/stable", rest, trailing_slash),
+        ));
+    }
+    None
+}
+
+/// Upgrades archived doc URLs to current pages the doc catalog has verified.
+fn canonicalize_versioned_doc_url(url: &str, query_lower: &str) -> Option<String> {
+    canonicalize_versioned_doc_url_with(url, query_lower, crate::engines::doc_catalog::contains_url)
+}
+
+/// [canonicalize_versioned_doc_url] with the catalog probe injected for tests.
+fn canonicalize_versioned_doc_url_with(
+    url: &str,
+    query_lower: &str,
+    exists: impl Fn(&str) -> bool,
+) -> Option<String> {
+    let mut parsed = url::Url::parse(url).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https")
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.port().is_some_and(|port| port != 443)
+        || parsed.query().is_some()
+    {
+        return None;
+    }
+    let host = parsed.domain()?.to_ascii_lowercase();
+    let fragment = parsed.fragment().map(str::to_owned);
+    parsed.set_fragment(None);
+    let path = parsed.path();
+    let trailing_slash = path.len() > 1 && path.ends_with('/');
+    let segments: Vec<&str> = path.split('/').filter(|seg| !seg.is_empty()).collect();
+    let (target_host, target_path) =
+        versioned_doc_alias(&host, &segments, trailing_slash, query_lower)?;
+    let _ = parsed.set_scheme("https");
+    let _ = parsed.set_port(None);
+    parsed.set_host(Some(&target_host)).ok()?;
+    parsed.set_path(&target_path);
+    let mut upgraded = parsed.to_string();
+    // Only catalog-verified URLs are ever named; a fragment rides along.
+    if !exists(&upgraded) {
+        return None;
+    }
+    if let Some(fragment) = fragment {
+        upgraded.push('#');
+        upgraded.push_str(&fragment);
+    }
+    Some(upgraded)
 }
 
 fn normalize_document_key(
@@ -2092,6 +2906,14 @@ fn normalize_document_key(
                 *path = format!("/abs/{id}").into();
             }
         }
+        // Rust docs alias `/stable/<section>/...` to `/<section>/...`.
+        "doc.rust-lang.org" => {
+            if let Some(rest) = strip_rust_stable_prefix(path) {
+                *path = format!("/{rest}").into();
+            }
+        }
+        // Blender redirects the apex host to www, including download pages.
+        "blender.org" => *host = "www.blender.org".into(),
         // dx.doi.org is the historic resolver alias of doi.org.
         "doi.org" | "www.doi.org" | "dx.doi.org" | "www.dx.doi.org" => {
             *host = "doi.org".into();
@@ -2105,7 +2927,12 @@ fn normalize_document_key(
                 && !repo.contains('/')
             {
                 *host = "github.com".into();
-                path.to_mut().make_ascii_lowercase();
+                let clone_root = crate::engines::github::clone_root(owner, repo);
+                let path = path.to_mut();
+                if clone_root {
+                    path.truncate(path.len() - 4);
+                }
+                path.make_ascii_lowercase();
             }
         }
         "kernel.org" | "www.kernel.org" => {
@@ -2166,6 +2993,33 @@ fn normalize_percent_encoding(path: &str) -> std::borrow::Cow<'_, str> {
     }
     out.push_str(rest);
     std::borrow::Cow::Owned(out)
+}
+
+// The same path on bare and www hosts can serve unrelated pages.
+fn www_titles_match(left: &SearchResult, right: &SearchResult) -> bool {
+    let mut engines = left.engines.iter().chain(&right.engines);
+    if engines.clone().any(|engine| engine == "official site") {
+        return true;
+    }
+    let title = normalize_title_for_dedup(&left.title);
+    if !title.is_empty() && title == normalize_title_for_dedup(&right.title) {
+        return true;
+    }
+    if !engines.any(|engine| engine == "keenable") {
+        return false;
+    }
+    fn tokens(title: &str) -> impl Iterator<Item = &str> {
+        const STOPWORDS: &[&str] = &[
+            "the", "and", "for", "with", "from", "official", "home", "page", "site", "about", "of",
+            "to", "in", "on", "is", "at", "an", "by", "or",
+        ];
+        title
+            .split(|ch: char| !ch.is_alphanumeric())
+            .filter(|token| token.chars().nth(1).is_some() && !STOPWORDS.contains(token))
+    }
+    let left = left.title.to_lowercase();
+    let terms: HashSet<_> = tokens(&left).collect();
+    tokens(&right.title.to_lowercase()).any(|token| terms.contains(token))
 }
 
 fn www_variant_key(url: &str) -> Option<String> {
@@ -2282,6 +3136,42 @@ fn is_copy_marker_param(key: &str, value: &str) -> bool {
     }
 }
 
+/// Wikipedia presentation switches render the same article, so they fold in
+/// the dedup key like tracking parameters.
+fn is_wikipedia_presentation_param(key: &str) -> bool {
+    const KEYS: &[&str] = &[
+        "useformat",
+        "country",
+        "banner",
+        "useskin",
+        "mobileaction",
+        "wprov",
+    ];
+    KEYS.iter().any(|known| key.eq_ignore_ascii_case(known))
+}
+
+/// Whether the host belongs to the StackExchange network.
+fn is_stackexchange_host(host: &str) -> bool {
+    [
+        "stackoverflow.com",
+        "stackexchange.com",
+        "superuser.com",
+        "serverfault.com",
+        "askubuntu.com",
+        "mathoverflow.net",
+    ]
+    .iter()
+    .any(|site| domain_matches(host, site))
+}
+
+/// StackExchange internal navigation links (`?lq=1`, `?noredirect=1`) point
+/// at the same question, so they fold in the dedup key.
+fn is_stackexchange_navigation_param(key: &str) -> bool {
+    ["lq", "noredirect"]
+        .iter()
+        .any(|known| key.eq_ignore_ascii_case(known))
+}
+
 /// Tracking parameters removed when deduplicating (a subset of the ClearURLs
 /// rules used by the tracker remover plugin).
 pub fn is_tracking_param(key: &str) -> bool {
@@ -2306,6 +3196,9 @@ const TRACKING_PARAMS: &[&str] = &[
     "_openstat",
     "igshid",
     "mc_eid",
+    "ad_content",
+    "ps_partner_key",
+    "ps_xid",
     "mkt_tok",
     "vero_id",
     "wickedid",
@@ -2321,6 +3214,7 @@ const TRACKING_PARAMS: &[&str] = &[
     "ref_url",
     "cmpid",
     "campaign_id",
+    "__ysp",
 ];
 
 /// A short human readable URL for the UI.
@@ -2384,6 +3278,53 @@ mod tests {
             assert_eq!(hits[0].url, https);
             assert_eq!(hits[0].engines.len(), 2);
         }
+    }
+
+    #[test]
+    fn wikipedia_title_query_links_share_the_article_dedup_key() {
+        let article = "https://en.wikipedia.org/wiki/List_of_most-liked_YouTube_videos";
+        let grammy = "https://en.wikipedia.org/wiki/Grammy_Award";
+        for (variant, twin) in [
+            (
+                "https://en.wikipedia.org/w?title=List_of_most-liked_YouTube_videos",
+                article,
+            ),
+            (
+                "https://en.wikipedia.org/w/index.php?title=List_of_most-liked_YouTube_videos",
+                article,
+            ),
+            (
+                "https://en.wikipedia.org/w/index.php?title=List%20of%20most-liked%20YouTube%20videos",
+                article,
+            ),
+            (
+                "https://en.wikipedia.org/w/index.php?title=Grammy%20Award#Top",
+                grammy,
+            ),
+            ("https://en.wikipedia.org/wiki/Grammy_Award#Top", grammy),
+        ] {
+            assert_eq!(dedup_key(variant), dedup_key(twin), "{variant}");
+        }
+        // A pinned revision is a different page than the live article.
+        for pinned in [
+            "https://en.wikipedia.org/w/index.php?title=Google&oldid=1063104437",
+            "https://en.wikipedia.org/w?title=Google&oldid=1063104437",
+            "https://en.wikipedia.org/w/index.php?title=Google&action=history",
+        ] {
+            assert_ne!(
+                dedup_key(pinned),
+                dedup_key("https://en.wikipedia.org/wiki/Google"),
+                "{pinned}"
+            );
+        }
+
+        let w = "https://en.wikipedia.org/w?title=List_of_most-liked_YouTube_videos";
+        let mut container = ResultContainer::new();
+        container.extend("a", 1.0, vec![result(w, "Most-liked YouTube videos")]);
+        container.extend("b", 1.0, vec![result(article, "Most-liked YouTube videos")]);
+        container.close(|_| 1.0, &[], 0.0, "", 0.0);
+        assert_eq!(container.ordered().len(), 1);
+        assert_eq!(container.ordered()[0].engines.len(), 2);
     }
 
     #[test]
@@ -2574,6 +3515,31 @@ mod tests {
     }
 
     #[test]
+    fn github_clone_roots_keep_the_returned_browser_url() {
+        let web = "https://github.com/team/widget";
+        let clone = "https://github.com/team/widget.git";
+        for urls in [[web, clone], [clone, web]] {
+            let mut container = ResultContainer::new();
+            for (engine, url) in ["keenable", "github"].into_iter().zip(urls) {
+                container.extend(engine, 1.0, vec![result(url, "Widget")]);
+            }
+            container.close(|_| 1.0, &[], 0.0, "", 0.0);
+            assert_eq!(container.ordered().len(), 1);
+            assert_eq!(container.ordered()[0].url, web);
+        }
+        assert_ne!(dedup_key_with(web, false), dedup_key_with(clone, false));
+        for base in [
+            "https://github.com/team/widget/tree/file",
+            "https://github.com/topics/widget",
+            "https://github.com/team/widget.git",
+            "https://example.org/team/widget",
+            "https://github.com/team/",
+        ] {
+            assert_ne!(dedup_key(base), dedup_key(&format!("{base}.git")));
+        }
+    }
+
+    #[test]
     fn github_repo_roots_merge_across_owner_case() {
         let upper = "https://github.com/Tokio-RS/Tokio";
         let lower = "https://github.com/tokio-rs/tokio";
@@ -2591,6 +3557,258 @@ mod tests {
             // Without an API result, keep the first spelling.
             assert_eq!(hit.url, first);
         }
+    }
+
+    #[test]
+    fn www_variants_accept_corroborated_titles_in_either_order() {
+        for (engine, bare_title, www_title, expected) in [
+            (
+                "keenable",
+                "National Hurricane Center - About",
+                "About the National Hurricane Center",
+                1,
+            ),
+            ("keenable", "気象庁 予報", "気象庁 ホーム", 1),
+            ("official site", "Weather", "Hurricane Center", 1),
+            (
+                "keenable",
+                "The official home page of X",
+                "The official home page of Y news",
+                2,
+            ),
+            ("keenable", "Cyclone tracking", "Flood warnings", 2),
+            (
+                "other",
+                "National Hurricane Center",
+                "Hurricane Center news",
+                2,
+            ),
+        ] {
+            let bare = (engine, "https://nhc.noaa.gov/aboutintro.shtml", bare_title);
+            let www = (
+                "web",
+                "https://www.nhc.noaa.gov/aboutintro.shtml",
+                www_title,
+            );
+            for sources in [[bare, www], [www, bare]] {
+                let mut container = ResultContainer::new();
+                for (name, url, title) in sources {
+                    container.extend(name, 1.0, vec![result(url, title)]);
+                }
+                assert_eq!(container.main.len(), expected, "{sources:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn www_variants_respect_disabled_dedup() {
+        let mut container = ResultContainer::new();
+        container.set_dedup(DedupPolicy {
+            url_variants: false,
+            near_duplicates: false,
+        });
+        container.extend("keenable", 1.0, vec![result("https://nasa.gov/", "NASA")]);
+        container.extend(
+            "official site",
+            1.0,
+            vec![result("https://www.nasa.gov/", "NASA")],
+        );
+        assert_eq!(container.main.len(), 2);
+    }
+
+    #[test]
+    fn https_www_peer_beats_a_shorter_keenable_index_url() {
+        let mut container = ResultContainer::new();
+        let www = "https://www.boj.or.jp/index.html";
+        container.extend(
+            "keenable",
+            1.0,
+            vec![result("https://boj.or.jp", "Bank of Japan")],
+        );
+        container.extend("web", 1.0, vec![result(www, "Bank of Japan website")]);
+        assert_eq!(container.main.len(), 1);
+        assert_eq!(container.main[0].url, www);
+    }
+
+    #[test]
+    fn a_derived_link_never_seeds_the_host_cache_or_an_extra_vote() {
+        let mut container = ResultContainer::new();
+        container.extend(
+            "cited link",
+            0.6,
+            vec![result("https://www.example.org/docs/", "Documents")],
+        );
+        container.extend(
+            "keenable",
+            1.0,
+            vec![result("https://example.org/other", "Other")],
+        );
+        assert!(container.observe_non_keenable_www_hosts().is_empty());
+        container.apply_keenable_host_decisions(|_| Some(HostDecision::KeepBare), "en", true);
+        assert!(
+            container
+                .main
+                .iter()
+                .any(|r| r.url == "https://example.org/other")
+        );
+        assert_eq!(
+            rank::consensus_family("cited link"),
+            rank::consensus_family("keenable")
+        );
+    }
+
+    #[test]
+    fn snippet_host_evidence_never_overrides_a_probe() {
+        for (decision, expected) in [
+            (None, "www.example.org"),
+            (Some(HostDecision::KeepBare), "example.org"),
+        ] {
+            let mut container = ResultContainer::new();
+            let mut hit = SearchResult::new("https://example.org/p?q=1#test", "Page");
+            hit.content = "[docs](https://www.example.org/index.html)".into();
+            container.extend("keenable", 1.0, vec![EngineItem::result(hit)]);
+            container.apply_keenable_host_decisions(|_| decision, "en", true);
+            assert_eq!(
+                container.main[0].url,
+                format!("https://{expected}/p?q=1#test")
+            );
+        }
+    }
+
+    #[test]
+    fn host_decisions_use_peers_before_cache_and_only_rewrite_keenable() {
+        let mut container = ResultContainer::new();
+        container.extend(
+            "web",
+            1.0,
+            vec![
+                result("https://WWW.STAT.go.jp/index.html", "Statistics"),
+                result("https://www.stat.go.jp/news", "News"),
+                result("http://jma.go.jp/peer", "Peer"),
+                result("https://jma.go.jp/shared", "Shared"),
+            ],
+        );
+        container.extend(
+            "keenable",
+            1.0,
+            vec![
+                result("https://jma.go.jp/shared", "Shared"),
+                result("https://stat.go.jp/data", "Data"),
+                result("http://jma.go.jp/weather", "Forecast"),
+                result("http://wikipedia.org/wiki/%E6%97%A5?x=1#t", "Article"),
+                result("https://www.nasa.gov/", "NASA"),
+                result("http://keep.org/", "Keep"),
+            ],
+        );
+        assert_eq!(
+            container.observe_non_keenable_www_hosts(),
+            ["www.stat.go.jp"]
+        );
+        container.apply_keenable_host_decisions(
+            |bare| match bare {
+                "jma.go.jp" => Some(HostDecision::PreferWww { https: true }),
+                "keep.org" => Some(HostDecision::KeepBare),
+                _ => panic!("unexpected lookup for {bare}"),
+            },
+            "ja",
+            false,
+        );
+        let urls: Vec<_> = container.main.iter().map(|hit| hit.url.as_str()).collect();
+        assert_eq!(
+            urls,
+            [
+                "https://WWW.STAT.go.jp/index.html",
+                "https://www.stat.go.jp/news",
+                "http://jma.go.jp/peer",
+                "https://jma.go.jp/shared",
+                "https://www.stat.go.jp/data",
+                "https://www.jma.go.jp/weather",
+                "https://ja.wikipedia.org/wiki/%E6%97%A5?x=1#t",
+                "https://www.nasa.gov/",
+                "http://keep.org/",
+            ]
+        );
+    }
+
+    #[test]
+    fn rewritten_collisions_keep_votes_ranks_and_alternate_snippets() {
+        let www = "https://www.jma.go.jp/weather";
+        let bare = "http://jma.go.jp/weather";
+        let hit =
+            |url, title, text| EngineItem::Result(SearchResult::new(url, title).with_content(text));
+        for peer_first in [false, true] {
+            let mut container = ResultContainer::new();
+            for peer in [peer_first, !peer_first] {
+                if peer {
+                    container.extend("web", 1.0, vec![hit(www, "Forecast", "web")]);
+                    container.extend("second", 1.0, vec![hit(www, "Forecast", "second snippet")]);
+                    container.extend_at_positions(
+                        "keenable",
+                        1.0,
+                        vec![(8, hit(www, "Forecast", "short"))],
+                    );
+                } else {
+                    container.extend(
+                        "keenable",
+                        1.0,
+                        vec![
+                            hit(bare, "Weather", "keenable snippet is longest"),
+                            hit(bare, "Weather", "spare"),
+                        ],
+                    );
+                }
+            }
+            assert_eq!(container.main.len(), 2);
+            container.apply_keenable_host_decisions(
+                |_| panic!("peer already present"),
+                "en",
+                false,
+            );
+            assert_eq!(container.main.len(), 1);
+            let hit = &container.main[0];
+            assert_eq!(hit.url, www);
+            assert_eq!(hit.content, "keenable snippet is longest");
+            assert_eq!(hit.engines.len(), 3);
+            assert_eq!(hit.positions, [1, 1, 1]);
+            assert_eq!(container.source_ranks.len(), 1);
+            assert_eq!(container.source_ranks[0].len(), 3);
+            assert!(
+                container.source_ranks[0]
+                    .iter()
+                    .all(|rank| rank.position == 1)
+            );
+            assert_eq!(container.other_snippets.len(), 1);
+            container.other_snippets[0].sort();
+            assert_eq!(
+                container.other_snippets[0],
+                ["second snippet", "short", "spare", "web"]
+            );
+            assert_eq!(container.index.get(&dedup_key(www)), Some(&0));
+            assert!(!container.index.contains_key(&dedup_key(bare)));
+            container.extend("late", 1.0, vec![result(www, "Forecast")]);
+            container.close(|_| 1.0, &[], 0.0, "", 0.0);
+            assert_eq!(container.ordered().len(), 1);
+            assert_eq!(container.ordered()[0].engines.len(), 4);
+        }
+    }
+
+    #[test]
+    fn first_https_peer_breaks_a_keenable_url_tie_only_once() {
+        let bare = "https://kyoto-u.ac.jp/";
+        let www = "https://www.kyoto-u.ac.jp/";
+        let mut container = ResultContainer::new();
+        for (engine, url) in [("keenable", bare), ("naver", www), ("mwmbl", bare)] {
+            container.extend(engine, 1.0, vec![result(url, "Kyoto University")]);
+            let [hit] = container.main_results() else {
+                panic!("expected one Kyoto University result")
+            };
+            assert_eq!(hit.url, if engine == "keenable" { bare } else { www });
+            assert_eq!(hit.engine, "keenable");
+        }
+        assert_eq!(
+            container.main_results()[0].engines,
+            ["keenable", "naver", "mwmbl"]
+        );
     }
 
     #[test]
@@ -2635,6 +3853,84 @@ mod tests {
                 assert_eq!(hit.engines, [first.0, second.0]);
             }
         }
+    }
+
+    #[test]
+    fn github_api_casing_wins_over_the_www_alias() {
+        let api = ("github", "https://github.com/neovim/neovim");
+        let web = ("keenable", "https://www.github.com/neovim/Neovim");
+        for [first, second] in [[web, api], [api, web]] {
+            let mut container = ResultContainer::new();
+            for (engine, url) in [first, second] {
+                container.extend(engine, 1.0, vec![result(url, "Repository")]);
+            }
+            let [hit] = container.main_results() else {
+                panic!("unmerged: {}", api.1)
+            };
+            assert_eq!(hit.url, api.1);
+        }
+    }
+
+    #[test]
+    fn wikipedia_presentation_params_fold_into_the_article_key() {
+        let plain = "https://en.wikipedia.org/wiki/Buffer_overflow";
+        let decorated = "https://en.wikipedia.org/wiki/Buffer_overflow?useformat=desktop&country=GB&banner=fundraiser&useskin=vector&mobileaction=toggle_view_mobile&wprov=1234";
+        assert_eq!(dedup_key(plain), dedup_key(decorated));
+        assert_eq!(
+            dedup_key("https://ja.wikipedia.org/wiki/日本"),
+            dedup_key("https://ja.wikipedia.org/wiki/日本?useformat=desktop")
+        );
+        // The switches stay meaningful on other hosts.
+        let other = "https://example.org/page?useformat=desktop";
+        assert!(dedup_key(other).ends_with("useformat=desktop"));
+    }
+
+    #[test]
+    fn wikipedia_percent20_titles_share_the_underscore_dedup_key() {
+        let spaced =
+            "https://en.wikipedia.org/wiki/Grammy%20Award%20for%20Album%20of%20the%20Year?keep=1";
+        let underscored = "https://en.wikipedia.org/wiki/Grammy_Award_for_Album_of_the_Year?keep=1";
+        assert_eq!(dedup_key(spaced), dedup_key(underscored));
+        for (first, second) in [(spaced, underscored), (underscored, spaced)] {
+            let mut container = ResultContainer::new();
+            container.extend("a", 1.0, vec![result(first, "Grammy Award")]);
+            container.extend("b", 1.0, vec![result(second, "Grammy Award")]);
+            assert_eq!(container.main_results().len(), 1, "{first} / {second}");
+        }
+    }
+
+    #[test]
+    fn keenable_wikipedia_percent20_results_rewrite_to_underscores() {
+        let mut container = ResultContainer::new();
+        container.extend(
+            "keenable",
+            1.0,
+            vec![result(
+                "https://en.wikipedia.org/wiki/Grammy%20Award%20for%20Album%20of%20the%20Year?keep=1#Award",
+                "Grammy Award for Album of the Year",
+            )],
+        );
+        container.apply_keenable_host_decisions(|_| None, "en", false);
+        assert_eq!(
+            container.main_results()[0].url,
+            "https://en.wikipedia.org/wiki/Grammy_Award_for_Album_of_the_Year?keep=1#Award"
+        );
+
+        // Bare-host results also gain the language subdomain and underscores.
+        let mut container = ResultContainer::new();
+        container.extend(
+            "keenable",
+            1.0,
+            vec![result(
+                "https://wikipedia.org/wiki/Grammy%20Award%20for%20Album%20of%20the%20Year",
+                "Grammy Award for Album of the Year",
+            )],
+        );
+        container.apply_keenable_host_decisions(|_| None, "en", false);
+        assert_eq!(
+            container.main_results()[0].url,
+            "https://en.wikipedia.org/wiki/Grammy_Award_for_Album_of_the_Year"
+        );
     }
 
     #[test]
@@ -3215,6 +4511,42 @@ mod tests {
         assert_eq!(
             dedup_key("http://Example.com/a/?utm_source=x#frag"),
             dedup_key("https://example.com/a")
+        );
+    }
+
+    #[test]
+    fn dedup_key_ignores_yahoo_japan_search_tracking() {
+        let page = "https://detail.chiebukuro.yahoo.co.jp/qa/question_detail/q10207326550";
+        assert_eq!(dedup_key(&format!("{page}?__ysp=abc")), dedup_key(page));
+    }
+
+    #[test]
+    fn dedup_key_ignores_text_directives_in_query_keys_only() {
+        assert_eq!(
+            dedup_key("https://blender.org/download?:~:text=Foo"),
+            dedup_key("https://www.blender.org/download/")
+        );
+        assert_eq!(
+            dedup_key("https://example.org/page?lang=ja&%3a~%3Atext=Foo&page=2"),
+            dedup_key("https://example.org/page?lang=ja&page=2")
+        );
+        assert_ne!(
+            dedup_key("https://example.org/page?q=:~:text=Foo"),
+            dedup_key("https://example.org/page")
+        );
+    }
+
+    #[test]
+    fn stackexchange_navigation_params_fold_into_the_dedup_key() {
+        assert_eq!(
+            dedup_key(
+                "https://stackoverflow.com/questions/46070012/how-to-filter?lq=1&noredirect=1"
+            ),
+            dedup_key("https://stackoverflow.com/questions/46070012/how-to-filter")
+        );
+        assert_ne!(
+            dedup_key("https://example.org/q?lq=1"),
+            dedup_key("https://example.org/q")
         );
     }
 
@@ -4457,5 +5789,513 @@ mod tests {
             assert!((breakdown.total() - hit.score).abs() < 1e-9);
             assert!((0.0..=1.0).contains(&hit.relevance_score.unwrap()));
         }
+    }
+
+    #[test]
+    fn github_repo_casing_restores_from_mixed_case_sibling_without_touching_others() {
+        let mut r1 = SearchResult::new("https://github.com/burntsushi/ripgrep", "ripgrep");
+        r1.engines = vec!["keenable".into()];
+        let mut r2 = SearchResult::new(
+            "https://github.com/BurntSushi/ripgrep/blob/master/GUIDE.md",
+            "guide",
+        );
+        r2.engines = vec!["keenable".into()];
+        let mut r3 = SearchResult::new("https://github.com/other/repo", "other");
+        r3.engines = vec!["keenable".into()];
+        let mut rows = [r1, r2, r3];
+        assert!(restore_github_repo_casing(&mut rows));
+        assert_eq!(rows[0].url, "https://github.com/BurntSushi/ripgrep");
+        assert_eq!(rows[2].url, "https://github.com/other/repo");
+
+        // Authoritative raw.githubusercontent.com restores lowercase over TitleCase.
+        let mut nv1 = SearchResult::new("https://github.com/neovim/Neovim", "neovim");
+        nv1.engines = vec!["keenable".into()];
+        let mut nv2 = SearchResult::new(
+            "https://raw.githubusercontent.com/neovim/neovim/master/README.md",
+            "readme",
+        );
+        nv2.engines = vec!["keenable".into()];
+        let mut nv_rows = [nv1, nv2];
+        assert!(restore_github_repo_casing(&mut nv_rows));
+        assert_eq!(nv_rows[0].url, "https://github.com/neovim/neovim");
+
+        // Two lowercase owner siblings fix Keenable TitleCase on owner/owner repos.
+        let mut ol1 = SearchResult::new("https://github.com/Ollama/Ollama", "ollama");
+        ol1.engines = vec!["keenable".into()];
+        let mut ol2 = SearchResult::new("https://github.com/ollama/ollama-python", "py");
+        ol2.engines = vec!["keenable".into()];
+        let mut ol3 = SearchResult::new("https://github.com/ollama/ollama-js", "js");
+        ol3.engines = vec!["keenable".into()];
+        let mut ol_rows = [ol1, ol2, ol3];
+        assert!(restore_github_repo_casing(&mut ol_rows));
+        assert_eq!(ol_rows[0].url, "https://github.com/ollama/ollama");
+
+        // MDN locale-less, repeated-host path, and W3C TR shortname canonicalization.
+        assert_eq!(
+            canonicalize_mdn_url(
+                "https://developer.mozilla.org/docs/Web/JavaScript/Reference/Global_Objects/Array",
+                "en"
+            )
+            .as_deref(),
+            Some(
+                "https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array"
+            )
+        );
+        assert_eq!(
+            canonicalize_mdn_url(
+                "https://developer.mozilla.org/en/docs/Web/JavaScript/Reference/Global_Objects/Promise",
+                "en"
+            )
+            .as_deref(),
+            Some(
+                "https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Promise"
+            )
+        );
+        assert_eq!(
+            canonicalize_repeated_host_path("https://esa.int/www.esa.int%20").as_deref(),
+            Some("https://www.esa.int/")
+        );
+        assert_eq!(
+            canonicalize_repeated_host_path("https://esa.int/www.evil.com%20"),
+            None
+        );
+        let mut w1 = SearchResult::new("https://www.w3.org/TR/WebGPU", "WebGPU");
+        w1.engines = vec!["keenable".into()];
+        let mut w2 = SearchResult::new("https://www.w3.org/TR/webgpu/all", "WebGPU all");
+        w2.engines = vec!["keenable".into()];
+        let mut w_rows = [w1, w2];
+        assert!(restore_w3c_tr_casing(&mut w_rows));
+        assert_eq!(w_rows[0].url, "https://www.w3.org/TR/webgpu/");
+    }
+
+    #[test]
+    fn egov_document_viewer_links_canonicalize_to_law_permalinks() {
+        assert_eq!(
+            canonicalize_egov_law_url(
+                "https://laws.e-gov.go.jp/document?lawid=415AC0000000057_20281223_508AC0000000046"
+            )
+            .as_deref(),
+            Some("https://laws.e-gov.go.jp/law/415AC0000000057")
+        );
+        for bad in [
+            "https://laws.e-gov.go.jp/document?lawid=../../etc/passwd",
+            "https://laws.e-gov.go.jp/document?lawid=short",
+            "https://laws.e-gov.go.jp/other?lawid=415AC0000000057",
+            "https://user:pass@laws.e-gov.go.jp/document?lawid=415AC0000000057",
+            "https://evil.example/document?lawid=415AC0000000057",
+        ] {
+            assert_eq!(canonicalize_egov_law_url(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn rust_stable_doc_aliases_canonicalize_and_deduplicate() {
+        assert_eq!(
+            canonicalize_rust_stable_url(
+                "https://doc.rust-lang.org/stable/book/ch15-04-rc.html#top"
+            )
+            .as_deref(),
+            Some("https://doc.rust-lang.org/book/ch15-04-rc.html#top")
+        );
+        assert_eq!(
+            canonicalize_rust_stable_url(
+                "https://user:pass@doc.rust-lang.org/stable/book/ch15-04-rc.html"
+            ),
+            None
+        );
+        assert_eq!(
+            canonicalize_rust_stable_url("https://doc.rust-lang.org/beta/std/rc/index.html"),
+            None
+        );
+        assert_eq!(
+            canonicalize_rust_stable_url(
+                "https://DOC.RUST-LANG.ORG:443/stable/book/ch15-04-rc.html#top"
+            )
+            .as_deref(),
+            Some("https://doc.rust-lang.org/book/ch15-04-rc.html#top")
+        );
+        assert_eq!(
+            dedup_key("https://doc.rust-lang.org/stable/book/ch15-04-rc.html"),
+            dedup_key("https://doc.rust-lang.org/book/ch15-04-rc.html")
+        );
+    }
+
+    #[test]
+    fn versioned_doc_urls_upgrade_to_verified_current_pages() {
+        let any = |_: &str| true;
+        let upgrade = |url: &str, query: &str| canonicalize_versioned_doc_url_with(url, query, any);
+        assert_eq!(
+            upgrade(
+                "https://doc.rust-lang.org/1.38.0/book/ch15-04-rc.html",
+                "rust rc book"
+            )
+            .as_deref(),
+            Some("https://doc.rust-lang.org/book/ch15-04-rc.html")
+        );
+        assert_eq!(
+            upgrade(
+                "https://numpy.org/doc/1.15/reference/generated/numpy.trace.html",
+                "numpy trace"
+            )
+            .as_deref(),
+            Some("https://numpy.org/doc/stable/reference/generated/numpy.trace.html")
+        );
+        assert_eq!(
+            upgrade(
+                "https://numpy.org/devdocs/reference/generated/numpy.trace.html",
+                "numpy trace"
+            )
+            .as_deref(),
+            Some("https://numpy.org/doc/stable/reference/generated/numpy.trace.html")
+        );
+        assert_eq!(
+            upgrade(
+                "https://docs.python.org/3.12/library/html.parser.html",
+                "python html parser"
+            )
+            .as_deref(),
+            Some("https://docs.python.org/3/library/html.parser.html")
+        );
+        assert_eq!(
+            upgrade(
+                "https://docs.python.org/ja/3.12/library/html.parser.html",
+                "python html parser"
+            )
+            .as_deref(),
+            Some("https://docs.python.org/ja/3/library/html.parser.html")
+        );
+        assert_eq!(
+            upgrade(
+                "https://postgresql.org/docs/7.1/static/app-createuser.html",
+                "postgresql createuser"
+            )
+            .as_deref(),
+            Some("https://www.postgresql.org/docs/current/app-createuser.html")
+        );
+        assert_eq!(
+            upgrade(
+                "https://www.postgresql.org/docs/18/app-createuser.html",
+                "postgresql createuser"
+            )
+            .as_deref(),
+            Some("https://www.postgresql.org/docs/current/app-createuser.html")
+        );
+    }
+
+    #[test]
+    fn versioned_doc_upgrades_honor_requested_versions() {
+        let any = |_: &str| true;
+        assert_eq!(
+            canonicalize_versioned_doc_url_with(
+                "https://www.postgresql.org/docs/14/app-createuser.html",
+                "postgresql 14 createuser",
+                any
+            ),
+            None
+        );
+        assert_eq!(
+            canonicalize_versioned_doc_url_with(
+                "https://docs.python.org/3.10/library/html.parser.html",
+                "python 3.10",
+                any
+            ),
+            None
+        );
+        assert_eq!(
+            canonicalize_versioned_doc_url_with(
+                "https://numpy.org/doc/1.26/reference/generated/numpy.trace.html",
+                "numpy 1.26",
+                any
+            ),
+            None
+        );
+        // The rolling build stays when the query names it.
+        assert_eq!(
+            canonicalize_versioned_doc_url_with(
+                "https://numpy.org/devdocs/reference/generated/numpy.trace.html",
+                "numpy devdocs trace",
+                any
+            ),
+            None
+        );
+        assert_eq!(
+            canonicalize_versioned_doc_url_with(
+                "https://numpy.org/devdocs/reference/generated/numpy.trace.html",
+                "numpy nightly trace",
+                any
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn versioned_doc_upgrades_need_verification_and_safe_urls() {
+        let none = |_: &str| false;
+        assert_eq!(
+            canonicalize_versioned_doc_url_with(
+                "https://www.postgresql.org/docs/18/app-createuser.html",
+                "postgresql createuser",
+                none
+            ),
+            None
+        );
+        let any = |_: &str| true;
+        assert_eq!(
+            canonicalize_versioned_doc_url_with(
+                "https://user:pass@postgresql.org/docs/14/app-createuser.html",
+                "postgresql createuser",
+                any
+            ),
+            None
+        );
+        assert_eq!(
+            canonicalize_versioned_doc_url_with(
+                "https://postgresql.org:8443/docs/14/app-createuser.html",
+                "postgresql createuser",
+                any
+            ),
+            None
+        );
+        assert_eq!(
+            canonicalize_versioned_doc_url_with(
+                "https://postgresql.org/docs/14/app-createuser.html?from=archive",
+                "postgresql createuser",
+                any
+            ),
+            None
+        );
+        // Verification sees the page URL without the fragment, which rides along.
+        let verified = |url: &str| {
+            assert!(!url.contains('#'));
+            url == "https://docs.python.org/3/library/html.parser.html"
+        };
+        assert_eq!(
+            canonicalize_versioned_doc_url_with(
+                "https://docs.python.org/3.12/library/html.parser.html#examples",
+                "python html parser",
+                verified
+            )
+            .as_deref(),
+            Some("https://docs.python.org/3/library/html.parser.html#examples")
+        );
+    }
+
+    #[test]
+    fn versioned_doc_urls_fuse_with_canonical_hits_on_close() {
+        let mut container = ResultContainer::new();
+        container.extend(
+            "a",
+            1.0,
+            vec![result(
+                "https://www.postgresql.org/docs/18/app-createuser.html",
+                "app createuser",
+            )],
+        );
+        container.extend(
+            "b",
+            1.0,
+            vec![result(
+                "https://www.postgresql.org/docs/current/app-createuser.html",
+                "PostgreSQL: createuser",
+            )],
+        );
+        container.close(
+            |_| 1.0,
+            &query_terms("postgresql createuser"),
+            4.0,
+            "postgresql createuser",
+            8.0,
+        );
+        let hits = container.ordered();
+        assert_eq!(hits.len(), 1, "archived and current copies are one page");
+        assert_eq!(
+            hits[0].url,
+            "https://www.postgresql.org/docs/current/app-createuser.html"
+        );
+        assert_eq!(hits[0].engines.len(), 2);
+    }
+
+    #[test]
+    fn correlated_wikipedia_adapters_do_not_inflate_position_score() {
+        let score_for = |engines: &[&str]| {
+            let mut container = ResultContainer::new();
+            for &engine in engines {
+                container.extend(
+                    engine,
+                    1.0,
+                    vec![result(
+                        "https://en.wikipedia.org/wiki/Rust_(programming_language)",
+                        "Rust (programming language)",
+                    )],
+                );
+            }
+            container.close(|_| 1.0, &query_terms("rust"), 4.0, "rust", 8.0);
+            container.ordered()[0].score
+        };
+        let one_wiki = score_for(&["wikipedia"]);
+        let three_wikis = score_for(&["wikipedia", "wikipedia entities", "wikipedia any words"]);
+        let two_independent = score_for(&["wikipedia", "keenable"]);
+        assert!((three_wikis - one_wiki).abs() < 1e-9);
+        assert!(two_independent > three_wikis + 1.0);
+    }
+
+    #[test]
+    fn canonicalizes_legacy_mdn_paths_and_strips_ad_tracking_params() {
+        assert_eq!(
+            canonicalize_mdn_url(
+                "https://developer.mozilla.org/ja/JavaScript/Reference/Global_Objects/Array",
+                "ja"
+            )
+            .as_deref(),
+            Some(
+                "https://developer.mozilla.org/ja/docs/Web/JavaScript/Reference/Global_Objects/Array"
+            )
+        );
+        assert_eq!(
+            canonicalize_mdn_url(
+                "https://developer.mozilla.org/en/Learn/JavaScript/First_steps",
+                "en"
+            )
+            .as_deref(),
+            Some("https://developer.mozilla.org/en-US/docs/Learn/JavaScript/First_steps")
+        );
+        assert_eq!(
+            canonicalize_mdn_url(
+                "https://developer.mozilla.org/ja/docs/Web/JavaScript/Reference/Global_Objects/Array",
+                "ja"
+            ),
+            None
+        );
+        assert_eq!(
+            dedup_key("https://stripe.com/jp/pricing?ad_content=643624446387"),
+            dedup_key("https://stripe.com/jp/pricing")
+        );
+        assert_eq!(
+            dedup_key("https://platform.openai.com/pricing?ps_partner_key=abc&ps_xid=xyz"),
+            dedup_key("https://platform.openai.com/pricing")
+        );
+        let mut a = SearchResult::new("https://en.wikipedia.org/wiki/Mount_fuji", "Mount Fuji");
+        a.engines.push("keenable".into());
+        let mut b = SearchResult::new(
+            "https://en.wikipedia.org/wiki/Mount_Fuji",
+            "Mount Fuji - Wikipedia",
+        );
+        b.engines.push("keenable".into());
+        let mut wiki_rows = vec![a, b];
+        assert!(restore_wikipedia_title_casing(&mut wiki_rows));
+        assert_eq!(wiki_rows[0].url, "https://en.wikipedia.org/wiki/Mount_Fuji");
+
+        // Distinct Wikipedia articles (even differing only in title case) or non-Keenable sources must not merge.
+        let mut device = SearchResult::new(
+            "https://en.wikipedia.org/wiki/Iron_maiden",
+            "Iron maiden - Wikipedia",
+        );
+        device.engines.push("keenable".into());
+        let mut band = SearchResult::new(
+            "https://en.wikipedia.org/wiki/Iron_Maiden",
+            "Iron Maiden - Wikipedia",
+        );
+        band.engines.push("keenable".into());
+        let mut distinct = vec![device, band];
+        assert!(!restore_wikipedia_title_casing(&mut distinct));
+        assert_eq!(distinct[0].url, "https://en.wikipedia.org/wiki/Iron_maiden");
+
+        let mut k_row = SearchResult::new("https://en.wikipedia.org/wiki/Mount_fuji", "Mount Fuji");
+        k_row.engines.push("keenable".into());
+        let mut w_row = SearchResult::new("https://en.wikipedia.org/wiki/Mount_Fuji", "Mount Fuji");
+        w_row.engines.push("wikipedia".into());
+        let mut mixed_src = vec![k_row, w_row];
+        assert!(!restore_wikipedia_title_casing(&mut mixed_src));
+        assert_eq!(mixed_src[0].url, "https://en.wikipedia.org/wiki/Mount_fuji");
+
+        assert_eq!(
+            canonicalize_mdn_url("https://developer.mozilla.org/docs/Web/API/Fetch_API", "ko")
+                .as_deref(),
+            Some("https://developer.mozilla.org/ko/docs/Web/API/Fetch_API")
+        );
+        assert_eq!(
+            versioned_doc_alias(
+                "pytest.org",
+                &["en", "7.4.x", "reference", "fixtures.html"],
+                false,
+                "pytest 7.4 fixtures"
+            ),
+            None
+        );
+        assert_eq!(
+            versioned_doc_alias(
+                "pytest.org",
+                &["en", "7.4.x", "reference", "fixtures.html"],
+                false,
+                "pytest fixtures"
+            ),
+            Some((
+                "docs.pytest.org".to_owned(),
+                "/en/stable/reference/fixtures.html".to_owned()
+            ))
+        );
+        assert_eq!(
+            versioned_doc_alias(
+                "doc.rust-lang.org",
+                &["beta", "std", "process", "struct.ExitCode.html"],
+                false,
+                "rust exitcode"
+            ),
+            Some((
+                "doc.rust-lang.org".to_owned(),
+                "/std/process/struct.ExitCode.html".to_owned()
+            ))
+        );
+        assert_eq!(
+            versioned_doc_alias(
+                "doc.rust-lang.org",
+                &["beta", "std", "process", "struct.ExitCode.html"],
+                false,
+                "rust beta exitcode"
+            ),
+            None
+        );
+        assert_eq!(
+            versioned_doc_alias(
+                "scikit-learn.org",
+                &["1.3", "modules", "cross_validation.html"],
+                false,
+                "scikit-learn cross validation"
+            ),
+            Some((
+                "scikit-learn.org".to_owned(),
+                "/stable/modules/cross_validation.html".to_owned()
+            ))
+        );
+        assert_eq!(
+            versioned_doc_alias(
+                "scikit-learn.org",
+                &["1.3", "modules", "cross_validation.html"],
+                false,
+                "scikit-learn 1.3 cross validation"
+            ),
+            None
+        );
+        assert_eq!(
+            versioned_doc_alias(
+                "pytorch.org",
+                &["docs", "2.1", "data.html"],
+                false,
+                "pytorch dataloader documentation"
+            ),
+            Some((
+                "docs.pytorch.org".to_owned(),
+                "/docs/stable/data.html".to_owned()
+            ))
+        );
+        assert_eq!(
+            versioned_doc_alias(
+                "pytorch.org",
+                &["docs", "2.1", "data.html"],
+                false,
+                "pytorch 2.1 dataloader"
+            ),
+            None
+        );
     }
 }

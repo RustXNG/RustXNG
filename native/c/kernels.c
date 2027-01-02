@@ -76,6 +76,51 @@ float c_norm2_f32(const float *a, size_t n) {
     return sum;
 }
 
+#else
+float c_dot_f32(const float *a, const float *b, size_t n) {
+    float sum = 0.0f;
+    for (size_t i = 0; i < n; ++i) {
+        sum += a[i] * b[i];
+    }
+    return sum;
+}
+
+float c_norm2_f32(const float *a, size_t n) {
+    return c_dot_f32(a, a, n);
+}
+#endif
+
+int32_t c_dot_i8(const int8_t *a, const int8_t *b, size_t n) {
+    /* Match SIMD wraparound even for inputs larger than the store limit. */
+    uint32_t sum = 0;
+    size_t i = 0;
+#if defined(__x86_64__) && defined(__linux__)
+    __m256i acc = _mm256_setzero_si256();
+    for (; n - i >= 16; i += 16) {
+        __m256i x = _mm256_cvtepi8_epi16(_mm_loadu_si128((const __m128i *)(a + i)));
+        __m256i y = _mm256_cvtepi8_epi16(_mm_loadu_si128((const __m128i *)(b + i)));
+        acc = _mm256_add_epi32(acc, _mm256_madd_epi16(x, y));
+    }
+    __m128i lanes = _mm_add_epi32(_mm256_castsi256_si128(acc),
+                                  _mm256_extracti128_si256(acc, 1));
+    lanes = _mm_add_epi32(lanes, _mm_srli_si128(lanes, 8));
+    lanes = _mm_add_epi32(lanes, _mm_srli_si128(lanes, 4));
+    sum = (uint32_t)_mm_cvtsi128_si32(lanes);
+#endif
+    for (; i < n; ++i) {
+        sum += (uint32_t)((int32_t)a[i] * b[i]);
+    }
+    return (int32_t)sum;
+}
+
+void c_dot_batch_i8(const int8_t *store, const float *scales, const int8_t *query,
+                    float query_scale, size_t dim, size_t count, float *out) {
+    for (size_t r = 0; r < count; ++r) {
+        int32_t dot = dim ? c_dot_i8(store + r * dim, query, dim) : 0;
+        out[r] = (float)dot * (scales[r] * query_scale);
+    }
+}
+
 void c_dot_batch_f32(const float *store, const float *query, size_t dim,
                      size_t count, float *out) {
     for (size_t r = 0; r < count; ++r) {
@@ -94,6 +139,7 @@ void c_score_accum_f32(const uint32_t *ids, const float *weights, size_t n,
     }
 }
 
+#if defined(__x86_64__) && defined(__linux__)
 /* The existing vector kernels require -mavx2 -mfma for this translation unit. */
 #define BASELINE __attribute__((target("no-sse3,no-avx,no-avx2,no-fma")))
 

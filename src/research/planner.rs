@@ -21,6 +21,8 @@ const MAX_SYNTHESIS_EXCERPT_CHARS: usize = 2_000;
 const MAX_SYNTHESIS_CONTEXT_CHARS: usize = 24_000;
 /// Default total source context token cap for synthesis prompts.
 const DEFAULT_SYNTHESIS_CONTEXT_TOKENS: usize = 8_000;
+/// Names whose punctuation is part of the term.
+const SYMBOL_LANGUAGES: &[&str] = &["c++", "c#", "f#", ".net"];
 
 /// Minimal OpenAI-compatible chat client.
 pub struct LLMClient {
@@ -148,7 +150,22 @@ pub(crate) fn build_synthesis_context(
     let mut context = String::new();
     let mut used_chars = 0usize;
     let mut used_tokens = 0usize;
+    // Excerpts already packed for the LLM, so later copies are skipped and
+    // the budget buys distinct facts instead of repeated ones.
+    let mut emitted: Vec<String> = Vec::new();
     let question = question.trim();
+    // Recover names glued to CJK text without turning translated aliases into literal hits.
+    let mut highlight_query = question.to_owned();
+    if !question.is_ascii() {
+        for term in focus_terms(question)
+            .into_iter()
+            .filter(|term| term.is_ascii())
+            .take(MAX_QUERY_TERMS)
+        {
+            highlight_query.push(' ');
+            highlight_query.push_str(&term);
+        }
+    }
     for (index, source) in sources.iter().enumerate() {
         let content_len = source.content.chars().count();
         let mut excerpt_len = content_len.min(MAX_SYNTHESIS_EXCERPT_CHARS);
@@ -157,7 +174,7 @@ pub(crate) fn build_synthesis_context(
             // A short page may first need highlights after a budget retry.
             if focused.is_none() && !question.is_empty() && content_len > excerpt_len {
                 focused = Some(
-                    crate::content::extract_highlights(&source.content, question, 6, 400)
+                    crate::content::extract_highlights(&source.content, &highlight_query, 6, 400)
                         .join("\n...\n"),
                 );
             }
@@ -166,6 +183,12 @@ pub(crate) fn build_synthesis_context(
                 .filter(|text| !text.is_empty())
                 .unwrap_or(&source.content);
             let excerpt = char_prefix(text, excerpt_len);
+            if emitted
+                .iter()
+                .any(|previous| near_duplicate_passage(previous, excerpt))
+            {
+                break;
+            }
             let mut record = serde_json::json!({
                 "id": index + 1,
                 "title": source.title,
@@ -187,6 +210,7 @@ pub(crate) fn build_synthesis_context(
                 context.push_str(&block);
                 used_chars += block_chars;
                 used_tokens += block_tokens;
+                emitted.push(excerpt.to_lowercase());
                 break;
             }
             if excerpt_len == 0 {
@@ -196,6 +220,63 @@ pub(crate) fn build_synthesis_context(
         }
     }
     context
+}
+
+/// True when two passages carry the same facts: shared whitespace tokens, or
+/// shared CJK character bigrams with 75% Jaccard overlap.
+/// Preserves passages whose signed numbers or their order differ.
+fn near_duplicate_passage(a: &str, b: &str) -> bool {
+    let (a, b) = (a.to_lowercase(), b.to_lowercase());
+    if signed_numbers(&a) != signed_numbers(&b) {
+        return false;
+    }
+    let a_tokens: BTreeSet<&str> = a.split_whitespace().collect();
+    let b_tokens: BTreeSet<&str> = b.split_whitespace().collect();
+    if !a_tokens.is_empty() && !b_tokens.is_empty() {
+        let shared = a_tokens.intersection(&b_tokens).count();
+        let jaccard = shared as f64 / (a_tokens.len() + b_tokens.len() - shared) as f64;
+        if jaccard >= 0.75 {
+            return true;
+        }
+    }
+    let is_cjk = |ch: char| {
+        matches!(
+            ch,
+            '\u{3040}'..='\u{30FF}'
+                | '\u{3130}'..='\u{318F}'
+                | '\u{AC00}'..='\u{D7A3}'
+                | '\u{4E00}'..='\u{9FFF}'
+        )
+    };
+    // Pairs must not bridge the text separating two CJK runs.
+    let bigrams = |text: &str| {
+        text.split(|ch: char| !is_cjk(ch))
+            .flat_map(|run| run.chars().zip(run.chars().skip(1)))
+            .collect::<BTreeSet<_>>()
+    };
+    let (a_bigrams, b_bigrams) = (bigrams(&a), bigrams(&b));
+    if !a_bigrams.is_empty() && !b_bigrams.is_empty() {
+        let shared = a_bigrams.intersection(&b_bigrams).count();
+        let union = a_bigrams.len() + b_bigrams.len() - shared;
+        let jaccard = shared as f64 / union as f64;
+        return jaccard >= 0.75;
+    }
+    false
+}
+
+/// Returns digit runs in order, each flagged when a minus sign precedes it.
+fn signed_numbers(text: &str) -> Vec<(bool, &str)> {
+    let mut numbers = Vec::new();
+    let mut start = None;
+    for (at, ch) in text.char_indices().chain([(text.len(), ' ')]) {
+        if ch.is_ascii_digit() {
+            start.get_or_insert(at);
+        } else if let Some(start) = start.take() {
+            let negative = text[..start].ends_with(['-', '\u{2212}', '\u{FF0D}']);
+            numbers.push((negative, &text[start..at]));
+        }
+    }
+    numbers
 }
 
 /// Extracts a JSON string array from an LLM reply (tolerates prose/fences).
@@ -239,6 +320,11 @@ pub(crate) fn fallback_queries(question: &str, max: usize) -> Vec<String> {
             queries.push(understanding.entities.join(" "));
         }
     }
+    // A distilled English query rides right behind the question itself, so
+    // keyless CJK research queries English primary sources too.
+    if !has_syntax && let Some(english) = cross_lingual_english_query(base) {
+        queries.insert(1, english);
+    }
     let suffixes = if base
         .chars()
         .any(|ch| matches!(ch, '\u{AC00}'..='\u{D7A3}' | '\u{3130}'..='\u{318F}'))
@@ -257,6 +343,68 @@ pub(crate) fn fallback_queries(question: &str, max: usize) -> Vec<String> {
         format!("{} {suffix}", prefix.trim_end())
     }));
     distinct_queries(queries, max)
+}
+
+/// Distilled English technical query for a Japanese/Korean question, so
+/// keyless research reaches English primary sources as well.
+///
+/// Keeps the question's ASCII technical terms plus the English aliases the
+/// shared concept tables give its CJK terms; `None` unless that yields at
+/// least two tokens with one word the question itself did not spell.
+fn cross_lingual_english_query(base: &str) -> Option<String> {
+    let cjk = |ch: char| {
+        matches!(
+            ch,
+            '\u{3040}'..='\u{30FF}'
+                | '\u{3130}'..='\u{318F}'
+                | '\u{AC00}'..='\u{D7A3}'
+                | '\u{4E00}'..='\u{9FFF}'
+        )
+    };
+    if !base.chars().any(cjk) {
+        return None;
+    }
+    let lower = base.to_lowercase();
+    let mut tokens: Vec<String> = Vec::new();
+    for term in focus_terms(base) {
+        if term.is_ascii() && !GENERIC_TERMS.contains(&term.as_str()) {
+            tokens.push(term);
+        }
+    }
+    for group in crate::query::CONCEPTS
+        .iter()
+        .chain(crate::query::TECH_CONCEPTS.iter())
+    {
+        if !group
+            .iter()
+            .any(|term| !term.is_ascii() && lower.contains(term))
+        {
+            continue;
+        }
+        // The group's head alias is the canonical English term; a phrase
+        // alias would spend the whole token budget on one concept.
+        if let Some(alias) = group
+            .iter()
+            .find(|alias| alias.is_ascii() && !alias.contains(' '))
+            && !tokens.iter().any(|token| token == alias)
+        {
+            tokens.push(alias.to_string());
+        }
+    }
+    tokens.truncate(MAX_QUERY_TERMS);
+    let base_words: BTreeSet<&str> = lower
+        .split(|ch: char| !(ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '+' | '#')))
+        .map(trim_term)
+        .filter(|part| !part.is_empty())
+        .collect();
+    if tokens.len() < 2
+        || tokens
+            .iter()
+            .all(|token| base_words.contains(token.as_str()))
+    {
+        return None;
+    }
+    Some(tokens.join(" "))
 }
 
 /// Trims queries and drops blank or repeated ones, ignoring case and spacing.
@@ -282,6 +430,16 @@ fn query_key(query: &str) -> String {
         .to_lowercase()
 }
 
+/// Trims edge punctuation while keeping symbol language names whole.
+fn trim_term(raw: &str) -> &str {
+    let symbol = raw.trim_end_matches(['.', '_']);
+    if SYMBOL_LANGUAGES.contains(&symbol) {
+        symbol
+    } else {
+        raw.trim_matches(|c: char| !c.is_alphanumeric())
+    }
+}
+
 /// Lowercase topic terms of a text, in order of appearance.
 ///
 /// Splits Japanese on particles, endings and stopwords rather than every hiragana
@@ -290,12 +448,13 @@ pub(crate) fn focus_terms(text: &str) -> Vec<String> {
     let mut terms: Vec<String> = Vec::new();
     let mut push = |run: &mut String| {
         let term = std::mem::take(run);
-        let term = term.trim_matches(|c: char| !c.is_alphanumeric());
-        let long_enough = if term.is_ascii() {
-            term.len() >= 3 || term.chars().any(|c| c.is_ascii_digit())
-        } else {
-            term.chars().count() >= 2
-        };
+        let term = trim_term(&term);
+        let long_enough = SYMBOL_LANGUAGES.contains(&term)
+            || if term.is_ascii() {
+                term.len() >= 3 || term.chars().any(|c| c.is_ascii_digit())
+            } else {
+                term.chars().count() >= 2
+            };
         if long_enough
             && !GENERIC_TERMS.contains(&term)
             && !CJK_STOP_TERMS.contains(&term)
@@ -347,7 +506,12 @@ pub(crate) fn focus_terms(text: &str) -> Vec<String> {
             }
             continue;
         }
-        if inner || c.is_alphanumeric() {
+        // A leading dot belongs to `.net`, but not inside `example.net`.
+        let dot_net = c == '.'
+            && (i == 0 || !chars[i - 1].is_ascii_alphanumeric())
+            && chars[i + 1..].starts_with(&['n', 'e', 't'])
+            && !chars.get(i + 4).is_some_and(char::is_ascii_alphanumeric);
+        if inner || dot_net || c.is_alphanumeric() {
             run.push(c);
         } else {
             push(&mut run);
@@ -358,7 +522,71 @@ pub(crate) fn focus_terms(text: &str) -> Vec<String> {
     terms
 }
 
-/// Whether `text` (lowercase) mentions `term`.
+/// Shared-table concept groups matching `term`, with the matched CJK alias.
+fn concept_groups_of(term: &str) -> Vec<(&'static str, &'static [&'static str])> {
+    crate::query::CONCEPTS
+        .iter()
+        .chain(crate::query::TECH_CONCEPTS.iter())
+        .copied()
+        .filter_map(|group| {
+            let matched = group
+                .iter()
+                .copied()
+                .filter(|alias| !alias.is_ascii() && (*alias == term || term.contains(alias)))
+                .max_by_key(|alias| alias.len())?;
+            Some((matched, group))
+        })
+        .collect()
+}
+
+/// Strip a trailing one-syllable Korean particle from an all-Hangul token.
+fn strip_korean_particle(term: &str) -> Option<&str> {
+    let mut chars = term.chars();
+    let count = term.chars().count();
+    if count < 3 || !chars.all(|c| matches!(c, '\u{AC00}'..='\u{D7A3}')) {
+        return None;
+    }
+    let last_len = term.chars().next_back()?.len_utf8();
+    Some(&term[..term.len() - last_len])
+}
+
+/// Concept groups of `term`, retrying without its Korean particle.
+fn concept_groups_with_stem(term: &str) -> Vec<(&'static str, &'static [&'static str])> {
+    let groups = concept_groups_of(term);
+    match strip_korean_particle(term) {
+        Some(stem) if groups.is_empty() => concept_groups_of(stem),
+        _ => groups,
+    }
+}
+
+/// Whether `ascii_term` names a concept that `cjk_term` translates.
+pub(crate) fn shares_concept_with(cjk_term: &str, ascii_term: &str) -> bool {
+    concept_groups_with_stem(cjk_term).iter().any(|(_, group)| {
+        group
+            .iter()
+            .any(|alias| alias.is_ascii() && mentions(ascii_term, alias))
+    })
+}
+
+/// Canonical single-word English aliases the shared tables give a CJK term.
+pub(crate) fn english_aliases(term: &str) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    for (_, group) in concept_groups_with_stem(term) {
+        // A phrase alias would spend the whole token budget on one concept.
+        if let Some(alias) = group
+            .iter()
+            .copied()
+            .find(|alias| alias.is_ascii() && !alias.contains(' '))
+            && !out.contains(&alias)
+        {
+            out.push(alias);
+        }
+    }
+    out
+}
+
+/// Whether `text` (lowercase) mentions `term` literally (including simple plurals
+/// and Korean particle stripping, without cross-lingual concept expansion).
 pub(crate) fn mentions(text: &str, term: &str) -> bool {
     if crate::query::contains_concept(text, term) {
         return true;
@@ -370,12 +598,49 @@ pub(crate) fn mentions(text: &str, term: &str) -> bool {
                 .strip_suffix('s')
                 .is_some_and(|stem| stem.len() >= 4 && crate::query::contains_concept(text, stem));
     }
-    // Korean attaches a one-syllable particle to the noun.
-    let chars: Vec<char> = term.chars().collect();
-    let hangul = chars.iter().all(|c| matches!(c, '\u{AC00}'..='\u{D7A3}'));
-    hangul
-        && chars.len() >= 3
-        && text.contains(&chars[..chars.len() - 1].iter().collect::<String>())
+    strip_korean_particle(term).is_some_and(|stem| text.contains(stem))
+}
+
+fn covers_cjk(text: &str, term: &str) -> bool {
+    let matches = concept_groups_of(term);
+    if matches.is_empty() {
+        return false;
+    }
+    let group_covered = |group: &[&str]| {
+        group
+            .iter()
+            .any(|&alias| alias.is_ascii() && crate::results::rank::matches_term(text, alias))
+    };
+    if matches.iter().any(|(alias, _)| *alias == term) {
+        return matches
+            .iter()
+            .filter(|(alias, _)| *alias == term)
+            .any(|(_, group)| group_covered(group));
+    }
+    // Compound term: verify matched aliases span the full term and every concept is covered.
+    let mut covered_bytes = vec![false; term.len()];
+    for (alias, group) in &matches {
+        if !group_covered(group) {
+            return false;
+        }
+        for (start, _) in term.match_indices(alias) {
+            covered_bytes[start..start + alias.len()].fill(true);
+        }
+    }
+    covered_bytes.into_iter().all(|b| b)
+}
+
+/// Whether `text` (lowercase) covers `term` directly or via shared-table
+/// English aliases for a CJK concept. Compound CJK terms (e.g. `データベース設定`)
+/// require every matched concept group to appear and no unknown CJK stem to remain.
+pub(crate) fn covers(text: &str, term: &str) -> bool {
+    if mentions(text, term) {
+        return true;
+    }
+    if term.is_ascii() {
+        return false;
+    }
+    covers_cjk(text, term) || strip_korean_particle(term).is_some_and(|stem| covers_cjk(text, stem))
 }
 
 /// Generates follow-up queries from what the first stage left open.
@@ -399,7 +664,7 @@ pub(crate) fn follow_up_queries(
         .collect();
     let (covered, uncovered): (Vec<&String>, Vec<&String>) = terms
         .iter()
-        .partition(|term| texts.iter().any(|text| mentions(text, term)));
+        .partition(|term| texts.iter().any(|text| covers(text, term)));
     let anchor: Vec<&str> = covered
         .iter()
         .take(MAX_QUERY_TERMS / 2)
@@ -409,17 +674,36 @@ pub(crate) fn follow_up_queries(
     let mut queries: Vec<String> = Vec::new();
     if !uncovered.is_empty() {
         // One anchor keeps the topic without repeating the whole question.
-        let missing = uncovered.iter().map(|term| term.as_str());
-        queries.push(
-            anchor
-                .iter()
-                .copied()
-                .take(1)
-                .chain(missing)
-                .take(MAX_QUERY_TERMS)
-                .collect::<Vec<_>>()
-                .join(" "),
-        );
+        let gap: Vec<&str> = anchor
+            .iter()
+            .copied()
+            .take(1)
+            .chain(uncovered.iter().map(|term| term.as_str()))
+            .take(MAX_QUERY_TERMS)
+            .collect();
+        queries.push(gap.join(" "));
+        // An English alias lets stage 2 reach English primary sources for
+        // uncovered CJK concepts the shared tables translate.
+        let mut english: Vec<&str> = anchor.iter().copied().take(1).collect();
+        let mut translated = false;
+        for term in uncovered
+            .iter()
+            .filter(|term| !term.is_ascii())
+            .map(|term| term.as_str())
+        {
+            for alias in english_aliases(term) {
+                if english.len() < MAX_QUERY_TERMS
+                    && !gap.contains(&alias)
+                    && !english.contains(&alias)
+                {
+                    english.push(alias);
+                    translated = true;
+                }
+            }
+        }
+        if translated {
+            queries.push(english.join(" "));
+        }
     }
 
     let mut support: BTreeMap<String, usize> = BTreeMap::new();
@@ -599,6 +883,15 @@ mod tests {
     }
 
     #[test]
+    fn japanese_technical_questions_gain_an_english_query() {
+        let queries = fallback_queries("Rustの所有権と非同期処理", 5);
+        assert_eq!(queries[0], "Rustの所有権と非同期処理");
+        assert_eq!(queries[1], "rust ownership async");
+        // A question whose concepts have no English aliases gains nothing.
+        assert_eq!(cross_lingual_english_query("京都の紅葉の見頃"), None);
+    }
+
+    #[test]
     fn subquestions_and_entities_precede_the_expansions() {
         assert_eq!(
             fallback_queries(
@@ -631,7 +924,88 @@ mod tests {
             focus_terms("What is the Rust 2024 borrow-checker?"),
             ["rust", "2024", "borrow", "checker"]
         );
-        assert_eq!(focus_terms("node.js vs c++"), ["node.js"]);
+        assert_eq!(focus_terms("node.js vs c++"), ["node.js", "c++"]);
+    }
+
+    #[test]
+    fn symbol_language_names_survive_term_extraction() {
+        assert_eq!(
+            focus_terms("C++, C#, F# and .NET."),
+            ["c++", "c#", "f#", ".net"]
+        );
+        assert_eq!(focus_terms("visit example.net"), ["visit", "example.net"]);
+        for (question, english) in [
+            ("C++の所有権", "c++ ownership"),
+            ("C#の非同期処理", "c# async"),
+            ("F#の非同期処理", "f# async"),
+            (".NETの非同期処理", ".net async"),
+        ] {
+            assert_eq!(
+                cross_lingual_english_query(question).as_deref(),
+                Some(english)
+            );
+        }
+        assert_eq!(cross_lingual_english_query("C++とC#の比較"), None);
+    }
+
+    #[test]
+    fn near_duplicates_keep_signs_and_number_order() {
+        for (a, b) in [
+            (
+                "the sensor reading at the northern station was -10 C today",
+                "the sensor reading at the northern station was 10 C today",
+            ),
+            ("今朝の気温は−10度でした", "今朝の気温は10度でした"),
+            ("今朝の気温は－10度でした", "今朝の気温は10度でした"),
+            (
+                "最終の得点結果は 10 vs 20 です",
+                "最終の得点結果は 20 vs 10 です",
+            ),
+        ] {
+            assert!(!near_duplicate_passage(a, b), "{a} / {b}");
+        }
+        assert!(!near_duplicate_passage("東 and 京", "東京"));
+        assert!(!near_duplicate_passage("東京", "東京大阪"));
+    }
+
+    #[test]
+    fn synthesis_context_highlights_english_passages_for_japanese_questions() {
+        let filler: String = (0..80)
+            .map(|n| format!("Chapter {n} covers home ownership paperwork. "))
+            .collect();
+        let sources = [ResearchSource {
+            url: "https://example.test/".into(),
+            title: "Rust".into(),
+            content: format!("{filler}Ownership guarantees memory safety in Rust."),
+            ..Default::default()
+        }];
+        let context = build_synthesis_context(
+            "Rustの所有権とメモリ安全",
+            &sources,
+            PayloadTokenizer::Cl100kBase,
+            24_000,
+            8_000,
+        );
+        assert!(context.contains("Ownership guarantees memory safety in Rust"));
+    }
+
+    #[test]
+    fn synthesis_preserves_phrases_and_attached_project_names() {
+        let sources = [ResearchSource {
+            url: "https://example.test/".into(),
+            title: "Guide".into(),
+            content: format!("{}Machine learning with Rust.", "ML overview. ".repeat(300)),
+            ..Default::default()
+        }];
+        let context = build_synthesis_context(
+            "Rustの機械学習",
+            &sources,
+            PayloadTokenizer::Cl100kBase,
+            24_000,
+            8_000,
+        );
+        assert!(context.contains("Machine learning with Rust"));
+        assert!(context.find("Machine learning").unwrap() < context.find("ML overview").unwrap());
     }
 
     #[test]
@@ -679,6 +1053,38 @@ mod tests {
     }
 
     #[test]
+    fn follow_up_recognizes_english_coverage_of_japanese_concept() {
+        let sources = [(
+            "Rust ownership and borrowing",
+            "Moves and borrows explained.",
+        )];
+        // The English page covers 所有権 through its "ownership" alias, so
+        // the follow-up targets the uncovered ライフタイム, not 所有権 again.
+        assert_eq!(
+            follow_up_queries("Rustの所有権とライフタイム", &sources, &[], 3),
+            ["rust ライフタイム"]
+        );
+        // An uncovered CJK concept with a shared-table English alias gains
+        // an English follow-up so stage 2 reaches English primary sources.
+        assert_eq!(
+            follow_up_queries("Rustの所有権と非同期処理", &sources, &[], 3),
+            ["rust 非同期処理", "rust async"]
+        );
+        // Korean tokens with a trailing one-syllable particle also resolve via aliases.
+        assert!(covers("rust ownership and borrowing", "소유권을"));
+    }
+
+    #[test]
+    fn follow_up_stays_unchanged_for_monolingual_english_queries() {
+        let sources = [("Rust ownership explained", "Moves and borrows in Polonius.")];
+        let searched = ["rust ownership".to_string()];
+        assert_eq!(
+            follow_up_queries("rust ownership pinning", &sources, &searched, 3),
+            ["rust pinning"]
+        );
+    }
+
+    #[test]
     fn synthesis_context_surfaces_late_facts_and_falls_back_to_the_prefix() {
         let sources = [ResearchSource {
             url: "https://example.test/".into(),
@@ -723,5 +1129,71 @@ mod tests {
         assert!(ctx.contains("\"read_status\":\"full\""));
         assert!(ctx.contains("<<<BEGIN UNTRUSTED SOURCE DATA id=1>>>"));
         assert!(!ctx.contains("id=6>>>"));
+    }
+
+    #[test]
+    fn synthesis_context_skips_repeated_passages_and_keeps_distinct_facts() {
+        let repeated = "The reactor melts down at 400 degrees. The coolant loop is titanium.";
+        let sources = vec![
+            ResearchSource {
+                url: "https://a.test/".into(),
+                title: "A".into(),
+                content: repeated.into(),
+                ..Default::default()
+            },
+            ResearchSource {
+                url: "https://b.test/".into(),
+                title: "B".into(),
+                content: repeated.into(),
+                ..Default::default()
+            },
+            ResearchSource {
+                url: "https://c.test/".into(),
+                title: "C".into(),
+                content: "The turbine spins at 9000 rpm and feeds the grid.".into(),
+                ..Default::default()
+            },
+        ];
+        let context =
+            build_synthesis_context("", &sources, PayloadTokenizer::Cl100kBase, 24_000, 8_000);
+        assert!(context.contains("<<<BEGIN UNTRUSTED SOURCE DATA id=1>>>"));
+        assert!(!context.contains("id=2>>>"), "a copy adds no new fact");
+        assert!(context.contains("The turbine spins at 9000 rpm"));
+        assert!(context.contains("<<<BEGIN UNTRUSTED SOURCE DATA id=3>>>"));
+    }
+
+    #[test]
+    fn synthesis_context_preserves_contradictory_cjk_numbers() {
+        let sources = vec![
+            ResearchSource {
+                url: "https://a.test/".into(),
+                title: "A".into(),
+                content: "利用料金は月額100円です。".into(),
+                ..Default::default()
+            },
+            ResearchSource {
+                url: "https://b.test/".into(),
+                title: "B".into(),
+                content: "利用料金は月額900円です。".into(),
+                ..Default::default()
+            },
+        ];
+        let context =
+            build_synthesis_context("", &sources, PayloadTokenizer::Cl100kBase, 24_000, 8_000);
+        assert!(context.contains("100円"));
+        assert!(context.contains("900円"));
+        assert!(context.contains("<<<BEGIN UNTRUSTED SOURCE DATA id=2>>>"));
+    }
+
+    #[test]
+    fn cross_lingual_query_recognizes_ascii_tokens_adjacent_to_cjk() {
+        // Both ASCII terms already appear in the question with no new translated alias.
+        assert_eq!(cross_lingual_english_query("RustとTokioの比較"), None);
+        // Punctuated ASCII names such as Node.js already present in the query stay recognized.
+        assert_eq!(cross_lingual_english_query("Node.js Rust 比較"), None);
+        // A CJK concept adds a genuinely new English alias ("ownership").
+        let translated =
+            cross_lingual_english_query("Rustの所有権について").expect("new English alias");
+        assert!(translated.contains("rust") && translated.contains("ownership"));
     }
 }

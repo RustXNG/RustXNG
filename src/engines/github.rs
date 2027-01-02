@@ -60,6 +60,24 @@ pub(crate) fn valid_repository(owner: &str, repo: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
 }
 
+pub(crate) fn clone_root(owner: &str, repo: &str) -> bool {
+    repo.strip_suffix(".git").is_some_and(|name| {
+        !name.to_ascii_lowercase().ends_with(".git")
+            && !matches!(
+                owner.to_ascii_lowercase().as_str(),
+                "topics"
+                    | "orgs"
+                    | "users"
+                    | "collections"
+                    | "marketplace"
+                    | "features"
+                    | "settings"
+                    | "sponsors"
+            )
+            && valid_repository(owner, name)
+    })
+}
+
 fn repository_query(text: &str) -> Option<String> {
     const TOPICS: &[&str] = &[
         "rust",

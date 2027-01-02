@@ -1,0 +1,121 @@
+# Only keyless providers are listed. No external model is required.
+use_default_settings = false
+
+[search]
+mode = "hybrid"
+autocomplete = ""
+early_stop_grace = 0.45
+timeout_limit = 1.60
+staged_min_results = 8
+official_sites = true
+official_sites_wait_ms = 100
+host_probe_wait_ms = 15
+accept_single_web_page = true
+site_scoped_retry = false
+embedding_url = ""
+rerank_url = ""
+translate_url = ""
+
+[research]
+enabled = false
+
+[fetch]
+provider = "direct"
+
+[[engines]]
+name = "doc catalog"
+engine = "doc_catalog"
+shortcut = "docs"
+categories = ["general", "it"]
+weight = 2.4
+
+[[engines]]
+name = "resolver"
+engine = "resolver"
+shortcut = "id"
+categories = ["general", "it"]
+weight = 2.4
+
+[[engines]]
+name = "mwmbl"
+weight = 1.0
+engine = "mwmbl"
+shortcut = "mwm"
+categories = ["general"]
+timeout = 1.4
+
+[[engines]]
+name = "wikipedia"
+engine = "wikipedia"
+shortcut = "wp"
+categories = ["general"]
+
+[[engines]]
+name = "wikipedia any words"
+engine = "wikipedia_any"
+shortcut = "wpa"
+categories = ["wikimedia"]
+
+[[engines]]
+name = "crates.io"
+weight = 1.2
+engine = "crates"
+shortcut = "crates"
+categories = ["it", "packages", "cargo"]
+
+[[engines]]
+name = "npm"
+weight = 1.1
+engine = "npm"
+shortcut = "npm"
+categories = ["it", "packages"]
+
+[[engines]]
+name = "arxiv"
+weight = 1.2
+engine = "arxiv"
+shortcut = "arx"
+categories = ["science", "scientific publications"]
+timeout = 2.3
+
+[[engines]]
+name = "mdn"
+weight = 1.0
+engine = "json_engine"
+shortcut = "mdn"
+categories = ["it"]
+paging = true
+language_support = true
+send_page_num_on_first_page = true
+language_map = { en = "en-US" }
+search_url = "https://developer.mozilla.org/api/v1/search?q={query}&page={pageno}&locale={language}"
+results_query = "documents"
+url_query = "mdn_url"
+title_query = "title"
+content_query = "summary"
+url_prefix = "https://developer.mozilla.org"
+
+[[engines]]
+name = "keenable"
+weight = 1.0
+engine = "keenable"
+disabled = false
+shortcut = "keen"
+categories = ["general"]
+keenable_mode = "realtime"
+
+[[engines]]
+name = "zenn"
+engine = "zenn"
+shortcut = "zn"
+categories = ["it"]
+weight = 1.1
+timeout = 4.0
+
+[[engines]]
+name = "hatena bookmark"
+engine = "hatena_bookmark"
+shortcut = "hb"
+categories = ["it"]
+weight = 1.0
+timeout = 4.0

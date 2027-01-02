@@ -4,6 +4,28 @@
 外部検索で見つからない文書を補う用途や、取得済みの文書だけを検索する用途に使えます。
 検索できる範囲は収録したページに限られます。ページ数を増やしただけで検索精度が上がるわけではありません。
 
+## 外部接続なしで検索する
+
+リポジトリのルートで次を実行します。
+
+```bash
+target/release/rustxng --profile clean --config settings.offline.toml --bind 127.0.0.1
+```
+
+`[search]` の `local_references = true` で、内蔵の公式文書カタログと RFC などの
+識別子から生成したリンクを検索できます。API キー、モデル、追加サーバーは不要です。
+リンク先の本文は取得しません。識別子から作ったリンクの実在も確認しません。
+
+- `local_index_path` と `wikipedia_index_path` に既存の索引があれば結果を統合します。
+  内蔵資料だけを使う場合は両方とも空文字列にします。
+- `!local_references rfc 9110` で内蔵資料に限定できます。
+  `!local_index` は手元の本文索引だけを検索します。
+- `local_references` は独立した検索元です。通常の検索エンジン設定にある
+  `doc catalog` や `resolver` の有効・無効とは連動しません。
+  リクエスト単位で外す場合は `disabled_engines=local_references` を指定します。
+- この設定は `local_only` でのみ有効で、既定は無効です。内蔵資料を有効にすると
+  索引がなくても `/readyz` は検索可能と報告します。
+
 ## 作成と更新
 
 シードURLを1行ずつ書いた `seeds.txt` を用意します。
@@ -185,6 +207,39 @@ cron の起動間隔は、計画のいちばん短い `interval` より短くし
 
 読み取り専用で開く処理は、空のディレクトリや壊れた索引を自動修復・初期化しません。
 
+## 公式ドキュメントの本文索引（任意）
+
+内蔵の文書カタログにあるページを取得し、多言語の埋め込みを付けると、日本語の質問から英語の公式ページを探しやすくなります。
+
+```bash
+# 1 ホスト 2,500 ページまでの URL を、浅い階層から順に並べる
+python3 tools/select_doc_seeds.py 2500 > seeds.txt
+rustxng-index crawl --seeds seeds.txt --out ./index-docs --max-depth 0 \
+  --max-pages 100000 --max-per-host 2500 --max-queue 100000 --workers 32 --contact ops@example.org
+
+llama-server -m bge-m3-q8_0.gguf --embeddings --pooling cls -ngl 99 --port 8081
+llama-server -m bge-reranker-v2-m3-Q8_0.gguf --reranking -ngl 99 --port 8082
+rustxng-index embed --index ./index-docs --embedding-url http://127.0.0.1:8081/v1/embeddings \
+  --embedding-model bge-m3 --allow-private-embedding-url --batch-size 128 --quantize int8
+```
+
+```toml
+[search]
+local_index_path = "index-docs"
+embedding_url = "http://127.0.0.1:8081"
+embedding_model = "bge-m3"
+rerank_url = "http://127.0.0.1:8082"
+rerank_model = "bge-reranker-v2-m3"
+rerank_topk = 30
+```
+
+- 約 7 万ページの収集に 3 時間ほどかかりました。robots.txt の `Crawl-delay` が長いサイトは最後まで残ります。
+- 途中で止めても、取得済みのページは索引に残ります。
+- 日本語で目的を書いて技術文書を探す用途に向いています。事実を尋ねる質問では hit@5 が 40% から 34% に下がり（SealQA 254 問）、
+  エラー文の検索でも 1 位正解が 30 問中 15 から 10 に減りました。用途が混ざる場合は有効にしないでください。
+- 日本語の言い換え 58 問では hit@5 が 26% から 47% に上がり、応答時間の中央値は約 150 ミリ秒延びました。
+  正解ページがカタログ内にある問題集なので、カタログ外の検索には当てはまりません。
+
 ## 検索サーバーから使う
 
 StandardとCleanの組み込み設定は `index-docs` と `index-wikipedia` を参照します。
@@ -217,8 +272,9 @@ embedding_topk = 25
 ```
 
 - `embedding_url` が空（既定）のとき、埋め込みは要求しません。順位・スコアは従来と同じです。
-- 索引だけを指定した検索（`engines=local_index`、`!local_index`）は、従来どおり埋め込みを使いません。
-  索引の持ち主が順位を決め、1ソースの結果順を保つためです。
+- 索引だけを指定した検索（`engines=local_index`、`!local_index`）では、統合時の加点は行いません。
+  ただし `vectors.bin` があれば、索引内の検索にはベクトルも使います。
+  使うのは1ページ目で、ドメイン条件を付けない場合に限ります。`mode = "local_only"` では使いません。
 - 応答が不正な場合は警告を記録し、BM25の順位のまま返します。検索自体は失敗しません。
 - 併用時の索引スコアはBM25ではなく、類似度を混ぜた値です。単独検索のスコアとは比較できません。
 - 外部エンジンとまとめたときの数値スコアにも類似度が反映されます。索引のヒットは、その並び順を

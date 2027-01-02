@@ -427,6 +427,17 @@ fn push_word_range(
     }
 }
 
+/// Plain-word alias a symbol term also matches, e.g. `c++` -> `cpp`.
+fn spelled_out_alias(term: &str) -> Option<&'static str> {
+    match term {
+        ".net" => Some("dotnet"),
+        "c++" => Some("cpp"),
+        "c#" => Some("csharp"),
+        "f#" => Some("fsharp"),
+        _ => None,
+    }
+}
+
 /// Finds up to `limit` byte ranges of a query term in lowercase text.
 fn term_ranges(text: &str, term: &str, limit: usize) -> Vec<(usize, usize)> {
     if term.chars().any(is_cjk) {
@@ -449,12 +460,8 @@ fn term_ranges(text: &str, term: &str, limit: usize) -> Vec<(usize, usize)> {
     } else {
         word_ranges(text, root, endings, limit)
     };
-    let spelled_out = match term {
-        ".net" => "dotnet",
-        "c++" => "cpp",
-        "c#" => "csharp",
-        "f#" => "fsharp",
-        _ => return ranges,
+    let Some(spelled_out) = spelled_out_alias(term) else {
+        return ranges;
     };
     if ranges.is_empty() {
         ranges = word_ranges(text, spelled_out, &[""], limit);
@@ -463,7 +470,18 @@ fn term_ranges(text: &str, term: &str, limit: usize) -> Vec<(usize, usize)> {
 }
 
 pub(crate) fn matches_term(text: &str, term: &str) -> bool {
-    !term_ranges(text, term, 1).is_empty()
+    term_match_offset(text, term).is_some()
+}
+
+pub(crate) fn term_match_offset(text: &str, term: &str) -> Option<usize> {
+    term_ranges(text, term, 1).first().map(|&(start, _)| start)
+}
+
+/// Conservative ASCII-lowercase substring needles that [`matches_term`] must
+/// hit on an ASCII span (the inflection root plus any spelled-out alias).
+pub(crate) fn term_prefilter_needles(term: &str) -> (&str, Option<&'static str>) {
+    let (root, _) = inflections(term);
+    (root, spelled_out_alias(term))
 }
 
 /// Well-known suffixes glued onto project names in official host labels.
@@ -718,11 +736,18 @@ fn prepared_relevance(
         let matched = terms.iter().enumerate().filter(|(_, term)| matcher(term));
         matched.map(|(index, _)| signals.weight(index)).sum::<f64>() / total_weight
     };
-    let heading_coverage = coverage(&hit_heading);
+    let raw_heading_coverage = coverage(&hit_heading);
     // The snippet is what the agent actually reads. A page whose text talks
     // about the query is a better answer than a page that only mentions it in
     // the URL, so blend the body coverage in at a lower weight.
     let body_coverage = coverage(&hit_body);
+    // When an engine falls back to a bare URL as the page title, recover coverage from the snippet.
+    let heading_coverage =
+        if signals.analyzed && !body.is_empty() && is_bare_url_title(url, text.title()) {
+            raw_heading_coverage.max(0.95 * body_coverage)
+        } else {
+            raw_heading_coverage
+        };
     // Bridge Japanese pricing queries ("料金"/"価格") to English URLs/titles (/pricing, /plans).
     let pricing_bonus = if terms
         .iter()
@@ -1011,6 +1036,49 @@ pub(super) fn fused_position(votes: &[f64]) -> f64 {
     valid.clone().sum::<f64>() * (1.0 + 2.0 * consensus(valid.count()))
 }
 
+/// Adapters that answer from one corpus count once: the three Wikipedia modes
+/// query the same MediaWiki index, so they are one source, not three.
+pub(super) fn consensus_family(engine: &str) -> &str {
+    if engine == "cited link" {
+        return "keenable";
+    }
+    if engine == "wikipedia" || engine.starts_with("wikipedia ") {
+        "wikipedia"
+    } else {
+        engine
+    }
+}
+
+/// Distinct consensus families and one rank per family, keeping the best rank
+/// inside a correlated family so repeated adapters cannot inflate the vote.
+fn correlated_votes(engines: &[String], positions: &[u32]) -> (usize, Vec<u32>) {
+    let mut families: Vec<&str> = Vec::with_capacity(engines.len());
+    let mut ranks: Vec<u32> = Vec::with_capacity(positions.len());
+    for (index, engine) in engines.iter().enumerate() {
+        let Some(&rank) = positions.get(index) else {
+            continue;
+        };
+        let rank = rank.max(1);
+        let family = consensus_family(engine);
+        match families.iter().position(|known| *known == family) {
+            Some(found) => ranks[found] = ranks[found].min(rank),
+            None => {
+                families.push(family);
+                ranks.push(rank);
+            }
+        }
+    }
+    // A position without an engine name is independent of every family.
+    let extra = positions.len().saturating_sub(engines.len());
+    ranks.extend(
+        positions
+            .iter()
+            .skip(engines.len())
+            .map(|rank| (*rank).max(1)),
+    );
+    (families.len() + extra, ranks)
+}
+
 /// RRF with k=60, normalized by the maximum sum for this many sources.
 /// The consensus term already rewards more votes, so only discount late hits.
 fn normalized_rrf(positions: &[u32]) -> f64 {
@@ -1219,8 +1287,8 @@ pub(super) fn score_candidate_with(
         site_promotion: 0.0,
     };
     if consensus_weight > 0.0 {
-        score.agreement =
-            consensus_weight * consensus(result.engines.len()) * normalized_rrf(&result.positions);
+        let (families, ranks) = correlated_votes(&result.engines, &result.positions);
+        score.agreement = consensus_weight * consensus(families) * normalized_rrf(&ranks);
     }
     if text_weight > 0.0
         && let Some(text) = text
@@ -1233,8 +1301,19 @@ pub(super) fn score_candidate_with(
         score.spam_penalty = text_weight * spam_penalty(text.title(), &text.body, &result.url);
     }
     if authority_weight > 0.0 {
-        let authority = signals.authority.get_or_init(|| AuthorityQuery::new(query));
-        let mut raw = if let Some(intent) = &signals.page_intent {
+        let authority = signals.authority.get_or_init(|| {
+            let mut authority = AuthorityQuery::new(query);
+            // Replay treated Cargo as neutral even though it shares Rust's documentation host.
+            if !signals.analyzed
+                && authority
+                    .named
+                    .is_some_and(|(site, _)| site.names.contains(&"cargo.toml"))
+            {
+                authority.named = None;
+            }
+            authority
+        });
+        let (mut raw, canonical_base) = if let Some(intent) = &signals.page_intent {
             intent.adjust_authority(
                 result,
                 terms,
@@ -1243,19 +1322,37 @@ pub(super) fn score_candidate_with(
             )
         } else {
             // Unanalyzed ranking preserves the original host set for offline replay.
-            authority.score(&result.url, |host, domain| {
+            let raw = authority.score(&result.url, |host, domain| {
                 domain != "postgresql.jp" && exact_site_matches(host, domain)
-            })
+            });
+            (raw, raw >= 0.9)
         };
         // Apply the page-type demotion before the resolver floor: a resolver
         // URL is the page the query named, so it keeps the full canonical lift.
         raw += glossary_stub_penalty(&signals.lower, &result.url);
+        raw += rustdoc_source_penalty(&signals.lower, &result.url);
         raw += mdn_off_topic_penalty(&signals.lower, &result.url)
             + tag_archive_penalty(&signals.lower, &result.url)
             + generic_wikipedia_penalty(&signals.lower, &result.url, &result.title)
             + live_utility_authority_adjustment(&authority.lower, &result.url);
+        if signals.analyzed {
+            raw += unrequested_raw_document_penalty(&signals.lower, &result.url)
+                + public_institution_adjustment(
+                    &signals.lower,
+                    &result.url,
+                    authority.named.is_some(),
+                );
+        }
         if let Some(floor) = official_authority_floor(authority, result, rel) {
             raw = raw.max(floor);
+        }
+        if signals.analyzed
+            && (canonical_base || raw >= 0.9)
+            && let Some((site, _)) = authority.named
+            && let Some(text) = text
+            && language_subject_mismatch(site, &result.url, text, terms, &signals.lower)
+        {
+            raw = raw.min(0.32);
         }
         if result.engines.iter().any(|engine| engine == "resolver") {
             raw = raw.max(1.0);
@@ -1282,6 +1379,56 @@ pub(super) fn score_candidate_with(
     {
         adjustment = 0.22;
     }
+    // A locale prefix alone must not lift a bare homepage or marketing page
+    // past the named site's deep documentation on a specific-topic query.
+    if signals.analyzed
+        && adjustment > 0.0
+        && let Some(authority) = signals.authority.get()
+        && let Some((named, _)) = authority.named
+        && !signals
+            .page_intent
+            .as_ref()
+            .is_some_and(|intent| authority.official && intent.homepage)
+        && has_topic_terms(terms, named)
+    {
+        let path = result
+            .url
+            .split(['?', '#'])
+            .next()
+            .unwrap_or_default()
+            .split_once("://")
+            .and_then(|(_, rest)| rest.find('/').map(|start| &rest[start..]))
+            .unwrap_or("");
+        let decoded = percent_encoding::percent_decode_str(path).decode_utf8_lossy();
+        let normalized = super::lower_cow(&decoded);
+        let marketing = normalized.split('/').any(|segment| {
+            matches!(
+                segment,
+                "get-started" | "blog" | "posts" | "news" | "pricing" | "resources"
+            )
+        });
+        if effective_path_depth(&normalized) == 0 || marketing {
+            adjustment = 0.0;
+        }
+    }
+    // Long Japanese technical prose sentences want the best-matching doc page,
+    // not an unrelated /ja/ page lifted past consensus by locale alone.
+    if signals.analyzed
+        && adjustment > 0.0
+        && !query.contains("日本語")
+        && signals
+            .authority
+            .get()
+            .is_some_and(|authority| authority.named.is_some())
+        && query.chars().filter(|&c| is_cjk(c)).count() >= 15
+        && query
+            .chars()
+            .filter(|&c| ('\u{3040}'..='\u{309f}').contains(&c))
+            .count()
+            >= 4
+    {
+        adjustment = 0.0;
+    }
     let language = wikipedia_language_penalty(query, &result.url)
         + if adjustment > 0.0 {
             // The lift must stay meaningful even when URL/title coverage is
@@ -1295,6 +1442,21 @@ pub(super) fn score_candidate_with(
         .as_ref()
         .is_some_and(|text| is_unmatched_mdn_result(result, text, terms));
     (rel, score, unmatched_mdn)
+}
+
+/// Checks whether `host` is a bare developer canonical host in `AUTHORITIES`.
+pub(crate) fn is_known_bare_canonical_host(host: &str) -> bool {
+    let bare_dev_tld = host.ends_with(".io")
+        || host.ends_with(".dev")
+        || host.ends_with(".rs")
+        || host.ends_with(".sh")
+        || host.ends_with(".land");
+    bare_dev_tld
+        && AUTHORITIES.iter().any(|site| {
+            site.canonical
+                .iter()
+                .any(|domain| !domain.starts_with("www.") && domain.eq_ignore_ascii_case(host))
+        })
 }
 
 /// A brand/site the user names in the query, with its canonical hosts.
@@ -1428,7 +1590,7 @@ const AUTHORITIES: &[Authority] = &[
         canonical: &["redis.io"],
     },
     Authority {
-        names: &["golang"],
+        names: &["golang", "go言語", "go 言語"],
         canonical: &["go.dev", "pkg.go.dev"],
     },
     Authority {
@@ -1456,8 +1618,64 @@ const AUTHORITIES: &[Authority] = &[
         canonical: &["docs.sqlalchemy.org", "sqlalchemy.org"],
     },
     Authority {
-        names: &["prometheus"],
+        names: &["prometheus", "promql"],
         canonical: &["prometheus.io"],
+    },
+    Authority {
+        names: &["elasticsearch"],
+        canonical: &["elastic.co"],
+    },
+    Authority {
+        names: &["caddy"],
+        canonical: &["caddyserver.com"],
+    },
+    Authority {
+        names: &["nats", "jetstream"],
+        canonical: &["docs.nats.io", "nats.io"],
+    },
+    Authority {
+        names: &["clickhouse"],
+        canonical: &["clickhouse.com"],
+    },
+    Authority {
+        names: &["curl"],
+        canonical: &["curl.se", "everything.curl.dev"],
+    },
+    Authority {
+        names: &["openssl"],
+        canonical: &["docs.openssl.org", "openssl.org"],
+    },
+    Authority {
+        names: &["w3c", "webgpu"],
+        canonical: &["w3.org"],
+    },
+    Authority {
+        names: &["unicode"],
+        canonical: &["unicode.org"],
+    },
+    Authority {
+        names: &["celery"],
+        canonical: &["docs.celeryq.dev", "celeryq.dev"],
+    },
+    Authority {
+        names: &["mariadb"],
+        canonical: &["mariadb.com"],
+    },
+    Authority {
+        names: &["systemd"],
+        canonical: &["freedesktop.org", "systemd.io"],
+    },
+    Authority {
+        names: &["blender"],
+        canonical: &["blender.org"],
+    },
+    Authority {
+        names: &["debian"],
+        canonical: &["debian.org"],
+    },
+    Authority {
+        names: &["cargo.toml", "cargo book"],
+        canonical: &["doc.rust-lang.org", "cargo-book.rust-lang.jp"],
     },
     Authority {
         names: &["cve", "nvd"],
@@ -1466,6 +1684,70 @@ const AUTHORITIES: &[Authority] = &[
     Authority {
         names: &["国税庁"],
         canonical: &["nta.go.jp"],
+    },
+    Authority {
+        names: &["消費者庁"],
+        canonical: &["recall.caa.go.jp", "caa.go.jp"],
+    },
+    Authority {
+        names: &["厚生労働省"],
+        canonical: &["mhlw.go.jp", "id-info.jihs.go.jp"],
+    },
+    Authority {
+        names: &["総務省統計局", "総務省"],
+        canonical: &["stat.go.jp", "soumu.go.jp"],
+    },
+    Authority {
+        names: &["外務省"],
+        canonical: &["anzen.mofa.go.jp", "mofa.go.jp"],
+    },
+    Authority {
+        names: &["日本年金機構"],
+        canonical: &["nenkin.go.jp"],
+    },
+    Authority {
+        names: &["デジタル庁"],
+        canonical: &["digital.go.jp"],
+    },
+    Authority {
+        names: &["金融庁"],
+        canonical: &["fsa.go.jp"],
+    },
+    Authority {
+        names: &["文部科学省"],
+        canonical: &["mext.go.jp"],
+    },
+    Authority {
+        names: &["経済産業省"],
+        canonical: &["meti.go.jp"],
+    },
+    Authority {
+        names: &["国土交通省"],
+        canonical: &["mlit.go.jp"],
+    },
+    Authority {
+        names: &["環境省"],
+        canonical: &["env.go.jp"],
+    },
+    Authority {
+        names: &["農林水産省"],
+        canonical: &["maff.go.jp"],
+    },
+    Authority {
+        names: &["法務省"],
+        canonical: &["moj.go.jp"],
+    },
+    Authority {
+        names: &["財務省"],
+        canonical: &["mof.go.jp"],
+    },
+    Authority {
+        names: &["防衛省"],
+        canonical: &["mod.go.jp"],
+    },
+    Authority {
+        names: &["日本銀行"],
+        canonical: &["boj.or.jp"],
     },
     Authority {
         names: &["vite"],
@@ -1860,6 +2142,7 @@ const DEFINITION_MARKERS: &[&str] = &[
     "what is",
     "glossary",
     "definition",
+    "meaning of",
     "意味",
     "用語",
     "定義",
@@ -1868,8 +2151,65 @@ const DEFINITION_MARKERS: &[&str] = &[
     "정의",
 ];
 
+const TUTORIAL_SITES: &[&str] = &[
+    "geeksforgeeks.org",
+    "w3schools.com",
+    "tutorialspoint.com",
+    "javatpoint.com",
+    "programiz.com",
+    "scaler.com",
+    "educative.io",
+    "bobbyhadz.com",
+];
+
+fn unsolicited_tutorial(lower: &str, host: &str, path: &str) -> bool {
+    let site = TUTORIAL_SITES
+        .iter()
+        .copied()
+        .find(|domain| domain_matches(host, domain));
+    if site.is_none() && !path.contains("/news-blog/") && !path.contains("/wordpress/") {
+        return false;
+    }
+    let name = site.and_then(|domain| domain.split_once('.').map(|(name, _)| name));
+    let domain = site.unwrap_or_else(|| host.strip_prefix("www.").unwrap_or(host));
+    !lower
+        .split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '.' | '-'))
+        .map(|word| word.trim_matches('.'))
+        .any(|word| Some(word) == name || domain_matches(word, domain))
+}
+
+fn unrequested_repository_file(lower: &str, filename: &str) -> bool {
+    let stem = match filename.rsplit_once('.') {
+        Some((stem, "md" | "txt" | "rst")) => stem,
+        _ => filename,
+    };
+    let aliases: &[&str] = match stem {
+        "license" | "copying" => &["license", "licence", "licensing", "ライセンス", "라이선스"],
+        "notice" => &["通知", "고지"],
+        "code_of_conduct" => &["code of conduct", "行動規範", "행동 강령"],
+        "contributing" => &["contribute", "コントリビュート", "기여"],
+        "security" => &["セキュリティ", "보안"],
+        "authors" => &["author", "著者", "저자"],
+        "patents" => &["patent", "特許", "특허"],
+        "cargo.lock" | "package-lock.json" | "yarn.lock" | "pnpm-lock.yaml" | "poetry.lock"
+        | "gemfile.lock" => &["lock", "lockfile", "ロックファイル", "잠금 파일"],
+        _ => return false,
+    };
+    !contains_concept(lower, stem) && !aliases.iter().any(|alias| contains_concept(lower, alias))
+}
+
+fn release_version(token: &str) -> Option<&str> {
+    let version = token.strip_prefix('v').unwrap_or(token);
+    (version.contains('.')
+        && version
+            .split('.')
+            .all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())))
+    .then_some(version)
+}
+
 struct PageIntent {
     homepage: bool,
+    docs: bool,
     repository: bool,
     issue: bool,
     discussion: bool,
@@ -1878,31 +2218,110 @@ struct PageIntent {
     faq: bool,
     c_api: bool,
     tutorial: bool,
+    release_notes: bool,
+    specification: bool,
+    pep: bool,
+    download: bool,
+    wiki: bool,
 }
 
 impl PageIntent {
     fn new(lower: &str) -> Self {
         let asks = |terms: &[&str]| terms.iter().any(|term| contains_concept(lower, term));
+        let docs = asks_for_docs(lower);
+        let download = asks(&["download", "ダウンロード"]);
+        // Superlatives and counting phrases also arrive hyphenated or before a
+        // number, where word-boundary matching cannot fire.
+        let plain: String = lower
+            .chars()
+            .map(|c| if c.is_alphanumeric() { c } else { ' ' })
+            .collect();
+        // `plain` spreads "top-10" into "top 10", so its terms must still match
+        // whole tokens: "almost" never satisfies "most ".
+        let plain_ranked = |term: &str| {
+            let term = term.trim_end();
+            !term.is_empty()
+                && plain.match_indices(term).any(|(start, _)| {
+                    plain[..start]
+                        .chars()
+                        .next_back()
+                        .is_none_or(|c| !c.is_alphanumeric())
+                        && plain[start + term.len()..]
+                            .chars()
+                            .next()
+                            .is_none_or(|c| !c.is_alphanumeric())
+                })
+        };
+        let ranked = |terms: &[&str]| {
+            terms.iter().any(|term| {
+                contains_concept(lower, term)
+                    || if term.is_ascii() {
+                        plain_ranked(term)
+                    } else {
+                        plain.contains(term)
+                    }
+            })
+        };
         Self {
             homepage: explicit_site_query(lower)
-                && !asks_for_docs(lower)
+                && !docs
+                && !download
                 && !asks(&[
                     "pricing",
                     "price",
                     "fee",
-                    "download",
                     "login",
                     "料金",
                     "価格",
                     "アクセス",
                     "入試",
                     "採用",
-                    "ダウンロード",
                     "地図",
                     "営業時間",
                     "時刻表",
                 ]),
-            list: asks(&["list", "一覧", "목록"]),
+            docs,
+            download,
+            release_notes: asks(&[
+                "release notes",
+                "what is new",
+                "whatsnew",
+                "changelog",
+                "新機能",
+                "リリースノート",
+            ]),
+            specification: asks(&["specification", "spec", "w3c", "仕様", "規格"]),
+            pep: asks(&["pep"]),
+            wiki: asks(&["wiki", "wikipedia"]),
+            // A ranking or counting question wants the ranked page itself.
+            list: ranked(&[
+                "list",
+                "一覧",
+                "목록",
+                "how many",
+                "top ",
+                "most-",
+                "most ",
+                "highest-",
+                "highest ",
+                "largest ",
+                "longest ",
+                "oldest ",
+                "all-time",
+                "all time",
+                "record",
+                "ranking",
+                "rankings",
+                "leaderboard",
+                "ランキング",
+                "歴代",
+                "何人",
+                "何件",
+                "いくつ",
+                "최다",
+                "역대",
+                "순위",
+            ]),
             faq: asks(&["faq", "frequently asked", "よくある質問"]),
             c_api: asks(&["c api", "c-api", "cpython", "extension", "c拡張"]),
             tutorial: asks(&[
@@ -1949,7 +2368,7 @@ impl PageIntent {
         terms: &[String],
         query: &AuthorityQuery,
         mut raw: f64,
-    ) -> f64 {
+    ) -> (f64, bool) {
         let url = &result.url;
         let path = url
             .split(['?', '#'])
@@ -1959,9 +2378,82 @@ impl PageIntent {
             .and_then(|(_, rest)| rest.find('/').map(|start| &rest[start..]))
             .unwrap_or("");
         let host = host_of_cow(url).unwrap_or_default();
+        // Recorded before the page-type demotions below, so an edition or stub
+        // page cannot dodge the subject guard its stable sibling faces.
+        let canonical_base = raw >= 0.9;
         let decoded = percent_encoding::percent_decode_str(path).decode_utf8_lossy();
         let normalized = super::lower_cow(&decoded);
         let mut segments = normalized.trim_matches('/').split('/');
+        let filename = segments.clone().next_back().unwrap_or_default();
+        if matches!(host.as_ref(), "github.com" | "www.github.com")
+            && matches!(segments.clone().nth(2), Some("blob" | "tree" | "raw"))
+            && unrequested_repository_file(&query.lower, filename)
+        {
+            raw -= 0.25;
+        }
+        // Raw GitHub file mirrors should not outrank rendered documentation sites.
+        if host == "raw.githubusercontent.com" && !ascii_words(&query.lower).any(|w| w == "raw") {
+            raw -= 0.28;
+        }
+        // Explicit code-hosting queries (github/gitlab/codeberg) prioritize repo pages
+        // without penalizing docs queries, GitHub's own subdomains, or OS package repos.
+        let asks_code_host = [
+            "github",
+            "gitlab",
+            "codeberg",
+            "source code",
+            "ソースコード",
+        ]
+        .iter()
+        .any(|cue| query.lower.contains(cue));
+        let asks_os_repo = [
+            "apt", "yum", "dnf", "rpm", "ppa", "pacman", "homebrew", "debian", "ubuntu",
+        ]
+        .iter()
+        .any(|cue| ascii_words(&query.lower).any(|w| w == *cue));
+        if self.repository
+            && asks_code_host
+            && !self.docs
+            && !asks_os_repo
+            && normalized.len() > 1
+            && !domain_matches(&host, "github.com")
+            && !domain_matches(&host, "gitlab.com")
+            && !domain_matches(&host, "codeberg.org")
+            && raw > 0.25
+        {
+            raw = 0.25;
+        }
+        let asks_npm = ascii_words(&query.lower).any(|w| w == "npm");
+        if asks_npm {
+            if matches!(host.as_ref(), "npmjs.com" | "www.npmjs.com")
+                && let Some(pkg) = normalized
+                    .strip_prefix("/package/")
+                    .map(|s| s.trim_end_matches('/'))
+                && !pkg.is_empty()
+                && (contains_concept(&query.lower, pkg)
+                    || pkg
+                        .rsplit_once('/')
+                        .is_some_and(|(_, name)| contains_concept(&query.lower, name)))
+            {
+                return (1.0, true);
+            }
+            if !self.docs && !matches!(host.as_ref(), "npmjs.com" | "www.npmjs.com") && raw > 0.55 {
+                raw = 0.55;
+            }
+        }
+        if ((ascii_words(&query.lower).any(|w| w == "crate")
+            && !self.docs
+            && !query.lower.contains("pub(crate)"))
+            || query.lower.contains("crates.io"))
+            && host == "crates.io"
+            && let Some(krate) = normalized
+                .strip_prefix("/crates/")
+                .and_then(|s| s.split('/').next())
+            && !krate.is_empty()
+            && contains_concept(&query.lower, krate)
+        {
+            return (1.0, true);
+        }
         if self.repository
             && host == "github.com"
             && let (Some(owner), Some(repo)) = (segments.next(), segments.next())
@@ -1982,7 +2474,7 @@ impl PageIntent {
             let repo_match = contains_concept(&query.lower, repo);
             let is_mirror_owner = owner.contains("mirror") || owner.contains("unofficial");
             match segments.next() {
-                None if (owner_match || repo_match) && !is_mirror_owner => return 1.0,
+                None if (owner_match || repo_match) && !is_mirror_owner => return (1.0, true),
                 Some("issues" | "discussions" | "blob")
                     if !self.issue && !(owner_match && repo_match) =>
                 {
@@ -1996,7 +2488,450 @@ impl PageIntent {
             && normalized.starts_with("/abs/")
             && super::arxiv_paper(&normalized).is_some_and(is_paper_id)
         {
-            return 1.0;
+            return (1.0, true);
+        }
+        if host == "arxiv.org"
+            && raw >= 0.9
+            && normalized.starts_with("/pdf/")
+            && !["pdf", "download", "ダウンロード"]
+                .iter()
+                .any(|cue| query.lower.contains(cue))
+        {
+            raw -= 0.18;
+        }
+        if url.starts_with("http://") && normalized.contains("/docs/stable/") {
+            raw -= 0.24;
+        }
+
+        if query.named.is_some()
+            && raw < 0.5
+            && unsolicited_tutorial(&query.lower, &host, &normalized)
+        {
+            raw -= 0.12;
+        }
+        if self.release_notes {
+            if ["/whatsnew", "/release-notes", "/releases", "/changelog"]
+                .iter()
+                .any(|marker| normalized.contains(marker))
+            {
+                raw = (raw + 0.08).min(1.0);
+                // A version in the docs prefix can differ from the release being described.
+                let stem = match filename.rsplit_once('.') {
+                    Some((stem, "html" | "htm" | "md")) => stem,
+                    _ => filename,
+                };
+                if raw >= 0.9
+                    && let Some(page) = release_version(stem)
+                {
+                    let mut requested = query.lower.split_whitespace().filter_map(|word| {
+                        release_version(word.trim_matches(|c: char| c.is_ascii_punctuation()))
+                    });
+                    if let Some(first) = requested.next()
+                        && first != page
+                        && !requested.any(|version| version == page)
+                    {
+                        raw -= 0.16;
+                    }
+                }
+            } else if (normalized.contains("/deprecations/")
+                && !["deprecat", "廃止", "非推奨"]
+                    .iter()
+                    .any(|cue| query.lower.contains(cue)))
+                || normalized.ends_with("/contents.html")
+            {
+                raw -= 0.14;
+            } else if (normalized.contains("/peps/") && !self.pep)
+                || (normalized.contains("/downloads/") && !self.download)
+            {
+                raw -= 0.08;
+            }
+        }
+        if self.specification && (normalized.contains("/tr/") || normalized.contains("/spec")) {
+            raw = (raw + 0.06).min(1.0);
+        }
+        if (normalized.contains("/appendix-") || normalized.contains("/appendix/"))
+            && !["appendix", "付録"]
+                .iter()
+                .any(|cue| query.lower.contains(cue))
+        {
+            raw -= if ["edition", "エディション"]
+                .iter()
+                .any(|cue| query.lower.contains(cue))
+            {
+                0.20
+            } else {
+                0.10
+            };
+        }
+        if !query.lower.is_ascii()
+            && self.docs
+            && !self.tutorial
+            && normalized.contains("/howto/")
+            && !query.lower.contains("howto")
+        {
+            raw -= 0.08;
+        }
+        if self.docs
+            && host == "docs.rs"
+            && let Some((site, _)) = query.named
+            && site
+                .canonical
+                .first()
+                .is_some_and(|first| *first != "docs.rs")
+            && !["docs.rs", "rustdoc", "trait", "struct"]
+                .iter()
+                .any(|cue| query.lower.contains(cue))
+        {
+            raw -= 0.06;
+        }
+        if host == "laws.e-gov.go.jp" && normalized.starts_with("/document") {
+            raw -= 0.08;
+        }
+        // A synthetic answer wrapper repeats a source instead of being one.
+        let synthetic = host == "cards.keenable.ai"
+            || (domain_matches(&host, "facebook.com") && normalized.starts_with("/fb-answers/"));
+        if synthetic && !query.lower.contains("keenable") && !query.lower.contains("facebook") {
+            raw -= 0.25;
+        }
+        if host == "doc.rust-lang.org" {
+            // Stable docs answer by default; a prerelease edition has to be asked for.
+            if (normalized.starts_with("/beta/") || normalized.starts_with("/nightly/"))
+                && !query.lower.contains("beta")
+                && !query.lower.contains("nightly")
+            {
+                raw -= 0.14;
+            }
+            // `core` is the no_std subset, which only answers a query naming it.
+            if normalized.starts_with("/core/")
+                && !query.lower.contains("core")
+                && !query.lower.contains("no_std")
+            {
+                raw -= 0.06;
+            }
+            if normalized.starts_with("/std/")
+                && ascii_words(&query.lower).any(|w| w == "cargo")
+                && !["std", "macro", "fn"]
+                    .iter()
+                    .any(|cue| query.lower.contains(cue))
+            {
+                raw -= 0.22;
+            }
+        }
+        // Page-role alignment and web hygiene: demote mismatched roles and crawler artifacts.
+        if normalized
+            .split('/')
+            .any(|s| s.len() > 1 && s.starts_with('_'))
+            && !query.lower.contains('_')
+        {
+            raw -= 0.16;
+        }
+        if matches!(filename, "llms.txt" | "llms-small.txt" | "llms-full.txt")
+            && !query.lower.contains("llms")
+        {
+            raw -= 0.25;
+        }
+        if normalized
+            .trim_matches('/')
+            .split('/')
+            .collect::<Vec<_>>()
+            .windows(2)
+            .any(|w| {
+                w[0] == w[1]
+                    && matches!(
+                        w[0],
+                        "reference" | "docs" | "doc" | "api" | "guide" | "manual" | "library"
+                    )
+            })
+        {
+            raw -= 0.20;
+        }
+        if (normalized.contains("/master/") || normalized.contains("/docs/main/"))
+            && (host == "hexdocs.pm" || host.starts_with("docs.") || host.starts_with("doc."))
+            && !["master", "main", "nightly"]
+                .iter()
+                .any(|cue| ascii_words(&query.lower).any(|w| w == *cue))
+        {
+            raw -= 0.16;
+        }
+        if normalized.contains("/cppdocs/")
+            && !["c++", "cpp", "libtorch"]
+                .iter()
+                .any(|cue| query.lower.contains(cue))
+        {
+            raw -= 0.20;
+        }
+        if self.docs && !self.tutorial && normalized.contains("/tutorials/") {
+            raw -= 0.16;
+        }
+        if normalized.ends_with("/faq")
+            && !["faq", "frequently asked", "よくある質問", "質問"]
+                .iter()
+                .any(|cue| query.lower.contains(cue))
+        {
+            raw -= 0.28;
+        }
+        if normalized.contains("/c-api/")
+            && !["c-api", "c api", "capi", "cpython", "extension", "c拡張"]
+                .iter()
+                .any(|cue| query.lower.contains(cue))
+        {
+            raw -= 0.18;
+        }
+        if normalized.contains("/reference/kubernetes-api/")
+            && ![
+                "api", "v1", "v1beta1", "schema", "crd", "yaml", "spec", "field",
+            ]
+            .iter()
+            .any(|cue| ascii_words(&query.lower).any(|w| w == *cue))
+        {
+            raw -= 0.48;
+        }
+        if host == "docs.docker.com"
+            && normalized.starts_with("/ai/")
+            && ![
+                "ai", "agent", "agents", "model", "models", "mcp", "llm", "sandbox", "gordon",
+            ]
+            .iter()
+            .any(|cue| ascii_words(&query.lower).any(|w| w == *cue))
+        {
+            raw -= 0.28;
+        }
+        if domain_matches(&host, "laravel.com")
+            && [
+                "/php/docs/",
+                "/go/docs/",
+                "/rust/docs/",
+                "/cloud/docs/",
+                "/forge/docs/",
+                "/inertia/docs/",
+            ]
+            .iter()
+            .any(|p| normalized.starts_with(p))
+            && !["php", "go", "rust", "cloud", "forge", "inertia"]
+                .iter()
+                .any(|cue| ascii_words(&query.lower).any(|w| w == *cue))
+        {
+            raw -= 0.28;
+        }
+        if domain_matches(&host, "wikipedia.org")
+            && (normalized.is_empty() || normalized == "/")
+            && query.lower.split_whitespace().any(|w| {
+                let is_brand = [
+                    "wikipedia",
+                    "wiki",
+                    "ウィキペディア",
+                    "위키백과",
+                    "维基百科",
+                ]
+                .iter()
+                .any(|b| w.contains(b));
+                let is_nav = matches!(
+                    w,
+                    "official"
+                        | "site"
+                        | "homepage"
+                        | "home"
+                        | "main"
+                        | "page"
+                        | "portal"
+                        | "english"
+                        | "japanese"
+                        | "korean"
+                        | "公式"
+                        | "公式サイト"
+                        | "トップ"
+                        | "ホーム"
+                        | "日本語"
+                        | "日本語版"
+                        | "英語版"
+                        | "공식"
+                        | "홈페이지"
+                        | "한국어"
+                );
+                !is_brand && !is_nav
+            })
+        {
+            raw -= 0.45;
+        }
+        if host == "docs.rs"
+            && !self.docs
+            && ascii_words(&query.lower).any(|w| w == "crate")
+            && !query.lower.contains("docs.rs")
+            && !query.lower.contains("pub(crate)")
+        {
+            raw -= 0.22;
+        }
+        if normalized.contains("/modules/generated/")
+            || normalized.contains("/reference/generated/")
+        {
+            let stem = filename
+                .strip_suffix(".html")
+                .unwrap_or(filename)
+                .rsplit('.')
+                .next()
+                .unwrap_or_default();
+            let stem_compact: String = stem.chars().filter(|c| c.is_alphanumeric()).collect();
+            let query_compact: String = query
+                .lower
+                .chars()
+                .filter(|c| c.is_alphanumeric())
+                .collect();
+            if !stem_compact.is_empty() {
+                if !query_compact.contains(&stem_compact) {
+                    if normalized.contains("/modules/generated/") {
+                        raw -= 0.18;
+                    }
+                } else if !self.tutorial && normalized.contains("/reference/generated/") {
+                    raw = (raw + 0.14).min(1.0);
+                }
+            }
+        }
+        if normalized.contains("/cdktf/")
+            && !["cdktf", "cdk"].iter().any(|cue| query.lower.contains(cue))
+        {
+            raw -= 0.18;
+        }
+        if normalized.contains("/user_guide/") && query.lower.contains("playbook") {
+            raw -= 0.18;
+        }
+        if query.lower.contains("how to") || query.lower.contains("how-to") {
+            if normalized.contains("/reference/")
+                && !ascii_words(&query.lower).any(|w| w == "reference")
+            {
+                raw -= 0.18;
+            }
+            if normalized.contains("/how-to/") || normalized.contains("/howto/") {
+                raw = (raw + 0.18).min(1.0);
+            }
+        }
+        if ["concept", "concepts", "概念", "개념"]
+            .iter()
+            .any(|cue| query.lower.contains(cue))
+            && (normalized.contains("/tutorials/") || normalized.contains("/tutorial/"))
+            && !self.tutorial
+        {
+            raw -= 0.18;
+        }
+        if ["module", "モジュール", "library", "ライブラリ"]
+            .iter()
+            .any(|cue| query.lower.contains(cue))
+            && (normalized.contains("/howto/") || normalized.contains("/tutorial/"))
+            && !self.tutorial
+            && !query.lower.contains("howto")
+        {
+            raw -= 0.20;
+        }
+        if host == "developer.mozilla.org" {
+            if ascii_words(&query.lower).any(|w| w == "api")
+                && normalized.contains("/web/api/window/")
+                && !ascii_words(&query.lower).any(|w| w == "window")
+            {
+                raw -= 0.18;
+            }
+            if ascii_words(&query.lower).any(|w| w == "guide")
+                && !ascii_words(&query.lower).any(|w| w == "reference")
+                && !normalized.contains("/guide")
+                && !normalized.contains("/learn")
+            {
+                raw -= 0.14;
+            }
+            if normalized.contains("/css/guides/box_alignment/in_")
+                && !query.lower.contains("alignment")
+            {
+                raw -= 0.14;
+            }
+            if ascii_words(&query.lower).any(|w| w == "css")
+                && normalized.contains("/docs/web/api/")
+                && !["javascript", "js", "dom", "api"]
+                    .iter()
+                    .any(|cue| ascii_words(&query.lower).any(|w| w == *cue))
+            {
+                raw -= 0.16;
+            }
+            if query.named.is_none()
+                && !query.official
+                && ascii_words(&query.lower)
+                    .any(|w| matches!(w, "css" | "html" | "javascript" | "ecmascript" | "svg"))
+            {
+                raw = (raw + 0.25).min(0.85);
+            }
+        }
+        // Demote marketing resource pages when a named project has a dedicated docs host.
+        if normalized.split('/').any(|s| s == "resources")
+            && host.starts_with("www.")
+            && !query.lower.contains("resource")
+            && let Some((site, _)) = query.named
+            && site
+                .canonical
+                .first()
+                .is_some_and(|first| first.starts_with("docs."))
+        {
+            raw -= 0.22;
+        }
+        if query.official {
+            if is_unrequested_official_subpage(&query.lower, &normalized) {
+                raw = raw.min(0.15);
+            }
+            if host.starts_with("docs.")
+                && !self.docs
+                && let Some((site, _)) = query.named
+                && site.canonical.first().is_some_and(|first| {
+                    !first.starts_with("docs.") && !domain_matches(&host, first)
+                })
+            {
+                raw -= 0.35;
+            }
+        }
+        if (self.download || query.official)
+            && [".club", ".xyz", ".top", ".site", ".online", ".buzz"]
+                .iter()
+                .any(|tld| host.ends_with(tld))
+        {
+            raw -= 0.28;
+        }
+        if is_unrequested_etax_host(&query.lower, &host) {
+            raw = raw.min(0.15);
+        }
+        // Prefer a named project's own domain (e.g. serde.rs) over docs.rs unless docs are asked.
+        if host == "docs.rs"
+            && !self.docs
+            && !query.lower.contains("docs.rs")
+            && let Some((site, _)) = query.named
+            && site
+                .canonical
+                .first()
+                .is_some_and(|first| *first != "docs.rs" && *first != "crates.io")
+        {
+            raw -= 0.22;
+        }
+        if host == "docs.docker.com"
+            && normalized.starts_with("/docker-hub/")
+            && query.lower.contains("docker hub")
+            && !query.official
+        {
+            raw = raw.max(0.95);
+        }
+        // Archived numeric doc versions yield to `/current/`, `/stable/`, or `/3/` unless requested.
+        if let Some(ver) = archived_doc_version(&host, &normalized) {
+            let pg_digits_match = ver
+                .strip_prefix("pg")
+                .and_then(|s| s.strip_suffix("doc"))
+                .is_some_and(|digits| {
+                    query.lower.split_whitespace().any(|tok| {
+                        let clean: String = tok
+                            .trim_matches(|c: char| !c.is_ascii_alphanumeric())
+                            .chars()
+                            .filter(|&c| c != '.')
+                            .collect();
+                        clean == digits
+                    })
+                });
+            if !query_mentions_version(&query.lower, ver)
+                && !pg_digits_match
+                && !(ver == "devdocs" && query_mentions_devdocs(&query.lower))
+            {
+                raw -= 0.16;
+            }
         }
 
         let noisy = normalized.split('/').any(|segment| {
@@ -2012,26 +2947,129 @@ impl PageIntent {
                     | "discussions"
             )
         });
+        let editorial = normalized.split('/').any(|s| matches!(s, "blog" | "news"))
+            || (normalized.split('/').any(|s| s == "posts")
+                && !normalized.contains("/reference/")
+                && !normalized.contains("/api/"));
+        if self.docs
+            && editorial
+            && ![
+                "blog",
+                "ブログ",
+                "블로그",
+                "news",
+                "ニュース",
+                "뉴스",
+                "記事",
+                "post",
+                "posts",
+            ]
+            .iter()
+            .any(|cue| query.lower.contains(cue))
+        {
+            raw -= 0.45;
+        }
+        if (self.specification || query.official) && raw < 0.7 {
+            if editorial || normalized.contains("/article/") {
+                raw -= 0.12;
+            } else if host.ends_with(".github.io") {
+                raw -= 0.06;
+            }
+        }
+        // Demote support-desk articles and kids' portals unless explicitly requested.
+        if host.starts_with("help.")
+            && normalized.contains("/articles/")
+            && !["help", "support", "ヘルプ", "サポート"]
+                .iter()
+                .any(|cue| query.lower.contains(cue))
+        {
+            raw -= 0.14;
+        }
+        if (host.starts_with("kids.") || host.starts_with("spaceplace."))
+            && !["kids", "children", "子ども", "子供", "キッズ"]
+                .iter()
+                .any(|cue| query.lower.contains(cue))
+        {
+            raw -= 0.16;
+        }
+        let mut project_boosted = false;
+        // A bare project root under a docs intent is already demoted here.
+        let mut project_demoted = false;
         if noisy {
             if !self.discussion {
                 raw -= 0.12;
             }
-        } else if query.named.is_none()
-            && host != "github.com"
-            && (host.starts_with("docs.")
+        } else if query.named.is_none() && host != "github.com" && !editorial {
+            let docs = host.starts_with("docs.")
                 || host.starts_with("doc.")
                 || normalized.split('/').any(|s| {
                     matches!(s, "docs" | "doc" | "api" | "reference" | "manual" | "guide")
-                }))
-            && !normalized
-                .split('/')
-                .any(|s| matches!(s, "blog" | "posts" | "news"))
-            && path_aligned(&normalized, terms)
+                });
+            if docs && path_aligned(&normalized, terms) {
+                raw += 0.03;
+            }
+            if let Some(term) = project_domain_term(&host, terms)
+                && !unsolicited_tutorial(&query.lower, &host, &normalized)
+                && !MIRRORS.iter().any(|domain| domain_matches(&host, domain))
+            {
+                if docs
+                    || normalized
+                        .split('/')
+                        .any(|s| matches!(s, "documentation" | "wiki"))
+                    || filename.strip_suffix(".html") == Some(term)
+                {
+                    let boost = if self.docs || query.official {
+                        0.22
+                    } else {
+                        0.16
+                    };
+                    raw = (raw + boost).min(0.95);
+                    project_boosted = true;
+                } else if effective_path_depth(&normalized) == 0
+                    && (self.docs || terms.len() >= 3)
+                    && !(query.official && self.homepage)
+                {
+                    raw -= 0.08;
+                    project_demoted = true;
+                }
+            }
+        }
+
+        const MAN_PAGE_HOSTS: &[&str] = &[
+            "man7.org",
+            "man.openbsd.org",
+            "man.freebsd.org",
+            "man.archlinux.org",
+            "pubs.opengroup.org",
+        ];
+        // An OS name in the query still wants the man page, not only that OS's own site.
+        let os_authority = query.named.is_some_and(|(site, _)| is_os_authority(site));
+        if !noisy
+            && !editorial
+            && !project_boosted
+            && (query.named.is_none() || os_authority)
+            && MAN_PAGE_HOSTS
+                .iter()
+                .any(|domain| domain_matches(&host, domain))
+            && man_page_aligned(filename, terms)
         {
-            raw += 0.03;
+            let boost = if self.docs || query.official {
+                0.20
+            } else {
+                0.16
+            };
+            let base = if os_authority { raw.max(0.5) } else { raw };
+            // Never lower a page a specific library already claims as canonical.
+            raw = (base + boost).min(0.95).max(raw);
         }
 
         if domain_matches(&host, "wikipedia.org") {
+            if host == "simple.wikipedia.org" && !ascii_words(&query.lower).any(|w| w == "simple") {
+                raw -= 0.25;
+            }
+            if self.specification && !self.wiki {
+                raw -= 0.10;
+            }
             if query.official && explicit_site_query(&query.lower) {
                 raw -= 0.12;
             }
@@ -2040,12 +3078,78 @@ impl PageIntent {
             {
                 raw -= 0.1;
             }
+            // The article named by the query outranks longer titles that merely
+            // share its prefix, as in Alan_Turing_Year.
+            if let Some(slug) = wikipedia_slug(&normalized)
+                && let Some(subject) = wikipedia_subject(&query.lower)
+            {
+                if slug == subject {
+                    raw = (raw + 0.18).min(1.0);
+                } else if slug.contains(' ')
+                    && subject.starts_with(&slug)
+                    && subject.as_bytes().get(slug.len()) == Some(&b' ')
+                {
+                    raw = (raw + 0.14).min(1.0);
+                } else if self.wiki && raw >= 0.9 {
+                    raw -= 0.12;
+                }
+            }
+            // Demote unrequested all-caps acronym redirect pages (e.g. /wiki/JWST).
+            if let Some(raw_slug) = path.strip_prefix("/wiki/") {
+                let raw_slug = raw_slug.split(['?', '#']).next().unwrap_or(raw_slug);
+                if (2..=6).contains(&raw_slug.len())
+                    && raw_slug.bytes().all(|b| b.is_ascii_uppercase())
+                    && !ascii_words(&query.lower).any(|w| w == raw_slug.to_ascii_lowercase())
+                {
+                    raw -= 0.18;
+                }
+            }
+            // A factual question is answered by an article, not by a blog that
+            // repeats one engine's snippet or a listing that sells something.
+            if query.named.is_none()
+                && !query.official
+                && !self.specification
+                && is_factual_question(&query.lower)
+                && !commercial_intent(&query.lower)
+            {
+                let title = super::lower_cow(&result.title);
+                if wikipedia_matched_terms(&query.lower, &[normalized.as_ref(), title.as_ref()])
+                    >= 2
+                {
+                    // A counting question wants the list it names, up to certainty.
+                    let boosted = if self.list
+                        && (path.starts_with("/wiki/List_of_")
+                            || result.title.starts_with("List of "))
+                    {
+                        (raw + 0.24).min(1.0)
+                    } else {
+                        (raw + 0.16).min(0.95)
+                    };
+                    raw = boosted.max(raw);
+                }
+            } else if query.named.is_none()
+                && !query.official
+                && !self.docs
+                && !self.specification
+                && !self.repository
+                && !self.download
+                && !commercial_intent(&query.lower)
+                && host != "simple.wikipedia.org"
+                && let Some(slug) = wikipedia_slug(&normalized)
+                && !slug.is_empty()
+                && (query.lower.contains(&slug)
+                    || wikipedia_matched_terms(&query.lower, &[slug.as_str()]) >= 2)
+            {
+                raw = (raw + 0.10).min(0.78).max(raw);
+            }
         } else if query.official && self.homepage {
-            if is_sub_site_host(&host) {
+            let depth = effective_path_depth(&normalized);
+            // Keep the stronger penalty for a department with its own www site.
+            if (depth > 0 || host.starts_with("www.")) && is_sub_site_host(&host) {
                 raw -= 0.08;
             } else {
-                match effective_path_depth(&normalized) {
-                    // Avoid lifting non-matching hosts.
+                match depth {
+                    0 if !is_primary_site_host(&host) => raw -= 0.06,
                     0 if raw >= 0.5 => raw = (raw + 0.10).min(1.0),
                     0 | 1 => {}
                     _ => raw -= 0.10,
@@ -2062,25 +3166,126 @@ impl PageIntent {
         {
             raw -= 0.12;
         }
+        // An English documentation query that names no site wants the docs
+        // pages over the bare marketing root. A named site, a man page or a
+        // project host already decides this above, so they keep their score.
+        //
+        // The same request in Japanese or Korean names the project, so the
+        // project's own canonical host is enough to read it as documentation.
+        let localized_docs = !query.lower.is_ascii()
+            && query.named.is_some()
+            && !self.homepage
+            && !query.official
+            && !["料金", "価格", "pricing", "plans"]
+                .iter()
+                .any(|cue| query.lower.contains(cue));
+        if self.docs
+            && !self.homepage
+            && (query.named.is_none() || localized_docs)
+            && !project_demoted
+            && !noisy
+            && !editorial
+            && (query.lower.is_ascii() || localized_docs)
+            && !MAN_PAGE_HOSTS
+                .iter()
+                .any(|domain| domain_matches(&host, domain))
+        {
+            let on_docs_path = host.starts_with("docs.")
+                || host.starts_with("doc.")
+                || normalized
+                    .split('/')
+                    .any(|s| matches!(s, "docs" | "doc" | "reference" | "manual" | "guide"));
+            if on_docs_path {
+                if raw >= 0.5 {
+                    raw = (raw + 0.08).min(1.0);
+                }
+            } else if (effective_path_depth(&normalized) == 0 || is_locale_root(&normalized))
+                && !domain_matches(&host, "wikipedia.org")
+            {
+                raw -= 0.14;
+            }
+        }
         if path.contains("/faq/") && !self.faq {
             raw -= 0.08;
         }
         if path.contains("/c-api/") && !self.c_api {
+            raw -= 0.18;
+        }
+        if self.docs
+            && normalized.contains("/library/")
+            && host != "docs.python.org"
+            && !normalized.contains("/docs/")
+            && !query.lower.contains("library")
+            && !query.lower.contains("ライブラリ")
+        {
+            // Documentation intent wants the site's own docs, not /library/ articles.
             raw -= 0.08;
         }
         if path.contains("/tutorial/") && self.tutorial {
             raw += 0.06;
         }
-        raw
+        (raw, canonical_base)
     }
 }
 
-fn is_sub_site_host(host: &str) -> bool {
+fn primary_site_labels(host: &str) -> usize {
     const TWO_PART_SUFFIXES: &[&str] = &[
-        ".ac.jp", ".co.jp", ".go.jp", ".or.jp", ".ne.jp", ".ed.jp", ".lg.jp", ".ac.uk", ".co.uk",
-        ".gov.uk", ".org.uk", ".ac.kr", ".co.kr", ".go.kr", ".or.kr", ".com.cn", ".edu.cn",
-        ".gov.cn", ".com.au", ".edu.au", ".gov.au",
+        "ac.jp", "co.jp", "go.jp", "or.jp", "ne.jp", "ed.jp", "lg.jp", "gr.jp", "ac.uk", "co.uk",
+        "gov.uk", "org.uk", "ac.kr", "co.kr", "go.kr", "or.kr", "com.cn", "edu.cn", "gov.cn",
+        "com.au", "edu.au", "gov.au",
     ];
+    2 + usize::from(TWO_PART_SUFFIXES.iter().any(|s| domain_matches(host, s)))
+}
+
+fn project_domain_term<'a>(host: &'a str, terms: &'a [String]) -> Option<&'a str> {
+    let host = host.trim_end_matches('.');
+    let mut labels = host.rsplit('.');
+    let suffix = labels.next()?;
+    let stem = if suffix.len() == 2 && primary_site_labels(host) == 3 {
+        labels.nth(1)?
+    } else {
+        labels.next()?
+    };
+    if labels.any(|s| matches!(s, "blog" | "news" | "forum" | "posts")) {
+        return None;
+    }
+    if let Some(matched) = terms.iter().map(String::as_str).find(|&term| {
+        term.len() >= 2
+            && term.is_ascii()
+            && ((term.len() >= 3 && stem == term) || stem.strip_suffix("lang") == Some(term))
+    }) {
+        return Some(matched);
+    }
+    // Match concatenated multi-word project domains (e.g. modelcontextprotocol.io).
+    if stem.len() >= 8 && stem.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        let ascii: Vec<&str> = terms
+            .iter()
+            .map(String::as_str)
+            .filter(|t| t.len() >= 3 && t.bytes().all(|b| b.is_ascii_alphanumeric()))
+            .collect();
+        let mut rest = stem;
+        let mut pieces = 0usize;
+        while !rest.is_empty() && pieces < 4 {
+            let Some(&next) = ascii.iter().find(|&&t| rest.starts_with(t)) else {
+                break;
+            };
+            rest = &rest[next.len()..];
+            pieces += 1;
+        }
+        if rest.is_empty() && pieces >= 2 {
+            return Some(stem);
+        }
+    }
+    None
+}
+
+fn is_primary_site_host(host: &str) -> bool {
+    let host = host.trim_end_matches('.');
+    let host = host.strip_prefix("www.").unwrap_or(host);
+    host.split('.').count() == primary_site_labels(host)
+}
+
+fn is_sub_site_host(host: &str) -> bool {
     let host = host.trim_end_matches('.');
     let host = host.strip_prefix("www.").unwrap_or(host);
     // A department like cs.stanford.edu is not a Czech edition.
@@ -2088,10 +3293,130 @@ fn is_sub_site_host(host: &str) -> bool {
         Some((label, _)) if !AMBIGUOUS_LANGUAGES.contains(&label) => without_locale(host),
         _ => host,
     };
-    let two_part = TWO_PART_SUFFIXES
+    host.split('.').count() > primary_site_labels(host)
+}
+
+/// A question about a fact, which a Wikipedia article answers better than one
+/// engine's SEO page does.
+pub(crate) fn is_factual_question(lower: &str) -> bool {
+    const OPENERS: &[&str] = &[
+        "who ",
+        "how many ",
+        "what is ",
+        "what are ",
+        "which ",
+        "when was ",
+        "when did ",
+        "where is ",
+    ];
+    lower.split_whitespace().count() >= 4
+        && (lower.ends_with('?')
+            || lower.ends_with('？')
+            || OPENERS.iter().any(|opener| lower.starts_with(opener)))
+}
+
+/// Checks whether a Wikipedia URL's article slug equals the query's subject.
+pub(crate) fn is_exact_wikipedia_subject_url(query: &str, url: &str) -> bool {
+    let lower_query = fold_width(query).to_lowercase();
+    let Some(subject) = wikipedia_subject(&lower_query) else {
+        return false;
+    };
+    let Ok(parsed) = url::Url::parse(url) else {
+        return false;
+    };
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return false;
+    }
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    let lower_host = host.to_ascii_lowercase();
+    if lower_host != "wikipedia.org" && !lower_host.ends_with(".wikipedia.org") {
+        return false;
+    }
+    let decoded = percent_encoding::percent_decode_str(parsed.path()).decode_utf8_lossy();
+    let normalized = super::lower_cow(&decoded);
+    wikipedia_slug(&normalized).is_some_and(|slug| slug == subject)
+}
+
+/// The Wikipedia article name in a path, as lowercase words.
+fn wikipedia_slug(normalized_path: &str) -> Option<String> {
+    let slug = normalized_path.strip_prefix("/wiki/")?;
+    let slug = slug
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(slug)
+        .replace('_', " ");
+    let slug = slug.trim();
+    (!slug.is_empty()).then(|| slug.to_string())
+}
+
+/// The query without its site-name cues, as lowercase words.
+fn wikipedia_subject(lower: &str) -> Option<String> {
+    let mut subject = lower.to_string();
+    for cue in ["ウィキペディア", "위키백과", "wikipedia", "wiki"] {
+        subject = subject.replace(cue, " ");
+    }
+    let subject = subject
+        .split_whitespace()
+        .map(|word| word.trim_matches(|c: char| !c.is_alphanumeric()))
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    (!subject.is_empty()).then_some(subject)
+}
+
+/// Subject terms of the query that any of `haystacks` mentions, counted once
+/// each so a repeated word cannot stand in for two topics.
+fn wikipedia_matched_terms(lower: &str, haystacks: &[&str]) -> usize {
+    const STOPWORDS: &[&str] = &[
+        "who", "what", "how", "many", "the", "are", "was", "did", "for", "and", "with", "from",
+        "have", "has", "that", "this", "which", "when", "where",
+    ];
+    let subject = wikipedia_subject(lower).unwrap_or_default();
+    let mut matched: Vec<&str> = Vec::new();
+    for word in subject.split_whitespace() {
+        if (word.chars().count() >= 3 || word.chars().any(is_cjk))
+            && !STOPWORDS.contains(&word)
+            && haystacks.iter().any(|text| text.contains(word))
+            && !matched.contains(&word)
+        {
+            matched.push(word);
+        }
+    }
+    matched.len()
+}
+
+/// Transactional cues: a purchase, price or local-service question wants a shop
+/// or a listing page, never an encyclopedia article.
+const COMMERCIAL_CUES: &[&str] = &[
+    "buy",
+    "price",
+    "prices",
+    "pricing",
+    "cheap",
+    "cost",
+    "costs",
+    "near me",
+    "coupon",
+    "coupons",
+    "discount",
+    "discounts",
+    "料金",
+    "価格",
+    "購入",
+    "安い",
+    "가격",
+    "요금",
+    "구매",
+    "저렴",
+    "할인",
+];
+
+fn commercial_intent(lower: &str) -> bool {
+    COMMERCIAL_CUES
         .iter()
-        .any(|suffix| host.ends_with(suffix));
-    host.split('.').count() > 2 + usize::from(two_part)
+        .any(|cue| contains_concept(lower, cue))
 }
 
 fn effective_path_depth(normalized_path: &str) -> usize {
@@ -2107,6 +3432,19 @@ fn effective_path_depth(normalized_path: &str) -> usize {
         return 0;
     };
     segments.count() + usize::from(!matches!(last, "index.html" | "index.htm"))
+}
+
+/// Whether the path is only a locale folder, as in `/ja-jp/` of a marketing site.
+fn is_locale_root(normalized_path: &str) -> bool {
+    const LOCALE_ROOTS: &[&str] = &[
+        "ja", "ja-jp", "jp", "en", "en-us", "en-gb", "ko", "ko-kr", "zh", "zh-cn", "zh-tw",
+    ];
+    LOCALE_ROOTS.contains(&normalized_path.trim_matches('/'))
+}
+
+/// CJK characters in `text`, used to detect long technical prose.
+fn cjk_char_count(text: &str) -> usize {
+    text.chars().filter(|c| is_cjk(*c)).count()
 }
 
 fn has_topic_terms(terms: &[String], authority: &Authority) -> bool {
@@ -2141,6 +3479,150 @@ fn has_topic_terms(terms: &[String], authority: &Authority) -> bool {
         .is_some()
 }
 
+/// Checks for an OS umbrella site whose queries also legitimately target man pages.
+fn is_os_authority(site: &Authority) -> bool {
+    const OS_HOSTS: &[&str] = &[
+        "kernel.org",
+        "docs.kernel.org",
+        "debian.org",
+        "ubuntu.com",
+        "archlinux.org",
+        "fedoraproject.org",
+        "freebsd.org",
+        "openbsd.org",
+    ];
+    site.canonical.iter().any(|host| OS_HOSTS.contains(host))
+}
+
+/// Checks for a language or OS umbrella site that hosts many unrelated topics.
+fn is_ecosystem_authority(site: &Authority) -> bool {
+    const LANGUAGE_HOSTS: &[&str] = &[
+        "python.org",
+        "docs.python.org",
+        "rust-lang.org",
+        "doc.rust-lang.org",
+        "go.dev",
+        "pkg.go.dev",
+        "typescriptlang.org",
+        "developer.mozilla.org",
+        "ruby-lang.org",
+        "php.net",
+        "docs.oracle.com",
+        "learn.microsoft.com",
+        "cppreference.com",
+    ];
+    is_os_authority(site)
+        || site
+            .canonical
+            .iter()
+            .any(|host| LANGUAGE_HOSTS.contains(host))
+}
+
+fn language_subject_mismatch(
+    site: &Authority,
+    url: &str,
+    text: &PreparedText,
+    terms: &[String],
+    query_lower: &str,
+) -> bool {
+    const INTENT: &[&str] = &[
+        "using",
+        "reference",
+        "install",
+        "installation",
+        "example",
+        "examples",
+        "error",
+        "errors",
+        "fix",
+        "vs",
+        "latest",
+        "release",
+        "notes",
+        "version",
+        "language",
+        "programming",
+        "list",
+        "methods",
+        "github",
+        "paper",
+        "faq",
+        "frequently",
+        "asked",
+        "c-api",
+        "cpython",
+        "extension",
+        "extensions",
+        "getting",
+        "started",
+        "library",
+        "stdlib",
+        "syntax",
+        "spec",
+        "specification",
+        "changelog",
+        "whatsnew",
+        "download",
+        "downloads",
+        "pep",
+        "peps",
+        "handbook",
+        "book",
+        "tour",
+        "instruction",
+        "instructions",
+        "setup",
+        "configure",
+        "configuration",
+        "config",
+        "usage",
+        "overview",
+        "basics",
+        "cheatsheet",
+        "command",
+        "commands",
+        "option",
+        "options",
+        "flag",
+        "flags",
+        "troubleshooting",
+        "migration",
+        "upgrade",
+        "update",
+    ];
+    // A named library can receive the same score as its parent language.
+    if !is_ecosystem_authority(site)
+        || !host_of_cow(url).is_some_and(|host| {
+            site.canonical
+                .iter()
+                .any(|domain| canonical_matches(&host, domain))
+        })
+    {
+        return false;
+    }
+    let mut has_subject = false;
+    for term in terms.iter().map(String::as_str) {
+        if term.len() < 2
+            || !is_latin_name(term)
+            || !contains_ci(query_lower, term)
+            || site.names.contains(&term)
+            || is_stopword(term)
+            || GENERIC_SUBJECT_FILLER.contains(&term)
+            || INTENT.contains(&term)
+            || term
+                .strip_prefix('v')
+                .is_some_and(|v| v.bytes().all(|b| b.is_ascii_digit() || b == b'.'))
+        {
+            continue;
+        }
+        if matches_term(&text.heading, term) || matches_term(&text.body, term) {
+            return false;
+        }
+        has_subject = true;
+    }
+    has_subject
+}
+
 fn is_paper_id(id: &str) -> bool {
     let digits = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
     if let Some((archive, number)) = id.split_once('/') {
@@ -2154,6 +3636,47 @@ fn is_paper_id(id: &str) -> bool {
     id.split_once('.').is_some_and(|(date, number)| {
         date.len() == 4 && digits(date) && (4..=5).contains(&number.len()) && digits(number)
     })
+}
+
+fn man_page_aligned(filename: &str, terms: &[String]) -> bool {
+    // Match only the man-page command stem so `/linux/man-pages/` scaffolding never fires.
+    let stem = filename
+        .strip_suffix(".html")
+        .or_else(|| filename.strip_suffix(".htm"))
+        .unwrap_or(filename);
+    // Strip an optional 2-letter locale suffix (e.g. `rsync.1.en.html`) before the section.
+    let stem = match stem.rsplit_once('.') {
+        Some((base, lang)) if lang.len() == 2 && lang.bytes().all(|b| b.is_ascii_alphabetic()) => {
+            base
+        }
+        _ => stem,
+    };
+    let stem = match stem.rsplit_once('.') {
+        Some((base, section))
+            if !base.is_empty() && section.as_bytes().first().is_some_and(u8::is_ascii_digit) =>
+        {
+            base
+        }
+        _ => stem,
+    };
+    if stem.len() < 2 || stem == "index" || is_stopword(stem) {
+        return false;
+    }
+    if terms.iter().any(|term| term == stem) {
+        return true;
+    }
+    // `query_terms` splits snake/kebab names (`ssh_config` -> `ssh`, `config`).
+    let mut parts = stem.split(['_', '-']).filter(|p| !p.is_empty());
+    let Some(first) = parts.next() else {
+        return false;
+    };
+    let mut count = 1usize;
+    let mut all_match = terms.iter().any(|term| term == first);
+    for part in parts {
+        count += 1;
+        all_match &= terms.iter().any(|term| term == part);
+    }
+    count >= 2 && all_match
 }
 
 fn path_aligned(path: &str, terms: &[String]) -> bool {
@@ -2181,6 +3704,30 @@ fn glossary_stub_penalty(lower: &str, url: &str) -> f64 {
         return 0.0;
     }
     -0.16
+}
+
+/// Rustdoc `/src/` viewer pages are raw source listings, not the API reference
+/// a documentation query wants; source-seeking queries pay nothing.
+fn rustdoc_source_penalty(lower: &str, url: &str) -> f64 {
+    if !matches!(
+        host_of_cow(url).as_deref(),
+        Some("doc.rust-lang.org" | "docs.rs")
+    ) {
+        return 0.0;
+    }
+    let path = url.split_once("://").map_or(url, |(_, rest)| {
+        rest.split(['?', '#']).next().unwrap_or(rest)
+    });
+    if !contains_ci(path, "/src/") {
+        return 0.0;
+    }
+    if ["source", "ソース", "実装"]
+        .iter()
+        .any(|marker| lower.contains(marker))
+    {
+        return 0.0;
+    }
+    -0.18
 }
 
 /// ASCII alphanumeric words of a lowercase query.
@@ -2410,6 +3957,218 @@ fn official_intent(lower: &str) -> bool {
         && !has_word(&["github", "arxiv", "wikipedia"])
 }
 
+fn is_bare_url_title(url: &str, lower_title: &str) -> bool {
+    let trimmed = lower_title.trim();
+    if trimmed.is_empty() || trimmed.contains(char::is_whitespace) || !trimmed.contains('/') {
+        return false;
+    }
+    let Some(host) = host_of_cow(url) else {
+        return false;
+    };
+    let bare = host.strip_prefix("www.").unwrap_or(&host);
+    let no_scheme = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))
+        .unwrap_or(trimmed);
+    no_scheme.starts_with(&format!("{bare}/")) || no_scheme.starts_with(&format!("{host}/"))
+}
+
+/// Demotes unrequested raw PDF and repository bitstream download URLs.
+fn unrequested_raw_document_penalty(lower: &str, url: &str) -> f64 {
+    if [
+        "pdf",
+        "paper",
+        "論文",
+        "arxiv",
+        "filetype",
+        "download",
+        "ダウンロード",
+        "スライド",
+        "slide",
+    ]
+    .iter()
+    .any(|cue| lower.contains(cue))
+    {
+        return 0.0;
+    }
+    let path = url
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(url)
+        .split_once("://")
+        .and_then(|(_, rest)| rest.find('/').map(|at| &rest[at..]))
+        .unwrap_or("");
+    let lower_path = super::lower_cow(path);
+    if lower_path.contains("/bitstreams/") && lower_path.ends_with("/content") {
+        return -0.18;
+    }
+    if lower_path.ends_with(".pdf") {
+        return if lower_path.contains("/wp-content/uploads/") {
+            -0.18
+        } else {
+            -0.14
+        };
+    }
+    0.0
+}
+
+fn mentions_local_municipality(lower: &str) -> bool {
+    const CUES: &[&str] = &[
+        "都",
+        "道",
+        "府",
+        "県",
+        "市",
+        "区",
+        "町",
+        "村",
+        "tokyo",
+        "osaka",
+        "kyoto",
+        "prefecture",
+        "city",
+    ];
+    CUES.iter().any(|cue| lower.contains(cue))
+}
+
+fn has_public_institution_intent(lower: &str) -> bool {
+    const CJK_CUES: &[&str] = &[
+        "省",
+        "庁",
+        "局",
+        "機構",
+        "委員会",
+        "センター",
+        "公式",
+        "ホームページ",
+        "サイト",
+        "調査",
+        "統計",
+        "推計",
+        "リコール",
+        "安全",
+        "年金",
+        "確定申告",
+        "控除",
+        "感染症",
+        "法律",
+        "法令",
+        "기관",
+        "정부",
+        "공식",
+        "통계",
+    ];
+    const ASCII_CUES: &[&str] = &[
+        "agency",
+        "ministry",
+        "department",
+        "bureau",
+        "service",
+        "center",
+        "centre",
+        "national",
+        "official",
+        "guidelines",
+        "guideline",
+        "government",
+        "gov",
+        "who",
+        "noaa",
+        "usgs",
+        "cdc",
+        "nih",
+        "fda",
+        "nps",
+        "epa",
+        "nasa",
+        "health",
+        "hurricane",
+        "earthquake",
+        "earthquakes",
+        "census",
+        "statistics",
+        "pension",
+        "tax",
+        "recall",
+        "safety",
+        "park",
+    ];
+    CJK_CUES.iter().any(|cue| lower.contains(cue))
+        || ascii_words(lower).any(|word| ASCII_CUES.contains(&word))
+}
+
+/// Prefers HTTPS central public-agency HTML over third-party blogs, plain HTTP, or regional mirrors.
+fn public_institution_adjustment(lower: &str, url: &str, named: bool) -> f64 {
+    if named {
+        return 0.0;
+    }
+    let Some(host) = host_of_cow(url) else {
+        return 0.0;
+    };
+    let path = url
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(url)
+        .split_once("://")
+        .and_then(|(_, rest)| rest.find('/').map(|at| &rest[at..]))
+        .unwrap_or("");
+    let lower_path = super::lower_cow(path);
+    let is_municipal = host.ends_with(".lg.jp")
+        || (host.ends_with(".jp") && (host.starts_with("pref.") || host.starts_with("city.")));
+    if is_municipal && !mentions_local_municipality(lower) {
+        return -0.16;
+    }
+    let is_central_public = [
+        ".go.jp", ".gov", ".int", ".gov.uk", ".go.kr", ".gc.ca", ".gov.au",
+    ]
+    .iter()
+    .any(|suffix| host.ends_with(suffix));
+    if !is_central_public {
+        return 0.0;
+    }
+    if url.starts_with("http://") {
+        return -0.12;
+    }
+    if !has_public_institution_intent(lower)
+        || lower_path.ends_with(".pdf")
+        || lower_path.contains("/bitstreams/")
+        || lower_path.contains("/wp-content/")
+        || lower_path.contains("/handle/")
+        || lower_path.split('/').any(|seg| {
+            matches!(
+                seg,
+                "blog" | "news" | "news-media" | "press-release" | "wnew" | "articles" | "about-us"
+            )
+        })
+    {
+        return 0.0;
+    }
+    if lower_path.split('/').any(|seg| seg == "article") {
+        return -0.06;
+    }
+    let bare = host.strip_prefix("www.").unwrap_or(&host);
+    let primary_or_central = is_primary_site_host(&host) || bare.split('.').count() <= 4;
+    if primary_or_central { 0.20 } else { 0.14 }
+}
+
+/// True for unrequested news/about/history subpages on an official-site query.
+fn is_unrequested_official_subpage(lower_query: &str, lower_path: &str) -> bool {
+    lower_path
+        .split('/')
+        .any(|s| matches!(s, "articles" | "news-media" | "about-us" | "history"))
+        && !["article", "news", "about", "history", "歴史"]
+            .iter()
+            .any(|cue| lower_query.contains(cue))
+}
+
+/// True for the e-Tax portal host unless the query explicitly asks for e-Tax.
+fn is_unrequested_etax_host(lower_query: &str, host: &str) -> bool {
+    host == "e-tax.nta.go.jp"
+        && !["e-tax", "etax", "電子申告"]
+            .iter()
+            .any(|cue| lower_query.contains(cue))
+}
+
 /// Raw authority floor for official-site and public-agency hits on
 /// official, pricing or facility queries.
 fn official_authority_floor(
@@ -2420,6 +4179,14 @@ fn official_authority_floor(
     if !query.official {
         return None;
     }
+    let path = result.url.split(['?', '#']).next().unwrap_or(&result.url);
+    let lower_path = super::lower_cow(path);
+    if is_unrequested_official_subpage(&query.lower, &lower_path)
+        || host_of_cow(&result.url)
+            .is_some_and(|host| is_unrequested_etax_host(&query.lower, &host))
+    {
+        return None;
+    }
     let official = result
         .engines
         .iter()
@@ -2427,11 +4194,16 @@ fn official_authority_floor(
     if official {
         return Some(0.96);
     }
+    if lower_path.ends_with(".pdf") || lower_path.contains("/bitstreams/") {
+        return None;
+    }
     let public = rel > 0.0
         && host_of_cow(&result.url).is_some_and(|host| {
-            [".go.jp", ".gov", ".lg.jp"]
+            let allow_lg = mentions_local_municipality(&query.lower);
+            [".go.jp", ".gov", ".int"]
                 .iter()
                 .any(|suffix| host.ends_with(suffix))
+                || (allow_lg && host.ends_with(".lg.jp"))
         });
     // Replay uses stricter host matching for scores, but not for this floor.
     (public
@@ -2474,13 +4246,58 @@ const GENERIC_SUBJECT_FILLER: &[&str] = &[
     "new",
 ];
 
+/// Definition or overview requests that a Wikipedia article may genuinely serve.
+const OVERVIEW_CUES: &[&str] = &[
+    "とは", "意味", "概要", "歴史", "定義", "what is", "정의", "역사", "개요", "의미", "무엇",
+];
+
+/// Strips encyclopedia suffixes and parentheticals from a Wikipedia subject.
+fn wikipedia_bare_subject(text: &str) -> String {
+    let lower = text.trim().trim_end_matches('/').to_lowercase();
+    let base = lower
+        .strip_suffix(" - wikipedia")
+        .or_else(|| lower.strip_suffix(" - ウィキペディア"))
+        .or_else(|| lower.strip_suffix(" - 위키백과"))
+        .unwrap_or(&lower);
+    let stripped = match base.strip_suffix(')').and_then(|_| base.find(" (")) {
+        Some(open) => base[..open].trim(),
+        None => match base
+            .strip_suffix("%29")
+            .and_then(|_| base.find(" %28").or_else(|| base.find("%20%28")))
+        {
+            Some(open) => base[..open].trim(),
+            None => base.trim(),
+        },
+    };
+    stripped.to_string()
+}
+
+/// True when a Wikipedia page is a broad overview of the named authority itself.
+fn named_wikipedia_overview(url: &str, title: &str, authority: &Authority) -> bool {
+    let is_overview = |text: &str| {
+        let base = wikipedia_bare_subject(text);
+        authority
+            .names
+            .iter()
+            .any(|name| base == *name || base == name.replace('_', " "))
+    };
+    let slug = url::Url::parse(url)
+        .ok()
+        .and_then(|parsed| wikipedia_slug(&parsed.path().to_ascii_lowercase()));
+    slug.as_deref().is_some_and(is_overview) || is_overview(title)
+}
+
 /// Demotes Wikipedia articles that mention none of the Latin subject words of
 /// the query (generic topic hits, not the named product).
 fn generic_wikipedia_penalty(lower: &str, url: &str, title: &str) -> f64 {
     if !host_of_cow(url).is_some_and(|host| host.ends_with(".wikipedia.org")) {
         return 0.0;
     }
-    if lower.contains("wikipedia") || ascii_words(lower).any(|word| word == "wiki") {
+    if lower.contains("wikipedia")
+        || lower.contains("ウィキペディア")
+        || lower.contains("위키백과")
+        || ascii_words(lower).any(|word| word == "wiki")
+    {
         return 0.0;
     }
     let intent = ["料金", "価格", "手数料"]
@@ -2503,6 +4320,17 @@ fn generic_wikipedia_penalty(lower: &str, url: &str, title: &str) -> f64 {
         if matched <= 1 {
             return -0.22;
         }
+    }
+    // Long CJK technical prose about a named project wants its real docs;
+    // a bare encyclopedia overview of the project itself is a detour.
+    if !intent
+        && cjk_char_count(lower) >= 12
+        && !OVERVIEW_CUES.iter().any(|cue| lower.contains(cue))
+        && let Some((authority, preferred)) = named_canonical(lower)
+        && preferred != "wikipedia.org"
+        && named_wikipedia_overview(url, title, authority)
+    {
+        return -0.24;
     }
     // Mixed-language queries without pricing intent often want the localized article.
     if !intent && !lower.is_ascii() {
@@ -2703,6 +4531,125 @@ fn url_language(url: &str, analyzed: bool) -> Option<&'static str> {
     }
 }
 
+/// True when `seg` is a purely numeric version string such as `14`, `7.1`, or `3.15`.
+pub(super) fn is_numeric_version(seg: &str) -> bool {
+    let bytes = seg.as_bytes();
+    !bytes.is_empty()
+        && bytes[0].is_ascii_digit()
+        && bytes[bytes.len() - 1].is_ascii_digit()
+        && bytes.iter().all(|b| b.is_ascii_digit() || *b == b'.')
+        && !seg.contains("..")
+}
+
+/// True when `lower` asks for rolling development docs (`devdocs`, `dev`, or `nightly`).
+pub(super) fn query_mentions_devdocs(lower: &str) -> bool {
+    lower
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|tok| matches!(tok, "devdocs" | "dev" | "nightly"))
+}
+
+/// True when `lower` contains `ver` as a whole version token (with optional leading `v`).
+pub(super) fn query_mentions_version(lower: &str, ver: &str) -> bool {
+    let bare = ver.strip_prefix('v').unwrap_or(ver);
+    lower
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '.')
+        .any(|tok| {
+            let trimmed = tok.trim_matches('.');
+            let tok_bare = trimmed.strip_prefix('v').unwrap_or(trimmed);
+            tok_bare == bare
+        })
+}
+
+/// Extracts an archived version segment on versioned documentation hosts.
+fn archived_doc_version<'a>(host: &str, normalized_path: &'a str) -> Option<&'a str> {
+    let mut segs = normalized_path.split('/').filter(|s| !s.is_empty());
+    if domain_matches(host, "postgresql.org") {
+        let first = segs.next()?;
+        let ver = segs.next()?;
+        if first == "docs" && is_numeric_version(ver) {
+            return Some(ver);
+        }
+    } else if domain_matches(host, "numpy.org") {
+        let first = segs.next()?;
+        if first == "devdocs" {
+            return Some("devdocs");
+        }
+        let ver = segs.next()?;
+        if first == "doc" && is_numeric_version(ver) {
+            return Some(ver);
+        }
+    } else if host == "doc.rust-lang.org" {
+        let ver = segs.next()?;
+        if is_numeric_version(ver) {
+            return Some(ver);
+        }
+    } else if host == "docs.python.org" {
+        let first = segs.next()?;
+        let is_locale = first.len() == 2 && first.bytes().all(|b| b.is_ascii_lowercase())
+            || first.split_once('-').is_some_and(|(a, b)| {
+                a.len() == 2
+                    && b.len() == 2
+                    && a.bytes().all(|c| c.is_ascii_lowercase())
+                    && b.bytes().all(|c| c.is_ascii_lowercase())
+            });
+        let ver = if is_locale { segs.next()? } else { first };
+        if (ver.starts_with("2.") || ver.starts_with("3.")) && is_numeric_version(ver) {
+            return Some(ver);
+        }
+    } else if domain_matches(host, "postgresql.jp") {
+        let first = segs.next()?;
+        let ver = segs.next()?;
+        if first == "document"
+            && let Some(digits) = ver.strip_prefix("pg").and_then(|s| s.strip_suffix("doc"))
+            && !digits.is_empty()
+            && digits.bytes().all(|b| b.is_ascii_digit())
+        {
+            return Some(ver);
+        }
+    } else if domain_matches(host, "scikit-learn.org") {
+        let ver = segs.next()?;
+        if is_numeric_version(ver) {
+            return Some(ver);
+        }
+    } else if domain_matches(host, "pytorch.org") {
+        let first = segs.next()?;
+        let ver = segs.next()?;
+        if first == "docs" && is_numeric_version(ver) {
+            return Some(ver);
+        }
+    } else if host == "docs.docker.jp" {
+        let ver = segs.next()?;
+        if let Some(rest) = ver.strip_prefix('v')
+            && is_numeric_version(rest)
+        {
+            return Some(ver);
+        }
+    }
+    None
+}
+
+/// Whether the URL is only a bare locale folder, as in `numpy.org/ja/`.
+fn locale_root_page(url: &str) -> bool {
+    url::Url::parse(url)
+        .ok()
+        .is_some_and(|parsed| is_locale_root(&parsed.path().to_ascii_lowercase()))
+}
+
+/// True for long CJK technical prose without official, homepage, or pricing cues.
+fn long_cjk_prose_without_official_intent(query: &str) -> bool {
+    if cjk_char_count(query) < 12 {
+        return false;
+    }
+    let lower = query.to_lowercase();
+    !mentions_official_ja(&lower)
+        && !lower.contains("公式")
+        && !lower.contains("ホームページ")
+        && !lower.contains("トップページ")
+        && !lower.contains("공식")
+        && !lower.contains("홈페이지")
+        && !commercial_intent(&lower)
+}
+
 /// Keeps English neutral unless the query explicitly requests a CJK language.
 pub(crate) fn page_language_adjustment(query: &str, url: &str) -> f64 {
     let language = match page_language(url) {
@@ -2727,6 +4674,12 @@ pub(crate) fn page_language_adjustment(query: &str, url: &str) -> f64 {
     let explicit = (wanted == "ja" && explicit_ja)
         || (wanted == "ko" && explicit_ko)
         || (wanted == "zh" && explicit_zh);
+    // A bare locale folder is a marketing shell, not localized content;
+    // long CJK technical prose wants the deep doc page instead.
+    if language == wanted && locale_root_page(url) && long_cjk_prose_without_official_intent(query)
+    {
+        return 0.0;
+    }
     if language == wanted {
         match wanted {
             "en" => 0.0,
@@ -2771,6 +4724,14 @@ pub fn canonical_host_for_query(query: &str) -> Option<&'static str> {
     let lower = query.to_lowercase();
     let (_, preferred) = named_canonical(&lower)?;
     Some(preferred)
+}
+
+/// Every canonical host of the project the query names, so an alternate host of
+/// the same project (`rust-lang.org` beside `doc.rust-lang.org`) stays together.
+pub(crate) fn canonical_hosts_for_query(query: &str) -> Option<&'static [&'static str]> {
+    let lower = query.to_lowercase();
+    let (authority, _) = named_canonical(&lower)?;
+    Some(authority.canonical)
 }
 
 fn split_authority_words(lower: &str) -> Vec<&str> {
@@ -3077,6 +5038,9 @@ fn source_names(result: &SearchResult) -> impl Iterator<Item = &str> {
 
 /// Folds every encyclopedia edition and index into one source.
 fn source_family(engine: &str) -> &str {
+    if engine == "cited link" {
+        return "keenable";
+    }
     if engine.starts_with("wikipedia") || engine == "wikidata" {
         "wikipedia"
     } else {
@@ -3370,6 +5334,216 @@ mod tests {
             0.0
         );
         assert_eq!(generic_wikipedia_penalty("Rust 入門", kiro, "Kiro"), 0.0);
+    }
+
+    #[test]
+    fn named_wikipedia_overviews_are_demoted_on_long_cjk_prose() {
+        let prose = "rustの所有権と借用、ライフタイムの仕組みをわかりやすく解説している記事";
+        assert_eq!(
+            generic_wikipedia_penalty(
+                &prose.to_lowercase(),
+                "https://ja.wikipedia.org/wiki/Rust",
+                "Rust (プログラミング言語)"
+            ),
+            -0.24
+        );
+        assert_eq!(
+            generic_wikipedia_penalty(
+                &prose.to_lowercase(),
+                "https://ja.wikipedia.org/wiki/Rust_(プログラミング言語)",
+                "Rust (プログラミング言語)"
+            ),
+            -0.24
+        );
+        // Explicit Wikipedia queries stay neutral.
+        assert_eq!(
+            generic_wikipedia_penalty(
+                "rust ウィキペディア",
+                "https://ja.wikipedia.org/wiki/Rust",
+                "Rust"
+            ),
+            0.0
+        );
+        assert_eq!(
+            generic_wikipedia_penalty(
+                "rust 위키백과",
+                "https://ko.wikipedia.org/wiki/Rust",
+                "Rust"
+            ),
+            0.0
+        );
+        // Definition or history questions keep the encyclopedia article.
+        assert_eq!(
+            generic_wikipedia_penalty(
+                "pythonの歴史とこれまでの進化について詳しくまとめて教えてください",
+                "https://ja.wikipedia.org/wiki/Python",
+                "Python"
+            ),
+            0.0
+        );
+        assert_eq!(
+            generic_wikipedia_penalty(
+                "javascriptとは何ですか？できることを詳しく教えてくださいね",
+                "https://ja.wikipedia.org/wiki/JavaScript",
+                "JavaScript - Wikipedia"
+            ),
+            0.0
+        );
+        // Factual QA without a named tech authority is untouched.
+        assert_eq!(
+            generic_wikipedia_penalty(
+                "東京タワーの高さと完成した年について詳しく教えてください",
+                "https://ja.wikipedia.org/wiki/東京タワー",
+                "東京タワー"
+            ),
+            0.0
+        );
+        // A Wikipedia article that is not an overview of the named authority
+        // falls through to the existing mixed-language behavior.
+        assert_eq!(
+            generic_wikipedia_penalty(
+                &prose.to_lowercase(),
+                "https://ja.wikipedia.org/wiki/所有権",
+                "所有権"
+            ),
+            0.0
+        );
+    }
+
+    #[test]
+    fn bare_locale_roots_lose_their_lift_on_long_cjk_prose() {
+        let prose = "numpyの配列操作とブロードキャストの仕組みをわかりやすく解説しているページ";
+        assert_eq!(
+            page_language_adjustment(prose, "https://numpy.org/ja/"),
+            0.0
+        );
+        assert_eq!(
+            page_language_adjustment(prose, "https://www.docker.com/ja-jp/"),
+            0.0
+        );
+        // Deep localized docs keep the full locale boost.
+        assert_eq!(
+            page_language_adjustment(prose, "https://docs.python.org/ja/3/library/typing.html"),
+            0.58
+        );
+        // Short or official queries keep the bare-locale lift.
+        assert_eq!(
+            page_language_adjustment("numpy 使い方", "https://numpy.org/ja/"),
+            0.58
+        );
+        assert_eq!(
+            page_language_adjustment("NumPy 公式", "https://numpy.org/ja/"),
+            0.58
+        );
+        assert_eq!(
+            page_language_adjustment("Docker 日本語", "https://www.docker.com/ja-jp/"),
+            0.75
+        );
+        let desktop = "dockerのデスクトップ版なしでイメージの脆弱性を調べる手順を教えてください";
+        assert_eq!(
+            page_language_adjustment(desktop, "https://www.docker.com/ja-jp/"),
+            0.0
+        );
+        let homepage = "dockerのホームページの場所やアカウント管理の入口を教えてください";
+        assert!(page_language_adjustment(homepage, "https://www.docker.com/ja-jp/") > 0.0);
+        let pricing = "stripeの料金体系について詳しく比較して教えてくれるページを探しています";
+        assert!(page_language_adjustment(pricing, "https://www.docker.com/ja-jp/") > 0.0);
+        // A locale root in a non-requested language still sinks.
+        assert_eq!(
+            page_language_adjustment(prose, "https://numpy.org/fr/"),
+            -0.60
+        );
+    }
+
+    #[test]
+    fn archived_numeric_doc_versions_yield_to_current_and_stable() {
+        let current = page_score(
+            "postgresql createuser",
+            "https://www.postgresql.org/docs/current/app-createuser.html",
+            "createuser",
+        );
+        let old_pg = page_score(
+            "postgresql createuser",
+            "https://www.postgresql.org/docs/7.1/static/app-createuser.html",
+            "createuser",
+        );
+        assert!(current.authority > old_pg.authority);
+        // Asking for a specific version exempts that version from demotion.
+        let asked_pg = page_score(
+            "postgresql 14 createuser",
+            "https://www.postgresql.org/docs/14/app-createuser.html",
+            "createuser",
+        );
+        let current_pg14 = page_score(
+            "postgresql 14 createuser",
+            "https://www.postgresql.org/docs/current/app-createuser.html",
+            "createuser",
+        );
+        assert!((asked_pg.authority - current_pg14.authority).abs() < 1e-9);
+
+        let stable_np = page_score(
+            "numpy trace",
+            "https://numpy.org/doc/stable/reference/generated/numpy.trace.html",
+            "numpy.trace",
+        );
+        let old_np = page_score(
+            "numpy trace",
+            "https://numpy.org/doc/1.15/reference/generated/numpy.trace.html",
+            "numpy.trace",
+        );
+        assert!(stable_np.authority > old_np.authority);
+
+        let py3 = page_score(
+            "python html parser",
+            "https://docs.python.org/ja/3/library/html.parser.html",
+            "html.parser",
+        );
+        let py315 = page_score(
+            "python html parser",
+            "https://docs.python.org/ja/3.15/library/html.parser.html",
+            "html.parser",
+        );
+        assert!(py3.authority > py315.authority);
+        assert_eq!(
+            archived_doc_version("docs.docker.jp", "/v20.10/engine/reference/"),
+            Some("v20.10")
+        );
+        // Non-numeric suffixes and partial version prefixes must not collide.
+        assert_eq!(archived_doc_version("postgresql.org", "/docs/14foo/"), None);
+        assert_eq!(
+            archived_doc_version("docs.python.org", "/uk/3.12/library/html.html"),
+            Some("3.12")
+        );
+        assert!(!query_mentions_version("postgresql 140 createuser", "14"));
+        assert!(!query_mentions_version("python 3.10 html parser", "3.1"));
+        assert!(query_mentions_version("docker 20.10 swarm", "v20.10"));
+        assert!(query_mentions_version("docker v20.10 swarm", "v20.10"));
+        // Archived Rust editions demote; NumPy's rolling build only when dev is not wanted.
+        assert_eq!(
+            archived_doc_version("doc.rust-lang.org", "/1.38.0/book/ch15-01-rc.html"),
+            Some("1.38.0")
+        );
+        assert_eq!(
+            archived_doc_version("numpy.org", "/devdocs/reference/generated/numpy.trace.html"),
+            Some("devdocs")
+        );
+        let dev_unwanted = page_score(
+            "numpy trace",
+            "https://numpy.org/devdocs/reference/generated/numpy.trace.html",
+            "numpy.trace",
+        );
+        assert!(stable_np.authority > dev_unwanted.authority);
+        let dev_wanted = page_score(
+            "numpy dev trace",
+            "https://numpy.org/devdocs/reference/generated/numpy.trace.html",
+            "numpy.trace",
+        );
+        let dev_stable = page_score(
+            "numpy dev trace",
+            "https://numpy.org/doc/stable/reference/generated/numpy.trace.html",
+            "numpy.trace",
+        );
+        assert!((dev_wanted.authority - dev_stable.authority).abs() < 1e-9);
     }
 
     #[test]
@@ -4276,6 +6450,66 @@ mod tests {
     }
 
     #[test]
+    fn correlated_wikipedia_adapters_count_as_one_source() {
+        let votes = |engines: &[&str]| {
+            let engines = engines.iter().map(|e| (*e).to_string()).collect::<Vec<_>>();
+            let positions = vec![1; engines.len()];
+            correlated_votes(&engines, &positions).0
+        };
+        assert_eq!(votes(&["wikipedia"]), 1);
+        assert_eq!(
+            votes(&["wikipedia", "wikipedia entities", "wikipedia any words"]),
+            1
+        );
+        // Independent engines still count on their own.
+        assert_eq!(votes(&["wikipedia", "keenable"]), 2);
+        assert_eq!(votes(&["wikipedia entities", "keenable", "bing"]), 3);
+        // A family keeps its best rank, so a second adapter cannot inflate it.
+        let engines = ["wikipedia".to_string(), "wikipedia any words".to_string()];
+        assert_eq!(correlated_votes(&engines, &[7, 2]), (1, vec![2]));
+    }
+
+    #[test]
+    fn triple_mediawiki_results_earn_one_engine_of_agreement() {
+        let agreement = |engines: &[&str]| {
+            let result = SearchResult {
+                url: "https://en.wikipedia.org/wiki/Rust_(programming_language)".into(),
+                title: "Rust".into(),
+                engine: engines[0].into(),
+                engines: engines.iter().map(|e| (*e).into()).collect(),
+                positions: vec![1; engines.len()],
+                ..SearchResult::default()
+            };
+            let options = RankingOptions {
+                consensus: 4.0,
+                ..Default::default()
+            };
+            score_candidate(
+                &result,
+                1.0,
+                &[],
+                &options,
+                &RankingSignals::new("rust", None),
+                Utc::now(),
+            )
+            .1
+            .agreement
+        };
+        let all_three = ["wikipedia", "wikipedia entities", "wikipedia any words"];
+        assert_eq!(agreement(&all_three), agreement(&["wikipedia"]));
+        assert_eq!(
+            agreement(&[
+                "wikipedia",
+                "wikipedia entities",
+                "wikipedia any words",
+                "keenable"
+            ]),
+            agreement(&["wikipedia", "keenable"])
+        );
+        assert!(agreement(&["wikipedia", "keenable"]) > agreement(&["wikipedia"]));
+    }
+
+    #[test]
     fn identifiers_in_the_query_boost_the_matching_url() {
         let terms = query_terms("http semantics rfc 9110");
         let exact = relevance(
@@ -4291,6 +6525,21 @@ mod tests {
             &terms,
         );
         assert!(exact > other, "{exact} should beat {other}");
+    }
+
+    #[test]
+    fn technical_authorities_match_standards_and_japanese_go_names() {
+        for (query, host) in [
+            ("Elasticsearch index", "elastic.co"),
+            ("W3C specification", "w3.org"),
+            ("WebGPU", "w3.org"),
+            ("PromQL", "prometheus.io"),
+            ("Go言語の使い方", "pkg.go.dev"),
+            ("Go 言語", "pkg.go.dev"),
+        ] {
+            assert_eq!(canonical_host_for_query(query), Some(host), "{query}");
+        }
+        assert_eq!(canonical_host_for_query("go"), None);
     }
 
     #[test]
@@ -4379,6 +6628,251 @@ mod tests {
         .1
     }
 
+    fn analyzed_authority(query: &str, url: &str) -> f64 {
+        page_score(query, url, query).authority / 8.0 + 0.5
+    }
+
+    #[test]
+    fn language_authority_requires_a_subject_match_only_for_analyzed_queries() {
+        let raw = |query: &str, url: &str, title: &str| {
+            page_score(query, url, title).authority / 8.0 + 0.5
+        };
+        let query = "uv Python パッケージ管理 インストール 公式";
+        let windows = "https://docs.python.org/ja/3/using/windows.html";
+        let title = "Windows で Python を使う";
+        assert_eq!(raw(query, windows, title), 0.32);
+        assert_eq!(authority_total(query, windows, title, &["web"]), 0.5);
+        assert!(raw(query, windows, "Installing UV on Windows") >= 0.9);
+        assert_eq!(raw("uv python", windows, "Python and uvicorn"), 0.32);
+        let text = PreparedText::new(windows, title, "Installing packages with UV");
+        let (site, _) = named_canonical("python").unwrap();
+        assert!(!language_subject_mismatch(
+            site,
+            windows,
+            &text,
+            &query_terms(query),
+            &query.to_lowercase(),
+        ));
+        for (query, url, title) in [
+            (
+                "python 3.14 release notes",
+                "https://docs.python.org/3/whatsnew/3.14.html",
+                "What's New",
+            ),
+            (
+                "rust ownership",
+                "https://doc.rust-lang.org/book/ch04.html",
+                "Ownership",
+            ),
+            (
+                "rust ownership borrowing",
+                "https://doc.rust-lang.org/book/ownership.html",
+                "The Rust Book",
+            ),
+            (
+                "typescript utility types",
+                "https://www.typescriptlang.org/docs/handbook/",
+                "Utility",
+            ),
+        ] {
+            assert!(raw(query, url, title) >= 0.9, "{query}");
+        }
+    }
+
+    #[test]
+    fn off_topic_ecosystem_pages_rank_below_the_subject_source() {
+        let raw = |query: &str, url: &str, title: &str| {
+            page_score(query, url, title).authority / 8.0 + 0.5
+        };
+        let query = "Ruff Python リンター フォーマッター 公式ドキュメント";
+        let off_topic = raw(
+            query,
+            "https://docs.python.org/ja/3/library/fileformats.html",
+            "ファイルフォーマット",
+        );
+        let subject = raw(query, "https://docs.astral.sh/ruff/", "Ruff");
+        assert!((off_topic - 0.32).abs() < 1e-9);
+        assert!((subject - 0.4).abs() < 1e-9);
+
+        let query = "how to schedule recurring cron jobs with crontab syntax on linux";
+        let man = raw(
+            query,
+            "https://man7.org/linux/man-pages/man5/crontab.5.html",
+            "crontab(5)",
+        );
+        assert!((man - 0.66).abs() < 1e-9);
+        let kernel = raw(
+            query,
+            "https://docs.kernel.org/admin-guide/b4.html",
+            "Configuring b4",
+        );
+        assert!((kernel - 0.32).abs() < 1e-9);
+        // A non-locale subdomain is not canonical, so it keeps the baseline.
+        let subdomain = raw(
+            query,
+            "https://b4.docs.kernel.org/en/latest/config.html",
+            "Configuring b4",
+        );
+        assert!((subdomain - 0.4).abs() < 1e-9 && subdomain < man);
+
+        // Legitimate OS install docs keep canonical authority; language queries never lift syscalls.
+        let debian = raw(
+            "debian installation instructions",
+            "https://www.debian.org/releases/stable/amd64/index.en.html",
+            "Debian GNU/Linux Installation Guide",
+        );
+        assert!((debian - 1.0).abs() < 1e-9);
+        let syscall = raw(
+            "python open docs",
+            "https://man7.org/linux/man-pages/man2/open.2.html",
+            "open(2)",
+        );
+        assert!((syscall - 0.4).abs() < 1e-9);
+    }
+
+    #[test]
+    fn github_boilerplate_penalty_depends_on_the_requested_file() {
+        let query = "qdrant quantization docs";
+        for (path, cue) in [
+            ("blob/master/LICENSE", "license"),
+            ("blob/master/LICENSE.md?plain=1", "ライセンス"),
+            ("tree/main/%4CICENSE.txt", "라이선스"),
+            ("raw/main/SECURITY.rst", "보안"),
+            ("blob/main/CONTRIBUTING.md", "コントリビュート"),
+            ("blob/main/package-lock.json", "lock"),
+        ] {
+            let url = format!("https://github.com/qdrant/mcp-server-qdrant/{path}");
+            assert_eq!(analyzed_authority(query, &url), 0.25, "{path}");
+            assert_eq!(
+                analyzed_authority(&format!("{query} {cue}"), &url),
+                0.5,
+                "{cue}"
+            );
+            assert_eq!(authority_total(query, &url, "File", &["web"]), 0.0);
+        }
+        for url in [
+            "https://github.com/qdrant/qdrant/blob/main/README.md",
+            "https://github.com/qdrant/license",
+            "https://example.org/qdrant/qdrant/blob/main/LICENSE",
+        ] {
+            assert_eq!(analyzed_authority(query, url), 0.5, "{url}");
+        }
+    }
+
+    #[test]
+    fn project_domains_lift_documentation_over_bare_homepages() {
+        let query = "qdrant quantization docs";
+        let docs = "https://qdrant.tech/documentation/manage-data/quantization";
+        let root = "https://qdrant.tech/";
+        assert!((analyzed_authority(query, docs) - 0.72).abs() < 1e-9);
+        assert!((analyzed_authority(query, root) - 0.42).abs() < 1e-9);
+        assert_eq!(authority_total(query, docs, "Quantization", &["web"]), 0.0);
+        assert!(analyzed_authority("qdrant official homepage", root) > 0.5);
+        assert_eq!(
+            analyzed_authority("readthedocs", "https://docs.readthedocs.org/"),
+            0.2
+        );
+        assert_eq!(analyzed_authority("jq", "https://jq.org/manual/"), 0.5);
+        for (term, url) in [
+            ("jq", "https://jqlang.org/manual/"),
+            ("ffmpeg", "https://ffmpeg.org/ffmpeg.html"),
+            ("typst", "https://docs.typst.co.uk/"),
+        ] {
+            assert!(
+                (analyzed_authority(term, url) - 0.66).abs() < 1e-9,
+                "{term}"
+            );
+        }
+        for url in [
+            "https://qdrant.example.org/docs/",
+            "https://qdrant.tech/news/docs/",
+            "https://blog.qdrant.tech/docs/",
+            "https://qdrant.tech/not-qdrant.html",
+        ] {
+            assert_eq!(analyzed_authority("qdrant", url), 0.5, "{url}");
+        }
+    }
+
+    #[test]
+    fn cargo_documentation_keeps_its_original_replay_score() {
+        let url = "https://doc.rust-lang.org/cargo/reference/manifest.html";
+        for query in ["Cargo Book", "Cargo.toml"] {
+            assert_eq!(authority_total(query, url, "Manifest", &["web"]), 0.0);
+            assert_eq!(analyzed_authority(query, url), 1.0);
+        }
+    }
+
+    #[test]
+    fn named_authorities_demote_unrequested_tutorials_and_blogs() {
+        let query = "Elasticsearch index";
+        let tutorial = "https://www.geeksforgeeks.org/elasticsearch/";
+        let blog = "https://example.org/News-Blog/index";
+        let official = "https://www.elastic.co/guide/";
+        let other = analyzed_authority(query, "https://example.org/index");
+        assert!(analyzed_authority(query, official) > other);
+        for url in [tutorial, blog, "https://example.org/%77ordpress/index"] {
+            assert!((other - analyzed_authority(query, url) - 0.12).abs() < 1e-9);
+        }
+        for name in ["GeeksforGeeks", "site:geeksforgeeks.org"] {
+            assert_eq!(
+                analyzed_authority(&format!("{query} {name}"), tutorial),
+                other
+            );
+        }
+        assert_eq!(analyzed_authority("Elasticsearch example.org", blog), other);
+        assert_eq!(analyzed_authority("index", tutorial), 0.5);
+        assert_eq!(
+            analyzed_authority(query, "https://elastic.co/wordpress/a"),
+            1.0
+        );
+        assert_eq!(
+            analyzed_authority(query, "https://notgeeksforgeeks.org/"),
+            other
+        );
+    }
+
+    #[test]
+    fn release_notes_prefer_whatsnew_unless_a_pep_or_download_is_requested() {
+        let notes = "https://docs.python.org/3/whatsnew/3.13.html";
+        let pep = "https://www.python.org/dev/peps/pep-0719/";
+        let download = "https://www.python.org/downloads/release/python-3130/";
+        for query in ["Python release notes", "Python 新機能"] {
+            assert_eq!(analyzed_authority(query, notes), 1.0);
+            for (url, cue) in [(pep, "PEP"), (download, "ダウンロード")] {
+                let score = analyzed_authority(query, url);
+                assert!(analyzed_authority(query, notes) > score);
+                assert!((authority(query, url) - score - 0.08).abs() < 1e-9);
+                assert_eq!(
+                    analyzed_authority(&format!("{query} {cue}"), url),
+                    authority(query, url)
+                );
+            }
+        }
+        assert!((analyzed_authority("changelog", notes) - 0.58).abs() < 1e-9);
+    }
+
+    #[test]
+    fn specifications_prefer_technical_reports_over_wikipedia() {
+        let report = "https://www.w3.org/TR/webgpu/";
+        let wiki = "https://en.wikipedia.org/wiki/WebGPU";
+        let query = "WebGPU specification";
+        assert!(analyzed_authority(query, report) > analyzed_authority(query, wiki));
+        assert!((analyzed_authority("仕様", report) - 0.56).abs() < 1e-9);
+        assert!((analyzed_authority(query, wiki) - 0.30).abs() < 1e-9);
+        assert_eq!(analyzed_authority("WebGPU spec wiki", wiki), 0.4);
+    }
+
+    #[test]
+    fn laws_prefer_canonical_paths_over_legacy_redirects() {
+        let query = "e-Gov 法令検索";
+        let law = analyzed_authority(query, "https://laws.e-gov.go.jp/law/129AC0000000089");
+        let legacy = analyzed_authority(
+            query,
+            "https://laws.e-gov.go.jp/document?lawid=129AC0000000089",
+        );
+        assert!((law - legacy - 0.08).abs() < 1e-9);
+    }
+
     #[test]
     fn analyzed_paths_distinguish_discussion_and_reference_intent() {
         let score = |query: &str, url: &str| page_score(query, url, "Example").authority / 8.0;
@@ -4402,6 +6896,57 @@ mod tests {
             );
         }
         assert!(!path_aligned("/the/compose", &query_terms("the compose")));
+    }
+
+    #[test]
+    fn analyzed_authority_lifts_aligned_man_pages_only() {
+        let query = "how to configure ssh proxyjump bastion host in ssh_config";
+        for url in [
+            "https://man.openbsd.org/ssh_config",
+            "https://man7.org/linux/man-pages/man5/ssh_config.5.html",
+        ] {
+            assert!(
+                (analyzed_authority(query, url) - 0.66).abs() < 1e-9,
+                "{url}"
+            );
+            assert_eq!(authority_total(query, url, query, &["web"]), 0.0);
+        }
+        assert!(
+            (analyzed_authority(
+                "how to synchronize directories with rsync",
+                "https://man7.org/linux/man-pages/man1/rsync.1.html"
+            ) - 0.66)
+                .abs()
+                < 1e-9
+        );
+        assert!(
+            (analyzed_authority("tmux pane split", "https://man.openbsd.org/tmux") - 0.66).abs()
+                < 1e-9
+        );
+        // URL scaffolding ("man", "pages") must never lift an unrelated man page.
+        assert_eq!(
+            analyzed_authority(
+                "man pages ssh",
+                "https://man7.org/linux/man-pages/man1/rsync.1.html"
+            ),
+            0.5
+        );
+        for url in [
+            "https://man7.org/linux/man-pages/man1/ls.1.html",
+            "https://man7.org/linux/man-pages/index.html",
+            "https://notman7.org/ssh_config",
+            "https://man.openbsd.org/blog/ssh_config",
+        ] {
+            assert_eq!(analyzed_authority(query, url), 0.5, "{url}");
+        }
+    }
+
+    #[test]
+    fn man_page_lift_respects_documentation_intent_and_project_boosts() {
+        let url = "https://man.openbsd.org/ssh_config";
+        assert!((analyzed_authority("ssh_config reference", url) - 0.70).abs() < 1e-9);
+        let docs = "https://man.openbsd.org/docs/ssh_config";
+        assert!((analyzed_authority("openbsd ssh_config reference", docs) - 0.75).abs() < 1e-9);
     }
 
     #[test]
@@ -4457,6 +7002,35 @@ mod tests {
     }
 
     #[test]
+    fn systemd_prefers_systemd_io_as_canonical_domain() {
+        assert_eq!(
+            named_canonical("systemd unit service").map(|(_, domain)| domain),
+            Some("systemd.io")
+        );
+    }
+
+    #[test]
+    fn official_homepage_lifts_only_primary_hosts() {
+        for host in [
+            "www.u-tokyo.ac.jp",
+            "u-tokyo.ac.jp",
+            "who.int",
+            "www.sony.co.jp",
+            "example.gr.jp",
+        ] {
+            assert!(is_primary_site_host(host), "{host}");
+        }
+        let query = "東京大学 公式サイト";
+        let root = analyzed_authority(query, "https://www.u-tokyo.ac.jp/");
+        for host in ["ch.u-tokyo.ac.jp", "treasure.adm.u-tokyo.ac.jp"] {
+            assert!(!is_primary_site_host(host), "{host}");
+            let score = analyzed_authority(query, &format!("https://{host}/"));
+            assert!((score - 0.44).abs() < 1e-9);
+            assert!(root > score);
+        }
+    }
+
+    #[test]
     fn official_homepage_prefers_the_university_over_a_department() {
         let query = "京都大学 公式ホームページ";
         let root = page_score(query, "https://kyoto-u.ac.jp/", "京都大学");
@@ -4503,6 +7077,126 @@ mod tests {
         assert_eq!(
             score(query, "https://www.python.org/"),
             authority(query, "https://www.python.org/") - 0.5
+        );
+    }
+
+    #[test]
+    fn bare_locale_homepages_do_not_hijack_specific_topic_queries() {
+        let query = "numpy 配列 ブロードキャスト";
+        let root = page_score(query, "https://numpy.org/ja/", "NumPy");
+        let docs = page_score(
+            query,
+            "https://numpy.org/doc/stable/reference/generated/numpy.polydiv.html",
+            "numpy.polydiv",
+        );
+        assert_eq!(root.language, 0.0);
+        assert!(
+            docs.total() > root.total(),
+            "{} vs {}",
+            docs.total(),
+            root.total()
+        );
+        // A marketing path forfeits the lift even below the site root.
+        let blog = page_score(query, "https://numpy.org/ja/blog/broadcasting/", "NumPy");
+        assert_eq!(blog.language, 0.0);
+        // Deep localized documentation keeps the full boost.
+        let deep_query = "python リスト メソッド";
+        let deep = page_score(
+            deep_query,
+            "https://docs.python.org/ja/3/library/asyncio-task.html",
+            "asyncio — asyncio",
+        );
+        let ja_root = page_score(deep_query, "https://docs.python.org/ja/", "Python");
+        assert!(deep.language > 0.0);
+        assert_eq!(ja_root.language, 0.0);
+    }
+
+    #[test]
+    fn rustdoc_source_pages_lose_authority_unless_source_is_requested() {
+        let src = "https://doc.rust-lang.org/src/core/num/f32.rs.html";
+        let reference = "https://doc.rust-lang.org/std/primitive.f32.html";
+        assert_eq!(rustdoc_source_penalty("rust f32 使い方", src), -0.18);
+        assert_eq!(rustdoc_source_penalty("rust f32 source", src), 0.0);
+        assert_eq!(rustdoc_source_penalty("rust f32 ソース", src), 0.0);
+        assert_eq!(rustdoc_source_penalty("rust f32 実装", src), 0.0);
+        assert_eq!(rustdoc_source_penalty("rust f32 使い方", reference), 0.0);
+        assert_eq!(
+            rustdoc_source_penalty(
+                "tokio 使い方",
+                "https://docs.rs/tokio/latest/src/tokio/lib.rs.html"
+            ),
+            -0.18
+        );
+        let query = "rust f32 使い方";
+        let src_score = page_score(query, src, "f32");
+        let ref_score = page_score(query, reference, "f32");
+        assert!(
+            ((ref_score.authority - src_score.authority) - 8.0 * 0.18).abs() < 1e-9,
+            "{} vs {}",
+            ref_score.authority,
+            src_score.authority
+        );
+        assert_eq!(
+            page_score("rust f32 source", src, "f32").authority,
+            page_score("rust f32 source", reference, "f32").authority
+        );
+    }
+
+    #[test]
+    fn library_articles_yield_to_docs_when_docs_are_requested() {
+        let query = "duckdb 使い方";
+        let article = page_score(query, "https://duckdb.org/library/good-practices", "DuckDB");
+        let docs = page_score(query, "https://duckdb.org/docs/good-practices", "DuckDB");
+        assert!((docs.authority - article.authority - 8.0 * 0.08).abs() < 1e-9);
+        assert!(docs.total() > article.total());
+        // Naming the library section in the query keeps such pages neutral.
+        let named_query = "duckdb library 使い方";
+        assert_eq!(
+            page_score(
+                named_query,
+                "https://duckdb.org/library/good-practices",
+                "DuckDB"
+            )
+            .authority,
+            page_score(
+                named_query,
+                "https://duckdb.org/docs/good-practices",
+                "DuckDB"
+            )
+            .authority
+        );
+        // docs.python.org keeps its /library/ reference unharmed.
+        let python = "python list methods documentation";
+        let library = page_score(
+            python,
+            "https://docs.python.org/3/library/asyncio-task.html",
+            "Python",
+        );
+        let reference = page_score(
+            python,
+            "https://docs.python.org/3/reference/asyncio-task.html",
+            "Python",
+        );
+        assert_eq!(library.authority, reference.authority);
+    }
+
+    #[test]
+    fn release_notes_reward_exact_version_components_on_authoritative_hosts() {
+        let score = |host: &str, version: &str| {
+            analyzed_authority(
+                "python 3.12 release notes",
+                &format!("https://{host}/3/whatsnew/{version}.html"),
+            )
+        };
+        assert!(score("docs.python.org", "3.12") > score("docs.python.org", "3.120"));
+        assert_eq!(score("example.org", "3.12"), score("example.org", "3.120"));
+        assert_eq!(score("docs.python.org", "3.12"), 1.0);
+        assert_eq!(
+            analyzed_authority(
+                "python (v3.12) release notes",
+                "https://docs.python.org/3.12/whatsnew/3.11.html"
+            ),
+            score("docs.python.org", "3.120")
         );
     }
 
@@ -4583,6 +7277,179 @@ mod tests {
             )
             .authority,
             0.0
+        );
+    }
+
+    #[test]
+    fn list_intent_needs_whole_words() {
+        for query in ["almost finished", "desktop app", "audio recording"] {
+            assert!(!PageIntent::new(&query.to_lowercase()).list, "{query}");
+        }
+        for query in [
+            "top-10 films",
+            "most-viewed YouTube videos",
+            "How many NBA players are there?",
+        ] {
+            assert!(PageIntent::new(&query.to_lowercase()).list, "{query}");
+        }
+    }
+
+    #[test]
+    fn factual_questions_lift_the_list_article_they_name() {
+        let query = "How many of the 50 most-subscribed YouTube channels use English?";
+        let authority_of =
+            |url: &str, title: &str| page_score(query, url, title).authority / 8.0 + 0.5;
+        let list = "https://en.wikipedia.org/wiki/List_of_most-subscribed_YouTube_channels";
+        let list_title = "List of most-subscribed YouTube channels";
+        let article = "https://en.wikipedia.org/wiki/YouTube";
+        let blog = "https://www.koimoi.com/entertainment/most-subscribed-youtube-channels/";
+        // The list earns the whole-word boost, up to certainty.
+        assert!((authority_of(list, list_title) - 0.74).abs() < 1e-9);
+        assert!(authority_of(list, list_title) > authority_of(article, "YouTube"));
+        assert!(
+            authority_of(list, list_title) > authority_of(blog, "Most subscribed YouTube channels")
+        );
+    }
+
+    #[test]
+    fn synthetic_answer_wrappers_lose_to_primary_sources() {
+        let query = "padma awards winners 2024";
+        let cards = "https://cards.keenable.ai/p/padma-awards";
+        let fb = "https://www.facebook.com/fb-answers/padma-awards/123456789";
+        let primary = "https://www.padmaawards.gov.in/Documents/padma-awards-2024.pdf";
+        assert!((analyzed_authority(query, cards) - 0.25).abs() < 1e-9);
+        assert!((analyzed_authority(query, fb) - 0.25).abs() < 1e-9);
+        assert!(analyzed_authority(query, primary) > analyzed_authority(query, cards));
+        // Naming the wrapper's own brand keeps its page unpenalized.
+        assert!((analyzed_authority("keenable padma awards", cards) - 0.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn rust_docs_prefer_the_stable_std_pages() {
+        for (stable, other) in [
+            (
+                "https://doc.rust-lang.org/std/process/struct.ExitCode.html",
+                "https://doc.rust-lang.org/beta/std/process/struct.ExitCode.html",
+            ),
+            (
+                "https://doc.rust-lang.org/std/panic/trait.UnwindSafe.html",
+                "https://doc.rust-lang.org/core/panic/trait.UnwindSafe.html",
+            ),
+        ] {
+            let query = "rust panic exit code";
+            assert!(analyzed_authority(query, stable) > analyzed_authority(query, other));
+        }
+        // A query that asks for the prerelease edition keeps it.
+        assert!(
+            (analyzed_authority(
+                "rust nightly exitcode",
+                "https://doc.rust-lang.org/nightly/std/process/struct.ExitCode.html"
+            ) - analyzed_authority(
+                "rust nightly exitcode",
+                "https://doc.rust-lang.org/std/process/struct.ExitCode.html"
+            ))
+            .abs()
+                < 1e-9
+        );
+    }
+
+    #[test]
+    fn demoted_page_editions_cannot_dodge_the_ecosystem_subject_guard() {
+        let query = "rust ownership";
+        let raw = |url: &str| page_score(query, url, "ExitCode").authority / 8.0 + 0.5;
+        let stable = raw("https://doc.rust-lang.org/std/process/struct.ExitCode.html");
+        let beta = raw("https://doc.rust-lang.org/beta/std/process/struct.ExitCode.html");
+        let nightly = raw("https://doc.rust-lang.org/nightly/std/process/struct.ExitCode.html");
+        // The off-topic stable page already faces the guard.
+        assert!((stable - 0.32).abs() < 1e-9, "{stable}");
+        // The edition demotion must not lift a page back over the guard.
+        assert_eq!(beta, stable);
+        assert_eq!(nightly, beta);
+        assert!(nightly <= stable, "{nightly} vs {stable}");
+    }
+
+    #[test]
+    fn localized_marketing_roots_yield_to_the_docs_host() {
+        let query = "docker イメージ ビルド 方法 ドキュメント";
+        let root = "https://www.docker.com/ja-jp/";
+        let docs = "https://docs.docker.com/reference/cli/docker/buildx/build/";
+        assert!(analyzed_authority(query, docs) > analyzed_authority(query, root));
+        assert!((analyzed_authority(query, root) - 0.71).abs() < 1e-9);
+        // A pricing query still wants the marketing page.
+        assert!(analyzed_authority("Stripe 料金", "https://stripe.com/") > 0.9);
+    }
+
+    #[test]
+    fn counting_and_superlative_queries_keep_wikipedia_lists() {
+        for query in [
+            "How many YouTube videos have surpassed 7 billion views?",
+            "top 10 highest-grossing films",
+            "歴代 ランキング 映画",
+            "최다 조회수 동영상",
+        ] {
+            assert!(PageIntent::new(&query.to_lowercase()).list, "{query}");
+        }
+        assert!(!PageIntent::new("tcp ip wikipedia").list);
+
+        let authority_of =
+            |query: &str, url: &str, title: &str| page_score(query, url, title).authority;
+        let query = "How many YouTube videos have surpassed 7 billion views?";
+        let list = "https://en.wikipedia.org/wiki/List_of_most-viewed_YouTube_videos";
+        let list_title = "List of most-viewed YouTube videos";
+        assert!(
+            authority_of(query, list, list_title)
+                > authority_of(query, "https://en.wikipedia.org/wiki/YouTube", "YouTube")
+        );
+        // A blog repeating one engine's snippet must not outrank the article.
+        assert!(
+            authority_of(query, list, list_title)
+                > authority_of(
+                    query,
+                    "https://www.koimoi.com/entertainment/most-viewed-youtube-videos/",
+                    "Most viewed YouTube videos"
+                )
+        );
+
+        // Without a ranking cue the same list page keeps its penalty.
+        let query = "top 10 highest-grossing films";
+        let list = "https://en.wikipedia.org/wiki/List_of_highest-grossing_films";
+        let title = "List of highest-grossing films";
+        assert!(
+            authority_of(query, list, title)
+                > authority_of("grossing films box office", list, title)
+        );
+    }
+
+    #[test]
+    fn wikipedia_exact_article_titles_outrank_longer_titles() {
+        let query = "alan turing wikipedia";
+        let exact = "https://en.wikipedia.org/wiki/Alan_Turing";
+        let longer = "https://en.wikipedia.org/wiki/Alan_Turing_Year";
+        let broader = "https://en.wikipedia.org/wiki/Turing";
+        assert!(analyzed_authority(query, exact) > analyzed_authority(query, longer));
+        assert!(analyzed_authority(query, exact) > analyzed_authority(query, broader));
+    }
+
+    #[test]
+    fn documentation_queries_prefer_the_docs_host_to_the_marketing_root() {
+        let query = "Deno official documentation";
+        assert!(
+            analyzed_authority(query, "https://docs.deno.com/")
+                > analyzed_authority(query, "https://deno.com/")
+        );
+    }
+
+    #[test]
+    fn reference_pages_beat_glossary_stubs_and_c_api_pages() {
+        let query = "mdn promise javascript";
+        let reference = "https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Promise";
+        let glossary = "https://developer.mozilla.org/en-US/docs/Glossary/Promise";
+        assert!(analyzed_authority(query, reference) > analyzed_authority(query, glossary));
+
+        let query = "python asyncio task documentation";
+        assert!(
+            analyzed_authority(query, "https://docs.python.org/3/library/asyncio-task.html")
+                > analyzed_authority(query, "https://docs.python.org/3/c-api/init.html")
         );
     }
 
@@ -4983,6 +7850,69 @@ mod tests {
                 "https://developer.mozilla.org/ja/docs/Glossary/Python"
             )
         );
+    }
+
+    #[test]
+    fn analyzed_glossary_stubs_pay_one_penalty_and_exempt_definitions() {
+        let reference =
+            "https://developer.mozilla.org/ja/docs/Web/JavaScript/Reference/Global_Objects/Promise";
+        let glossary = "https://developer.mozilla.org/ja/docs/Glossary/Promise";
+        let raw = |query: &str, url: &str| page_score(query, url, "Promise").authority;
+        // The two former demotions must not stack to 0.30 of raw authority.
+        for query in [
+            "mdn promise 使い方",
+            "mdn promise javascript",
+            "promise 使い方",
+        ] {
+            let penalty = raw(query, reference) - raw(query, glossary);
+            assert!((penalty - 8.0 * 0.16).abs() < 1e-9, "{query}: {penalty}");
+        }
+        // Without a named authority, the reference path also earns +0.03 path
+        // alignment for "javascript" (0.16 + 0.03 = 0.19, never stacked 0.33).
+        let unaligned_penalty = raw("javascript promise 使い方", reference)
+            - raw("javascript promise 使い方", glossary);
+        assert!(
+            (unaligned_penalty - 8.0 * 0.19).abs() < 1e-9,
+            "javascript promise 使い方: {unaligned_penalty}"
+        );
+        for query in [
+            "what is a promise",
+            "promise とは",
+            "promise meaning of",
+            "promise 정의",
+        ] {
+            assert_eq!(raw(query, glossary), raw(query, reference), "{query}");
+        }
+    }
+
+    #[test]
+    fn factual_wikipedia_lift_counts_distinct_subjects_and_skips_shopping() {
+        // A repeated word is one subject, so it cannot satisfy the two-term lift.
+        assert_eq!(
+            wikipedia_matched_terms("how many tokyo tokyo towers", &["tokyo"]),
+            1
+        );
+        assert_eq!(
+            wikipedia_matched_terms("how many tokyo tower records", &["tokyo tower"]),
+            2
+        );
+        for query in [
+            "buy tokyo tower tickets",
+            "tokyo tower ticket price?",
+            "cheap hotels near me?",
+            "tokyo tower coupons?",
+            "東京タワー 料金",
+            "東京タワー 安い ホテル",
+            "도쿄타워 입장권 가격",
+        ] {
+            assert!(commercial_intent(&query.to_lowercase()), "{query}");
+        }
+        for query in [
+            "who designed the tokyo tower?",
+            "how many tokyo tower visitors?",
+        ] {
+            assert!(!commercial_intent(&query.to_lowercase()), "{query}");
+        }
     }
 
     #[test]
@@ -5555,6 +8485,594 @@ mod tests {
         assert_eq!(
             live_utility_authority_adjustment("株価 とは", "https://ja.wikipedia.org/wiki/株価"),
             0.0
+        );
+    }
+
+    #[test]
+    fn public_institution_and_raw_document_ranking_is_general_and_bounded() {
+        // Unrequested PDFs and raw bitstreams are demoted; explicit PDF queries are untouched.
+        assert!(
+            unrequested_raw_document_penalty(
+                "hypertension guidelines",
+                "https://iris.example.int/server/api/core/bitstreams/abc/content"
+            ) < 0.0
+        );
+        assert!(
+            unrequested_raw_document_penalty(
+                "recall portal",
+                "https://example.lg.jp/docs/file.pdf"
+            ) < 0.0
+        );
+        assert_eq!(
+            unrequested_raw_document_penalty(
+                "recall portal pdf",
+                "https://example.lg.jp/docs/file.pdf"
+            ),
+            0.0
+        );
+
+        // HTTPS central government HTML outranks plain HTTP, municipal mirrors, and PR articles.
+        let central = public_institution_adjustment(
+            "統計 人口推計",
+            "https://www.stat.go.jp/data/jinsui/",
+            false,
+        );
+        let http_gov =
+            public_institution_adjustment("リコール 情報", "http://recall.go.jp/", false);
+        let municipal = public_institution_adjustment(
+            "リコール 情報",
+            "https://pref.example.lg.jp/recall.html",
+            false,
+        );
+        let local_asked = public_institution_adjustment(
+            "東京都 リコール 情報",
+            "https://metro.tokyo.lg.jp/recall.html",
+            false,
+        );
+        let pr_article = public_institution_adjustment(
+            "年金 ネット",
+            "https://gov-online.go.jp/article/201105/entry.html",
+            false,
+        );
+        assert!(central > 0.0);
+        assert!(http_gov < 0.0);
+        assert!(municipal < 0.0);
+        assert_eq!(local_asked, 0.0);
+        assert!(pr_article < 0.0);
+
+        // Compound multi-word project domain matching.
+        let terms = vec![
+            "model".to_string(),
+            "context".to_string(),
+            "protocol".to_string(),
+        ];
+        assert_eq!(
+            project_domain_term("modelcontextprotocol.io", &terms),
+            Some("modelcontextprotocol")
+        );
+
+        // Bare-URL title detection recovers relevance from snippets without matching normal titles.
+        assert!(is_bare_url_title(
+            "https://www.recall.caa.go.jp/result?category=6",
+            "recall.caa.go.jp/result"
+        ));
+        assert!(!is_bare_url_title(
+            "https://www.recall.caa.go.jp/result",
+            "消費者庁 リコール情報サイト"
+        ));
+
+        // Help desk articles, kids portals, and unrequested acronym Wikipedia slugs are demoted.
+        let help_score = analyzed_authority(
+            "iso 8601 date time format",
+            "https://help.iso.org/en/articles/376284-iso-8601",
+        );
+        let wiki_iso = analyzed_authority(
+            "iso 8601 date time format",
+            "https://en.wikipedia.org/wiki/ISO_8601",
+        );
+        assert!(wiki_iso > help_score);
+
+        let jwst_redirect = analyzed_authority(
+            "james webb space telescope",
+            "https://en.wikipedia.org/wiki/JWST",
+        );
+        let nasa_webb = analyzed_authority(
+            "james webb space telescope",
+            "https://science.nasa.gov/mission/webb",
+        );
+        assert!(nasa_webb > jwst_redirect);
+
+        // Only bare developer TLDs skip www probing; .com/.org/.gov/.jp still probe.
+        for bare in [
+            "kubernetes.io",
+            "redis.io",
+            "go.dev",
+            "tokio.rs",
+            "bun.sh",
+            "deno.land",
+        ] {
+            assert!(is_known_bare_canonical_host(bare), "{bare}");
+        }
+        for needs_probe in [
+            "cloudflare.com",
+            "docker.com",
+            "elastic.co",
+            "php.net",
+            "python.org",
+            "nasa.gov",
+            "who.int",
+            "e-gov.go.jp",
+        ] {
+            assert!(!is_known_bare_canonical_host(needs_probe), "{needs_probe}");
+        }
+
+        // Exact Wikipedia subject check accepts the subject article and rejects sub-articles.
+        assert!(is_exact_wikipedia_subject_url(
+            "源氏物語 wikipedia",
+            "https://ja.wikipedia.org/wiki/%E6%BA%90%E6%B0%8F%E7%89%A9%E8%AA%9E"
+        ));
+        assert!(!is_exact_wikipedia_subject_url(
+            "源氏物語 wikipedia",
+            "https://ja.wikipedia.org/wiki/%E6%BA%90%E6%B0%8F%E7%89%A9%E8%AA%9E%E3%81%AE%E7%99%BB%E5%A0%B4%E4%BA%BA%E7%89%A9"
+        ));
+        assert!(!is_exact_wikipedia_subject_url(
+            "源氏物語 wikipedia",
+            "https://evil.example/wiki/%E6%BA%90%E6%B0%8F%E7%89%A9%E8%AA%9E"
+        ));
+
+        // Explicit platform queries prioritize github/npm/crates over generic project docs.
+        assert!(
+            analyzed_authority("tokio-rs tokio github", "https://github.com/tokio-rs/tokio")
+                > analyzed_authority(
+                    "tokio-rs tokio github",
+                    "https://tokio.rs/tokio/tutorial/hello-tokio"
+                )
+        );
+        assert!(
+            analyzed_authority("npm react package", "https://www.npmjs.com/package/react")
+                > analyzed_authority("npm react package", "https://react.dev/reference/react")
+        );
+        assert!(
+            analyzed_authority("adam optimizer arxiv", "https://arxiv.org/abs/1412.6980")
+                > analyzed_authority("adam optimizer arxiv", "https://arxiv.org/pdf/2612.17227")
+        );
+        assert!(
+            analyzed_authority(
+                "model context protocol specification",
+                "https://modelcontextprotocol.io/specification/latest"
+            ) > analyzed_authority(
+                "model context protocol specification",
+                "https://raw.githubusercontent.com/modelcontextprotocol/modelcontextprotocol/main/docs/specification/2026-07-28/index.mdx"
+            )
+        );
+        assert!(
+            analyzed_authority(
+                "terraform s3 backend",
+                "https://developer.hashicorp.com/terraform/language/backend/s3"
+            ) > analyzed_authority(
+                "terraform s3 backend",
+                "https://developer.hashicorp.com/terraform/cdktf/concepts/remote-backends"
+            )
+        );
+        // Page-role demotions and web-hygiene rules take effect even on canonical hosts.
+        assert!(
+            analyzed_authority(
+                "mdn fetch api",
+                "https://developer.mozilla.org/en-US/docs/Web/API/Fetch_API"
+            ) > analyzed_authority(
+                "mdn fetch api",
+                "https://developer.mozilla.org/en-US/docs/Web/API/Window/fetch"
+            )
+        );
+        assert!(
+            analyzed_authority(
+                "kubernetes サービス 概念",
+                "https://kubernetes.io/ja/docs/concepts/services-networking/"
+            ) > analyzed_authority(
+                "kubernetes サービス 概念",
+                "https://kubernetes.io/ja/docs/tutorials/services/"
+            )
+        );
+        assert!(
+            analyzed_authority(
+                "python re module regular expressions",
+                "https://docs.python.org/3/library/re.html"
+            ) > analyzed_authority(
+                "python re module regular expressions",
+                "https://docs.python.org/3/howto/regex.html"
+            )
+        );
+        assert!(
+            analyzed_authority("docker hub 公式", "https://hub.docker.com/")
+                > analyzed_authority("docker hub 公式", "https://hub.docker.com/llms.txt")
+        );
+        assert!(
+            analyzed_authority("Cloudflare 料金", "https://www.cloudflare.com/plans")
+                > analyzed_authority(
+                    "Cloudflare 料金",
+                    "https://www.cloudflare.com/ja-jp/plans/faq"
+                )
+        );
+        assert!(
+            analyzed_authority(
+                "scipy optimize minimize",
+                "https://docs.scipy.org/doc/scipy/reference/generated/scipy.optimize.minimize.html"
+            ) > analyzed_authority(
+                "scipy optimize minimize",
+                "https://docs.scipy.org/doc/scipy/reference/reference/optimize.html"
+            )
+        );
+        assert!(
+            analyzed_authority(
+                "elixir genserver docs",
+                "https://hexdocs.pm/elixir/GenServer.html"
+            ) > analyzed_authority(
+                "elixir genserver docs",
+                "https://hexdocs.pm/elixir/master/GenServer.html"
+            )
+        );
+        assert_eq!(
+            archived_doc_version("postgresql.jp", "/document/pg953doc"),
+            Some("pg953doc")
+        );
+        assert_eq!(
+            archived_doc_version("scikit-learn.org", "/1.0/modules/cross_validation.html"),
+            Some("1.0")
+        );
+        assert_eq!(
+            archived_doc_version("docs.pytorch.org", "/docs/2.0/data.html"),
+            Some("2.0")
+        );
+        assert!(
+            analyzed_authority(
+                "pytorch dataloader documentation",
+                "https://docs.pytorch.org/docs/stable/data.html"
+            ) > analyzed_authority(
+                "pytorch dataloader documentation",
+                "https://docs.pytorch.org/docs/main/utils/data.html"
+            )
+        );
+        assert!(
+            analyzed_authority(
+                "pytorch dataloader documentation",
+                "https://docs.pytorch.org/docs/stable/data.html"
+            ) > analyzed_authority(
+                "pytorch dataloader documentation",
+                "https://docs.pytorch.org/cppdocs/api/data/dataloader.html"
+            )
+        );
+        // Post-audit regressions: docs/OS repo queries, unrelated packages, Docker /_/, pg953doc.
+        assert!(
+            (analyzed_authority(
+                "github actions documentation",
+                "https://docs.github.com/en/actions"
+            ) - 1.0)
+                .abs()
+                < 1e-9
+        );
+        assert!(
+            analyzed_authority("github rest api docs", "https://docs.github.com/en/rest") > 0.7
+        );
+        assert!(analyzed_authority("github cli manual", "https://cli.github.com/manual/") > 0.7);
+        assert!(
+            (analyzed_authority(
+                "postgresql apt repository",
+                "https://www.postgresql.org/download/linux/debian/"
+            ) - 1.0)
+                .abs()
+                < 1e-9
+        );
+        assert!(
+            analyzed_authority(
+                "npm react package",
+                "https://www.npmjs.com/package/left-pad"
+            ) < 0.9
+        );
+        assert!(
+            analyzed_authority(
+                "rust crate visibility pub(crate)",
+                "https://crates.io/crates/unrelated"
+            ) < 0.9
+        );
+        assert!(
+            (analyzed_authority("nginx docker image", "https://hub.docker.com/_/nginx")
+                - analyzed_authority("nginx docker image", "https://hub.docker.com/r/nginx"))
+            .abs()
+                < 1e-9
+        );
+        assert!(
+            analyzed_authority(
+                "postgresql 9.5.3 docs",
+                "https://postgresql.jp/document/pg953doc"
+            ) > analyzed_authority("postgresql docs", "https://postgresql.jp/document/pg953doc")
+        );
+        // v10 authority demotions: word-bounded Docker AI, Laravel side docs, bare Wikipedia,
+        // docs.rs crate ambiguity, unrelated generated API symbols, and editorial blog posts.
+        assert!(
+            analyzed_authority(
+                "docker container networking",
+                "https://docs.docker.com/network/"
+            ) > analyzed_authority(
+                "docker container networking",
+                "https://docs.docker.com/ai/mcp-catalog/"
+            )
+        );
+        assert!(
+            analyzed_authority(
+                "docker ai mcp server",
+                "https://docs.docker.com/ai/mcp-catalog/"
+            ) > analyzed_authority(
+                "docker container networking",
+                "https://docs.docker.com/ai/mcp-catalog/"
+            )
+        );
+        assert!(
+            analyzed_authority("docker agents", "https://docs.docker.com/ai/cagent/")
+                > analyzed_authority(
+                    "docker container networking",
+                    "https://docs.docker.com/ai/cagent/"
+                )
+        );
+        assert!(
+            analyzed_authority("laravel eloquent", "https://laravel.com/docs/11.x/eloquent")
+                > analyzed_authority("laravel eloquent", "https://laravel.com/cloud/docs/deploy")
+        );
+        assert!(
+            analyzed_authority(
+                "laravel cloud deploy",
+                "https://laravel.com/cloud/docs/deploy"
+            ) > analyzed_authority("laravel eloquent", "https://laravel.com/cloud/docs/deploy")
+        );
+        assert!(
+            analyzed_authority("rust wikipedia", "https://en.wikipedia.org/wiki/Rust")
+                > analyzed_authority("rust wikipedia", "https://en.wikipedia.org/")
+        );
+        assert!(
+            analyzed_authority(
+                "量子力学 ウィキペディア",
+                "https://ja.wikipedia.org/wiki/量子力学"
+            ) > analyzed_authority("量子力学 ウィキペディア", "https://ja.wikipedia.org/")
+        );
+        assert!(
+            analyzed_authority("wikipedia", "https://en.wikipedia.org/")
+                > analyzed_authority("rust wikipedia", "https://en.wikipedia.org/")
+        );
+        for (home_q, url, topic_q) in [
+            (
+                "wikipedia official site",
+                "https://en.wikipedia.org/",
+                "rust wikipedia",
+            ),
+            (
+                "wikipedia homepage",
+                "https://en.wikipedia.org/",
+                "rust wikipedia",
+            ),
+            (
+                "ウィキペディア 公式",
+                "https://ja.wikipedia.org/",
+                "量子力学 ウィキペディア",
+            ),
+            (
+                "ウィキペディア日本語版",
+                "https://ja.wikipedia.org/",
+                "量子力学 ウィキペディア",
+            ),
+            ("维基百科", "https://zh.wikipedia.org/", "量子力学 维基百科"),
+        ] {
+            assert!(
+                analyzed_authority(home_q, url) > analyzed_authority(topic_q, url),
+                "{home_q}"
+            );
+        }
+        assert!(
+            analyzed_authority("rust serde crate", "https://crates.io/crates/serde")
+                > analyzed_authority("rust serde crate", "https://docs.rs/serde/latest/serde/")
+        );
+        assert!(
+            analyzed_authority(
+                "tokio crate api docs",
+                "https://docs.rs/tokio/latest/tokio/"
+            ) > analyzed_authority("tokio crate", "https://docs.rs/tokio/latest/tokio/")
+        );
+        assert!(
+            analyzed_authority("axum rust crate docs", "https://docs.rs/axum/latest/axum/")
+                > analyzed_authority("axum rust crate", "https://docs.rs/axum/latest/axum/")
+        );
+        assert!(analyzed_authority("axum rust crate docs", "https://crates.io/crates/axum") < 1.0);
+        assert!(
+            analyzed_authority(
+                "scikit-learn cross validation",
+                "https://scikit-learn.org/stable/modules/cross_validation.html"
+            ) > analyzed_authority(
+                "scikit-learn cross validation",
+                "https://scikit-learn.org/stable/modules/generated/sklearn.model_selection.GridSearchCV.html"
+            )
+        );
+        assert!(
+            analyzed_authority(
+                "scikit-learn grid search cv",
+                "https://scikit-learn.org/stable/modules/generated/sklearn.model_selection.GridSearchCV.html"
+            ) > analyzed_authority(
+                "scikit-learn cross validation",
+                "https://scikit-learn.org/stable/modules/generated/sklearn.model_selection.GridSearchCV.html"
+            )
+        );
+        assert!(
+            analyzed_authority("gcp cloud run docs", "https://cloud.google.com/run/docs")
+                > analyzed_authority(
+                    "gcp cloud run docs",
+                    "https://cloud.google.com/blog/products/serverless/cloud-run"
+                )
+        );
+        assert!(
+            analyzed_authority(
+                "wordpress rest api posts documentation",
+                "https://developer.wordpress.org/rest-api/reference/posts/"
+            ) >= analyzed_authority(
+                "wordpress rest api posts documentation",
+                "https://developer.wordpress.org/rest-api/reference/pages/"
+            )
+        );
+        assert!(
+            analyzed_authority(
+                "gcp cloud run docs 블로그",
+                "https://cloud.google.com/blog/products/serverless/cloud-run"
+            ) > analyzed_authority(
+                "gcp cloud run docs",
+                "https://cloud.google.com/blog/products/serverless/cloud-run"
+            )
+        );
+    }
+
+    #[test]
+    fn official_authority_floor_skips_unrequested_subpages_and_etax() {
+        let esa_q = AuthorityQuery::new("european space agency official site");
+        let esa_root = SearchResult::new("https://www.esa.int/", "ESA");
+        let esa_art = SearchResult::new(
+            "https://esa.int/articles/news-media/about-the-european-space-agency",
+            "About ESA",
+        );
+        assert_eq!(official_authority_floor(&esa_q, &esa_root, 0.8), Some(0.95));
+        assert_eq!(official_authority_floor(&esa_q, &esa_art, 0.8), None);
+        assert!(
+            authority_total(
+                "european space agency official site",
+                &esa_root.url,
+                "European Space Agency",
+                &["keenable"]
+            ) > authority_total(
+                "european space agency official site",
+                &esa_art.url,
+                "About the European Space Agency",
+                &["keenable"]
+            )
+        );
+
+        let nta_q = AuthorityQuery::new("国税庁 確定申告");
+        let nta_main = SearchResult::new(
+            "https://www.nta.go.jp/taxes/shiraberu/shinkoku/kakutei.htm",
+            "確定申告",
+        );
+        let nta_etax = SearchResult::new("https://e-tax.nta.go.jp/kojin.html", "e-Tax 確定申告");
+        assert_eq!(official_authority_floor(&nta_q, &nta_main, 0.8), Some(0.95));
+        assert_eq!(official_authority_floor(&nta_q, &nta_etax, 0.8), None);
+        assert!(
+            authority_total("国税庁 確定申告", &nta_main.url, "確定申告", &["keenable"])
+                > authority_total(
+                    "国税庁 確定申告",
+                    &nta_etax.url,
+                    "e-Tax 確定申告",
+                    &["keenable"]
+                )
+        );
+
+        let mut official_art = esa_art.clone();
+        official_art.engines = vec!["official site".into()];
+        assert_eq!(official_authority_floor(&esa_q, &official_art, 0.8), None);
+        let mut official_etax = nta_etax.clone();
+        official_etax.engines = vec!["official site".into()];
+        assert_eq!(official_authority_floor(&nta_q, &official_etax, 0.8), None);
+
+        let etax_q = AuthorityQuery::new("国税庁 e-tax 確定申告");
+        assert_eq!(
+            official_authority_floor(&etax_q, &nta_etax, 0.8),
+            Some(0.95)
+        );
+    }
+
+    #[test]
+    fn simple_wikipedia_mdn_css_resources_and_ja_prose_language_behave_cleanly() {
+        assert!(
+            analyzed_authority(
+                "tcp ip wikipedia",
+                "https://en.wikipedia.org/wiki/Internet_protocol_suite"
+            ) > analyzed_authority(
+                "tcp ip wikipedia",
+                "https://simple.wikipedia.org/wiki/TCP/IP_model"
+            )
+        );
+        assert!(
+            analyzed_authority(
+                "CSSでキーフレームを使ってアニメーションを作りたい",
+                "https://developer.mozilla.org/en-US/docs/Web/CSS/Guides/Animations/Using"
+            ) > analyzed_authority(
+                "CSSでキーフレームを使ってアニメーションを作りたい",
+                "https://developer.mozilla.org/ja/docs/Web/API/Animation"
+            )
+        );
+        assert!(
+            analyzed_authority(
+                "CSSでキーフレームを使ってアニメーションを作りたい",
+                "https://developer.mozilla.org/en-US/docs/Web/CSS/Guides/Animations/Using"
+            ) > analyzed_authority(
+                "CSSでキーフレームを使ってアニメーションを作りたい",
+                "https://note.com/example/n/n123456"
+            )
+        );
+        assert!(
+            analyzed_authority(
+                "二つのDockerイメージの脆弱性を見比べたい",
+                "https://docs.docker.com/reference/cli/docker/scout/compare/"
+            ) > analyzed_authority(
+                "二つのDockerイメージの脆弱性を見比べたい",
+                "https://www.docker.com/ja-jp/resources/scout-cheat-sheet"
+            )
+        );
+        assert_eq!(
+            page_language_adjustment(
+                "Git ブランチ リベース ドキュメント",
+                "https://git-scm.com/book/ja/v2/ch00"
+            ),
+            0.58
+        );
+        // Long Japanese technical prose caps locale lift inside full scoring so
+        // an unrelated /ja/ page does not overpower consensus on the exact doc page.
+        let opts = RankingOptions {
+            relevance: 4.0,
+            authority: 8.0,
+            consensus: 0.5,
+            text_match: 0.0,
+        };
+        let q_text = "Kubernetesクラスタを簡単に立ち上げる公式の構築ツールの概要";
+        let understanding = QueryUnderstanding::analyze(q_text);
+        let terms = query_terms(q_text);
+        let signals = RankingSignals::new(q_text, Some(&understanding));
+        let mut wrong_ja = SearchResult::new(
+            "https://kubernetes.io/ja/docs/setup/best-practices/cluster-large/",
+            "大規模クラスタ",
+        );
+        wrong_ja.engines = vec!["doc catalog".into()];
+        let (_, ja_score, _) =
+            score_candidate(&wrong_ja, 0.82, &terms, &opts, &signals, Utc::now());
+        assert!(
+            ja_score.language == 0.0,
+            "expected zeroed prose locale lift, got {}",
+            ja_score.language
+        );
+        // Synthetic cross-lingual terms absent from the user query must not
+        // trigger language_subject_mismatch on official docs (e.g. async vs asyncio).
+        let py_q = "Pythonの非同期処理で、時間切れや取り消しのときに出る例外の一覧";
+        let py_u = QueryUnderstanding::analyze(py_q);
+        let py_signals = RankingSignals::new(py_q, Some(&py_u));
+        let synthetic_terms = vec!["python".to_string(), "async".to_string()];
+        let mut py_doc = SearchResult::new(
+            "https://docs.python.org/3/library/asyncio-exceptions.html",
+            "Exceptions — Python documentation",
+        );
+        py_doc.engines = vec!["doc catalog".into(), "keenable".into()];
+        let (_, py_score, _) = score_candidate(
+            &py_doc,
+            1.0,
+            &synthetic_terms,
+            &opts,
+            &py_signals,
+            Utc::now(),
+        );
+        assert!(
+            py_score.authority >= 3.5,
+            "synthetic alias must not penalize official doc, got authority={}",
+            py_score.authority
         );
     }
 }

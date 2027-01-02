@@ -625,6 +625,12 @@ pub struct Search {
     pub default_lang: String,
     pub languages: Vec<String>,
     pub ban_time_on_fail: u64,
+    /// Waits for three repeated-title failures before suspending a provider.
+    pub defer_repeated_title_suspension: bool,
+    /// Includes section links corroborated by two web snippets.
+    pub cited_landing_pages: bool,
+    /// Allows response-local HTTPS citations to restore a missing www prefix.
+    pub snippet_hosts: bool,
     pub max_ban_time_on_fail: u64,
     /// Consecutive empty answers before an engine is rested.
     pub empty_result_limit: u64,
@@ -634,6 +640,8 @@ pub struct Search {
     pub formats: Vec<String>,
     pub max_page: u32,
     pub timeout_limit: f64,
+    /// Reserves the remaining budget for a pending first general web reply.
+    pub web_soft_limit_ms: u64,
     /// How the engines of one search are started: all at once or tier by tier.
     pub strategy: SearchStrategy,
     /// Engines started per tier in the staged strategy.
@@ -679,6 +687,8 @@ pub struct Search {
     /// keeps the feature off. When a directory is set its hits are merged
     /// into the upstream results.
     pub local_index_path: String,
+    /// Adds built-in documentation and identifiers to local-only searches.
+    pub local_references: bool,
     /// Set false to keep the index on disk but out of the ranking.
     pub local_index_merge: bool,
     /// How local indexes and external engines share a search. Unset follows
@@ -707,6 +717,12 @@ pub struct Search {
     /// in milliseconds. The Query Service usually answers in about half a
     /// second but sometimes takes seconds; a later answer is dropped.
     pub official_sites_wait_ms: u64,
+    /// Caps extra time for host probes on non-navigational searches.
+    pub host_probe_wait_ms: u64,
+    /// Allows one complete web page to start the parallel grace period.
+    pub accept_single_web_page: bool,
+    /// Caps grace after the last general web reply supplies enough results.
+    pub web_drained_grace_ms: u64,
     /// When not empty, only engines named here (display name or engine id,
     /// case-insensitive) are enabled and every other entry is off. An engine
     /// listed here runs even if it ships disabled. This is how a reviewed,
@@ -743,8 +759,25 @@ pub struct Search {
     pub rerank_model: String,
     /// How many of the first local index hits are reranked.
     pub rerank_topk: usize,
+    /// Optional prebuilt INT8/f32 vector file (`VectorStore`) for dense
+    /// semantic `doc_catalog` retrieval. Empty keeps it off.
+    #[serde(default)]
+    pub catalog_vectors_path: String,
+    /// Optional local/OpenAI translation endpoint for cross-lingual companion search.
+    #[serde(default)]
+    pub translate_url: String,
+    /// Model name sent to `translate_url` (e.g. `plamo-3-translate` or a chat model).
+    #[serde(default)]
+    pub translate_model: String,
+    /// Per-query timeout in milliseconds for `translate_url` (50..=5000).
+    #[serde(default = "default_translate_timeout_ms")]
+    pub translate_timeout_ms: u64,
     /// The statistical circuit breaker in front of the engines.
     pub circuit: CircuitSettings,
+}
+
+fn default_translate_timeout_ms() -> u64 {
+    600
 }
 
 /// Behaviour of the JavaScript page renderer when rendering fails.
@@ -861,6 +894,9 @@ impl Default for Search {
             default_lang: String::new(),
             languages: all_locale_tags(),
             ban_time_on_fail: 5,
+            defer_repeated_title_suspension: false,
+            cited_landing_pages: false,
+            snippet_hosts: false,
             max_ban_time_on_fail: 120,
             empty_result_limit: 8,
             empty_result_cooldown: 300,
@@ -868,6 +904,7 @@ impl Default for Search {
             formats: OUTPUT_FORMATS.iter().map(|f| (*f).to_string()).collect(),
             max_page: 0,
             timeout_limit: 3.0,
+            web_soft_limit_ms: 0,
             strategy: SearchStrategy::Parallel,
             staged_tier: 8,
             staged_min_results: 10,
@@ -881,6 +918,7 @@ impl Default for Search {
             embedding_url: String::new(),
             embedding_model: "intfloat/multilingual-e5-small".into(),
             local_index_path: String::new(),
+            local_references: false,
             local_index_merge: true,
             mode: None,
             local_first_min_results: 5,
@@ -891,6 +929,9 @@ impl Default for Search {
             official_sites: true,
             official_sites_weight: 1.0,
             official_sites_wait_ms: 1_500,
+            host_probe_wait_ms: 160,
+            accept_single_web_page: false,
+            web_drained_grace_ms: 80,
             engine_allowlist: Vec::new(),
             raw_content_chars: 8_000,
             page_renderer_command: Vec::new(),
@@ -904,6 +945,10 @@ impl Default for Search {
             rerank_url: String::new(),
             rerank_model: String::new(),
             rerank_topk: 20,
+            catalog_vectors_path: String::new(),
+            translate_url: String::new(),
+            translate_model: String::new(),
+            translate_timeout_ms: default_translate_timeout_ms(),
             circuit: CircuitSettings::default(),
         }
     }
@@ -1304,6 +1349,8 @@ impl Settings {
             settings.search.official_sites = false;
             settings.search.embedding_url.clear();
             settings.search.rerank_url.clear();
+            settings.search.catalog_vectors_path.clear();
+            settings.search.translate_url.clear();
         }
         settings.validate()?;
         Ok(settings)
@@ -1600,6 +1647,22 @@ impl Settings {
             return Err(SettingsError::Validation(format!(
                 "search.local_first_min_results must be 1-{MAX_LOCAL_FIRST_RESULTS}, got {}",
                 self.search.local_first_min_results
+            )));
+        }
+        if !self.search.translate_url.is_empty() {
+            let parsed = url::Url::parse(&self.search.translate_url).map_err(|error| {
+                SettingsError::Validation(format!("invalid search.translate_url: {error}"))
+            })?;
+            if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+                return Err(SettingsError::Validation(
+                    "search.translate_url must be an http or https URL with a host".into(),
+                ));
+            }
+        }
+        if !(50..=5_000).contains(&self.search.translate_timeout_ms) {
+            return Err(SettingsError::Validation(format!(
+                "search.translate_timeout_ms must be 50-5000, got {}",
+                self.search.translate_timeout_ms
             )));
         }
         for engine in &self.engines {
@@ -2445,6 +2508,106 @@ shortcut = "only"
     }
 
     #[test]
+    fn keyless_config_replaces_all_default_providers() {
+        let defaults = Settings::defaults();
+        assert!(!defaults.search.accept_single_web_page);
+        assert_eq!(defaults.search.host_probe_wait_ms, 160);
+        let settings = merged_toml(include_str!("../settings.keyless.toml"));
+        settings.validate().unwrap();
+        assert_eq!(settings.search.default_mode(), SearchMode::Hybrid);
+        assert!(settings.search.accept_single_web_page);
+        assert_eq!(settings.search.host_probe_wait_ms, 15);
+        assert!(!settings.research.enabled);
+        assert_eq!(settings.fetch.provider, FetchProvider::Direct);
+        assert!(settings.search.embedding_url.is_empty());
+        assert!(settings.search.rerank_url.is_empty());
+        assert!(settings.search.translate_url.is_empty());
+        assert!(settings.engines.iter().all(|e| e.api_key.is_none()));
+        let mut engines: Vec<_> = settings.engines.iter().map(|e| e.engine.as_str()).collect();
+        engines.sort_unstable();
+        assert_eq!(
+            engines,
+            [
+                "arxiv",
+                "crates",
+                "doc_catalog",
+                "hatena_bookmark",
+                "json_engine",
+                "keenable",
+                "mwmbl",
+                "npm",
+                "resolver",
+                "wikipedia",
+                "wikipedia_any",
+                "zenn",
+            ]
+        );
+        assert_eq!(
+            settings.engine("mdn").unwrap().search_url.as_deref(),
+            Some(
+                "https://developer.mozilla.org/api/v1/search?q={query}&page={pageno}&locale={language}"
+            )
+        );
+    }
+
+    #[test]
+    fn fast_keyless_config_keeps_the_same_providers_except_mwmbl() {
+        let balanced = merged_toml(include_str!("../settings.keyless.toml"));
+        let fast = merged_toml(include_str!("../settings.keyless-fast.toml"));
+        fast.validate().unwrap();
+        assert_eq!(balanced.search.web_drained_grace_ms, 80);
+        assert_eq!(fast.search.web_drained_grace_ms, 28);
+        assert_eq!(fast.search.timeout_limit, 0.54);
+        assert_eq!(fast.search.ban_time_on_fail, 1);
+        assert_eq!(fast.search.suspended_times, balanced.search.suspended_times);
+        assert!(fast.search.circuit.enabled);
+        assert_eq!(fast.engines.len() + 1, balanced.engines.len());
+        assert!(fast.engine("mwmbl").is_none());
+        for engine in &fast.engines {
+            assert!(engine.api_key.is_none());
+            let original = balanced.engine(&engine.name).unwrap();
+            assert_eq!(engine.engine, original.engine);
+            assert_eq!(engine.search_url, original.search_url);
+        }
+    }
+
+    #[test]
+    fn local_ranking_profile_keeps_provider_limits_and_keyless_sources() {
+        let defaults = Settings::defaults();
+        let fast = merged_toml(include_str!("../settings.keyless-fast.toml"));
+        let local = merged_toml(include_str!("../settings.keyless-local.toml"));
+        local.validate().unwrap();
+        assert_eq!(defaults.search.web_soft_limit_ms, 0);
+        assert_eq!(local.search.web_soft_limit_ms, 480);
+        assert!(!defaults.search.snippet_hosts);
+        assert!(!defaults.search.cited_landing_pages);
+        assert!(!defaults.search.defer_repeated_title_suspension);
+        assert!(local.search.snippet_hosts);
+        assert!(local.search.cited_landing_pages);
+        assert!(local.search.defer_repeated_title_suspension);
+        assert_eq!(
+            local.search.ban_time_on_fail,
+            defaults.search.ban_time_on_fail
+        );
+        assert_eq!(
+            local.search.suspended_times,
+            defaults.search.suspended_times
+        );
+        assert!(local.search.circuit.enabled);
+        assert!(local.search.embedding_url.is_empty());
+        assert!(local.search.rerank_url.is_empty());
+        assert!(local.search.translate_url.is_empty());
+        assert!(!local.research.enabled);
+        assert_eq!(local.engines.len(), fast.engines.len());
+        for engine in &local.engines {
+            let expected = fast.engine(&engine.name).unwrap();
+            assert_eq!(expected.engine, engine.engine);
+            assert_eq!(expected.search_url, engine.search_url);
+            assert!(engine.api_key.is_none());
+        }
+    }
+
+    #[test]
     fn disabling_default_engines_never_restores_them_for_empty_lists() {
         for text in [
             "use_default_settings = false\nengines = []\n",
@@ -3220,6 +3383,7 @@ autocomplete = "wikipedia"
 official_sites = true
 local_index_path = "/custom/docs"
 wikipedia_index_path = "/custom/wiki"
+catalog_vectors_path = "/custom/catalog.bin"
 
 [mcp]
 auth_token = "operator-token"
@@ -3247,6 +3411,7 @@ disabled = false
         assert_eq!(settings.server.port, 18888);
         assert_eq!(settings.search.local_index_path, "/custom/docs");
         assert_eq!(settings.search.wikipedia_index_path, "/custom/wiki");
+        assert!(settings.search.catalog_vectors_path.is_empty());
         assert_eq!(settings.mcp.auth_token, "operator-token");
     }
 
@@ -3419,5 +3584,23 @@ disabled = false
                 "{loopback:?} should be recognized as loopback"
             );
         }
+    }
+
+    #[test]
+    fn translate_url_is_validated_and_cleared_in_clean_profile() {
+        let mut settings = Settings::defaults();
+        settings.search.translate_url = "http://127.0.0.1:19401".into();
+        settings.search.translate_timeout_ms = 600;
+        assert!(settings.validate().is_ok());
+
+        settings.search.translate_url = "file:///etc/passwd".into();
+        assert!(settings.validate().is_err());
+
+        settings.search.translate_url = "http://127.0.0.1:19401".into();
+        settings.search.translate_timeout_ms = 10;
+        assert!(settings.validate().is_err());
+
+        let clean = Settings::load_profile(None, Profile::Clean).expect("clean profile");
+        assert!(clean.search.translate_url.is_empty());
     }
 }
